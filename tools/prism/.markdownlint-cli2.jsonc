@@ -1,0 +1,39 @@
+// markdownlint-cli2 configuration for the `markdown` stage of `make verify`
+// (ADR-0003), passed with --config from the repo root.
+//
+// "config" is ForgeKit's .markdownlint.json (commit 8ba48d5), verbatim.
+// "ignores" ports ForgeKit's exclusions (.markdownlintignore and the
+// pre-commit globs) to Python paths. markdownlint-cli2 does not read a
+// .markdownlintignore file, so the ignores live here. Globs are relative to
+// the repo root; keep the list in step with the directories .gitignore
+// excludes (an unanchored .gitignore entry x/ becomes **/x/**).
+{
+  "config": {
+    "default": true,
+    "MD013": false,
+    "MD033": false,
+    "MD060": false,
+    "MD025": { "front_matter_title": "" }
+  },
+  "ignores": [
+    "**/__pycache__/**",
+    "**/*.egg-info/**",
+    "**/build/**",
+    "**/dist/**",
+    "**/.eggs/**",
+    "**/.venv/**",
+    "**/venv/**",
+    "**/.ruff_cache/**",
+    "**/.mypy_cache/**",
+    "**/.pytest_cache/**",
+    "**/htmlcov/**",
+    "**/.codegraph/**",
+    "**/playwright-report/**",
+    "**/test-results/**",
+    "**/.idea/**",
+    "**/.vscode/**",
+    "**/node_modules/**",
+    ".claude/**",
+    ".prism/**"
+  ]
+}

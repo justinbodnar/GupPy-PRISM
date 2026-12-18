@@ -1,0 +1,51 @@
+# tools/prism/project.toml - this project's names and hosts (ADR-0016).
+# The one file a downstream copy or a new dev machine edits (docs/DOWNSTREAM.md).
+# Read by tools/prism/check-structure.sh, the structure stage of `make verify`.
+# In ORCHESTRATOR.md, PRISM.md, docs/DOWNSTREAM.md and docs/SETUP.md, `<key>` stands
+# for a key's value here. Approval-gated (AGENTS.md stop-and-ask #4).
+#
+# Committed, so nothing secret goes here: no credential, token, email address or
+# device id. A credential is supplied at run time (ORCHESTRATOR.md step ab).
+#
+# A flat subset of TOML, so the check reads it without a parser: full-line
+# comments and key = "value" or key = 'value' lines only, each key below exactly
+# once.
+
+# The repository's name. Rule 8 requires it to equal the folder's name, the origin
+# remote's basename and README.md's title, and its PEP 503 form to equal the
+# pyproject.toml and uv.lock names.
+repo = "GupPy-PRISM"
+
+# Who reviews and pushes; also `deciders:` on a new ADR, and the credit line in
+# README.md, which rule 8l requires (ADR-0018).
+maintainer = "Justin Bodnar"
+
+# Who holds the copyright: rule 8k requires a notice line naming them in LICENSE
+# (ADR-0018). Read docs/DOWNSTREAM.md "The license" before changing this in a copy.
+copyright_holder = "Red Square Studios LLC"
+
+# The LAN dev server, where agents run, and the repository's path on it. The template
+# ships a placeholder host: `make init` sets this host's name, or answer dev_host in
+# INSTALL.md.
+dev_host = "your-dev-host"
+dev_checkout = "~/GupPy-PRISM"
+
+# The Chrome profile ORCHESTRATOR.md step aa uses. The template ships a placeholder:
+# set the name of the browser profile on your dev host, or answer chrome_profile
+# in INSTALL.md, since make init keeps this value.
+chrome_profile = "your-chrome-profile"
+
+# Names a copy inherits from the base repo. Leave them when you rename: rule 9
+# blocks each one that is no longer true here, so a half-done rename cannot pass.
+inherited_names = "GupPy-PRISM guppy-prism GupPy guppy"
+
+# A copy's own ADRs are docs/adr/<adr_namespace>-NNNN-title.md, a run the template's
+# bare NNNN can never reach (ADR-0046). Empty here, in the template; a copy (repo not
+# in inherited_names) sets it once, by `make init`, from a letter, [a-z0-9]{2,16}, and
+# rule 8m keeps it fixed once an ADR in it exists. Either key may be empty.
+adr_namespace = ""
+
+# The one declared migration of a copy's own ADRs out of the template's run, as
+# NNNN:<adr_namespace>-NNNN pairs, written by `init-repo.py migrate-adrs` in the
+# commit that makes it (docs/DOWNSTREAM.md). Empty unless that commit was made.
+adr_migrated = ""

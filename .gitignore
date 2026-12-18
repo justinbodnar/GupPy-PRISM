@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.eggs/
+
+# Virtualenv
+.venv/
+venv/
+
+# Gate caches
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Code-graph index and installed tool (Session 1.01, ADR-0015). The tool's own
+# .codegraph/.gitignore un-ignores itself, so this entry is what keeps
+# `git add -A` from committing it.
+.codegraph/
+node_modules/
+
+# e2e (Session 1.14)
+playwright-report/
+test-results/
+
+# Secrets / env
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# Logs
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+
+# Local-only working dirs
+/.claude/
+
+# Agent runner's session workspace (ADR-0023 section 4)
+/.prism/

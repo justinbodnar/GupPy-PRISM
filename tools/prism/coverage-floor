@@ -1,0 +1,15 @@
+# tools/prism/coverage-floor - the test gate's coverage floor (ADR-0008).
+# Read by `make test`, a stage of `make verify`. Format: '#' comment lines and
+# exactly one value line, a percentage from 0 to 100 with at most one decimal.
+#
+# Metric: the coverage.py total over src/, statements and branches together
+# (tools/prism/coverage.ini).
+# Measured 100.00% on 2026-11-02 (10 of 10 statements and branches; fixed
+# order, offline, no caches). Floor = measured - 0.3, rounded down to 0.1.
+#
+# The floor only rises. The stage fails if this value, or the staged one, is
+# below any floor committed in HEAD's history. Raising it is a human
+# decision: once coverage clears the floor by 1.0 point, the stage prints the
+# value to set here. Update the "Measured" line with it. Never lower it to
+# make a commit pass (AGENTS.md Context discipline 6).
+99.7

@@ -1,0 +1,17 @@
+# bandit's gate profile for the code scope: every Python file in the worktree
+# that is not directly in a directory listed in bandit-tools.toml (ADR-0011).
+# Read by bandit (-c) and by tools/prism/security-check.py (tomllib), which
+# rejects any key not used below. Every test runs at every severity and
+# confidence; these are the only exemptions, each with the paths it covers:
+#   B404, B603, B607 (import subprocess, a subprocess call without a shell, a
+#     partial executable path): every path in this scope. They inventory
+#     subprocess use; `make security` runs them (bandit-advisory.toml), and the
+#     dangerous forms still block: B602, B605, B604, B609 and the semgrep rule
+#     prism-shell-command-injection.
+#   B101 (assert): ./tests/* only. Asserts are how pytest tests assert; bandit
+#     names explicit targets with a leading ./, so tests/* would not match.
+[tool.bandit]
+skips = ["B404", "B603", "B607"]
+
+[tool.bandit.assert_used]
+skips = ["./tests/*"]

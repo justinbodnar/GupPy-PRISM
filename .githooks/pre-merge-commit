@@ -1,0 +1,12 @@
+#!/bin/sh
+# PRISM pre-merge-commit gate (Session 1.52, ADR-0047). Git runs this hook before it
+# makes a merge commit by itself, as it does for a merge with no conflicts, and it
+# refuses every one. Git has not written MERGE_HEAD yet when this hook runs, so the
+# gate could not learn the merge's second parent here. Refused, git keeps the merge in
+# progress (MERGE_HEAD, MERGE_MSG and the merged index) and exits 1; the `git commit`
+# that completes it runs .githooks/pre-commit, whose `make verify` judges the merge
+# against every parent in MERGE_HEAD and walks the merged side's commits. A conflicted
+# merge reaches the same `git commit`. This hook runs no make, so it needs no scrub of
+# make's environment. Never bypass with --no-verify (AGENTS.md).
+echo "pre-merge-commit: the merge is not committed. Run git commit to complete it through the gate, which judges it against every parent (.githooks/README.md, ADR-0047)." >&2
+exit 1

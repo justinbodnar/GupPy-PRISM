@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guppy-prism"
+version = "0.1.0"
+description = "GupPy-PRISM — Python base repo implementing the PRISM paradigm"
+license = "MIT"
+requires-python = ">=3.12"   # confirm against: python3 --version on the dev host
+dependencies = []
+
+[project.optional-dependencies]
+# Each gate session adds its own tool here.
+dev = [
+  "ruff==0.17.1",  # 1.06  ruff — keep in step with RUFF_VERSION in the Makefile (ADR-0004)
+  "import-linter==2.15",  # 1.07  import-linter — keep in step with IMPORTLINTER_VERSION in the Makefile (ADR-0005)
+  "mypy==2.4.0",  # 1.08  mypy — keep in step with MYPY_VERSION in the Makefile (ADR-0007)
+  "pytest==9.1.1",  # 1.09  pytest — keep in step with PYTEST_VERSION in the Makefile (ADR-0008)
+  "coverage==7.16.2",  # 1.09  coverage.py — keep in step with COVERAGE_VERSION in the Makefile (ADR-0008)
+  "pip-audit==2.10.1",  # 1.11  pip-audit — keep in step with PIP_AUDIT_VERSION in the Makefile (ADR-0010)
+  "bandit==1.9.4",  # 1.12  bandit — keep in step with BANDIT_VERSION in the Makefile (ADR-0011)
+  "semgrep==1.181.0",  # 1.12  semgrep — keep in step with SEMGREP_VERSION in the Makefile and the dependency-metadata entry below (ADR-0011)
+  "playwright==1.64.0",  # 1.14  playwright — keep in step with PLAYWRIGHT_VERSION in the Makefile (ADR-0013)
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# Dependency cooldown (ADR-0010): `uv lock` resolves only releases uploaded at
+# least two weeks before it runs; uv.lock records the span (P2W), not a date.
+# A security fix younger than that needs an approved per-package exception:
+#   exclude-newer-package = { <name> = false }
+[tool.uv]
+exclude-newer = "2 weeks"
+exclude-newer-package = { filelock = false }
+
+# semgrep's own metadata (ADR-0011): every release up to 1.183.0 pins
+# mcp==1.29.0 and opentelemetry-api~=1.37.0, which carry OSV advisories that
+# fail the audit stage, while its scan path (`semgrep scan --experimental`,
+# the OCaml engine) imports none of its Python dependencies. So semgrep is
+# locked with none. Re-check this entry, and the audit, on every semgrep bump;
+# the version must match the dev-extra pin.
+[[tool.uv.dependency-metadata]]
+name = "semgrep"
+version = "1.181.0"
+requires-dist = []
+
+# --- Gate config lives in tools/prism/, NOT here (PRISM keeps all tooling there).
+# Each gate session adds its config file under tools/prism/, invoked via the Makefile:
+#   tools/prism/ruff.toml           1.06
+#   tools/prism/importlinter.ini    1.07
+#   tools/prism/mypy.ini            1.08
+#   tools/prism/pytest + coverage   1.09
+#   tools/prism/gitleaks.toml       1.10
+#   tools/prism/bandit.toml, bandit-tools.toml, bandit-advisory.toml   1.12
+#   tools/prism/semgrep-security.yaml, semgrep-boundaries.yaml         1.12
+#   tools/prism/e2e.toml, e2e-pytest.ini                               1.14

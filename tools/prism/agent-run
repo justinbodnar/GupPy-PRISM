@@ -1,0 +1,11 @@
+#!/bin/sh
+# tools/prism/agent-run - the short form of tools/prism/agent-run.py (ADR-0032), so each
+# command handed to the human fits in 79 characters. Run it from the checkout's root: it
+# runs the checkout's own interpreter on the checkout's own runner, with the same
+# relative-path trust as the long form, `.venv/bin/python -I -B -S tools/prism/agent-run.py`.
+# Self-test: tools/prism/agent-run-gate-test.sh
+if [ ! -f tools/prism/agent-run.py ]; then
+  echo "agent-run: FAIL - run tools/prism/agent-run from the checkout's root" >&2
+  exit 3
+fi
+exec .venv/bin/python -I -B -S tools/prism/agent-run.py "$@"

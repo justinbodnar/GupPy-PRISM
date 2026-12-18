@@ -1,0 +1,13 @@
+# tools/prism/deploy.toml - PRISM deploy declaration (ADR-0014). Read by
+# `make deploy` (tools/prism/deploy-check.py), which ORCHESTRATOR.md step n runs
+# after every commit. Approval-gated (AGENTS.md stop-and-ask #4): this file is
+# the human's statement of whether the project has a deploy target.
+#
+# target = false: the project deploys nothing. `make deploy` runs no step and
+# says so. This file is the only way it succeeds without deploying.
+#
+# A downstream with a target sets target = true and adds pass_env (variable
+# NAMES, never values) and its [[deploy.preflight]], [[deploy.step]] and
+# [[deploy.postflight]] entries (ADR-0014).
+[deploy]
+target = false

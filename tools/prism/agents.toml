@@ -1,0 +1,679 @@
+# tools/prism/agents.toml - one entry per agent CLI, read by tools/prism/agent-run.py
+# (ADR-0023 section 1, ADR-0024). Approval-gated (AGENTS.md stop-and-ask #4).
+#
+# Read strictly: an unknown key at any level, a missing key or a wrong type refuses
+# every `start` and fails `make agents-check` with exit 3. Nothing here is secret.
+#
+# The prompt always goes on stdin, so no key can name it: the only placeholders are
+# {args}, {session_id}, {model}, {effort} and {usd}, each where its key allows it.
+# {args} expands to readonly_args for the level, then the model, effort and budget flags.
+#
+# readonly_args is per enforcement level. Codex's own sandbox is bubblewrap, which
+# cannot nest, so inside the outer sandbox `-s read-only` would lose its shell entirely.
+# Its `danger-full-access` is therefore valid only where the outer sandbox runs, and
+# the runner refuses it under detect-only (ADR-0023 section 2). An agent's own flag is
+# never counted as enforcement.
+#
+# Paths: `~` is $HOME. install_paths and toolchain entries are skipped if absent, and a
+# symlink is recreated as a symlink. In state_paths:
+#   ro        bound read-only. A change seen there from outside is recorded as external:
+#             the kernel stopped the planner, so it cannot be the planner's doing.
+#   rw        at the overlay level, an overlay over the real root with a private upper
+#             layer for each planner and one for the developer's whole run. The verdict
+#             is read from that upper, which only the run writes, so another session's
+#             write to the real root is never this run's (ADR-0037). Below the overlay
+#             level, bound writable and scanned before and after, as ADR-0025 says.
+#   volatile  what the agent is known to write: no violation. After each run an added
+#             volatile regular file is copied back to the real root, never over a name
+#             that exists; a volatile write that changes or deletes a real file, or is
+#             not a regular file, is dropped and listed in the run's state_dropped.
+#   guard     an existing match is bound read-only over the rw root, and a match the
+#             run makes, or anything under one, is always a violation.
+# plan_paths: a `~/...` entry gets a private empty directory bound over it for the run;
+# a relative entry is read from the overlay's upper layer. Neither is a violation.
+#
+# max_parallel limits how many of an agent's planners run at once, and an endpoint's
+# max_parallel limits the agents that share it (ADR-0025). A planner over either limit
+# waits its turn. No two agents may name overlapping state roots.
+#
+# implement_args is the developer's flags, per level (ADR-0026). There is no read-only
+# level: the implementer writes an overlay, so `implement` refuses where there is none.
+# bypassPermissions and danger-full-access are valid only inside the outer sandbox, which
+# is the enforcement: an agent's own flag never counts as enforcement. resume_argv is for
+# the developer only, when a red gate is fed back. Planners are never resumed (ADR-0026).
+#
+# [developer] at the end of this file is the project's fixed developer. Only the human
+# chooses or changes it. Its caps are its own, per attempt, and were chosen by the human
+# with no real implementation run behind them; Session 1.42 measures them. Its optional
+# max_attempts, 1 to 5 and 3 when absent, is how many rounds a cycle gives it, the first
+# run included; draft-prompt2 binds it, and the approval screen and receipt show it
+# (ADR-0051).
+# [[self_tests]] lists every tools/prism/*-gate-test.sh and the count each must reach. A
+# self-test runs on the host unless it says profile = "gate": one that runs the repo's own
+# src/ or tests/ must, because the developer wrote them. The canary self-test proves no
+# host-run self-test does (ADR-0026).
+#
+# covers says when a self-test runs: a change touching one of these can turn it red while
+# `make verify` stays green. stage_reads never selects: those paths are read only by a case
+# repeating a stage `make verify` has just run. Each entry is an exact path, dir/, *.ext or
+# *, and none may name a path under tools/prism/: tools/prism/self-test-map.toml decides
+# that directory, file by file (ADR-0029). Both lists and the map are measured, and the
+# canary fails if a self-test opens a tracked path outside them and the runner's run-all
+# paths (ADR-0027).
+#
+# models and efforts are what `agent-run.py recommend` spreads across, in preference order,
+# and are the human's choice. Empty means the agent's own default. OpenCode's model id names
+# the host, which rule 9 keeps out of a tracked file. [recommend] holds the project's closed
+# list of topic tags, and how many judged plans in how many agent/model/effort cells a group
+# needs before it is ranked rather than called too thin (ADR-0027).
+#
+# [judge] is the project's fixed judge, which scores every plan of a verified cycle before
+# the signed accept, and only the human changes it (ADR-0030). transcript_paths is where an
+# agent keeps its transcripts: the judge and the reviewer get a private empty directory, or
+# an empty file, over each, so neither can read a planner's or the developer's. Measured on
+# claude-code 2.1.318's ~/.claude layout; Codex's are the transcripts, history, session
+# index and shell snapshots its volatile list names, unmeasured. auth.json and config.toml
+# stay readable, because Codex reads them to start and to log in.
+#
+# Schema 6 (ADR-0036): [reviewer] is the project's fixed independent reviewer, which reviews
+# every commit before make deploy; `make init` sets it, and only the human changes it. Every
+# agent has a review table. builtin runs the vendor's own review: Claude Code's /code-review
+# on stdin, or `codex exec review` from builtin_argv, which gets nothing from the agent's
+# argv, so its model, effort and sandbox ride in it. A builtin_argv review runs only inside
+# the outer sandbox, so `-c sandbox_mode="danger-full-access"` there is what readonly_args'
+# `-s danger-full-access` is: `exec review` has no -s. extract_args is all the findings call
+# gets, so it repeats isolate_args. A reviewer whose agent has no budget_flag has no dollar
+# cap, only its timeout_s. Schema 5 was dropped; only a session approved before that still
+# reads it, through accept (ADR-0036).
+
+schema = 6
+
+[recommend]
+topics = [
+  "approvals",
+  "ci",
+  "context",
+  "dependencies",
+  "docs",
+  "gates",
+  "graph",
+  "identity",
+  "ledger",
+  "orchestrator",
+  "runner",
+  "sandbox",
+  "security",
+  "self-tests",
+]
+min_cell_plans = 5
+min_ranked_cells = 2
+
+[endpoints.anthropic]
+max_parallel = 2
+
+[endpoints.openai]
+max_parallel = 2
+
+[endpoints.self-hosted]
+max_parallel = 1
+
+[endpoints.google]
+max_parallel = 1
+
+[sandbox]
+ro_binds = ["/usr", "/etc"]
+top_level = ["/bin", "/lib", "/lib64", "/sbin"]
+tmpfs = ["/tmp", "/run", "~"]
+ro_binds_try = ["/run/systemd/resolve"]
+toolchain = [
+  "~/.local/bin/gitleaks",
+  "~/.local/bin/uv",
+  "~/.local/share/pipx/venvs/uv",
+  "~/.npm-global/bin/markdownlint-cli2",
+  "~/.npm-global/lib/node_modules/markdownlint-cli2",
+]
+path = ["~/.local/bin", "~/.npm-global/bin", "/usr/bin", "/bin"]
+# OPENCODE_DISABLE_MODELS_FETCH is fixed here, not passed through: it was measured unset in
+# the environment the runner starts from. Whether OpenCode then skips its models fetch is
+# unmeasured (ADR-0040). Every agent gets it, under bubblewrap or not.
+env_set = { TERM = "dumb", LANG = "C.UTF-8", OPENCODE_DISABLE_MODELS_FETCH = "1" }
+env_pass = []
+
+# A run a model's safeguard refused is stopped and rerun as a fresh session on another
+# enabled model (ADR-0045). The lists live in agent-run.py's DEFAULT_REPLACEMENT: a
+# cyber refusal goes to claude-opus-4-8 and a bio one to claude-opus-5, on claude-code;
+# a refused codex or opencode run also goes to claude-code, claude-opus-5-5 for any other
+# category. An optional [agents.<name>.replacement] table, with keys cyber, bio,
+# frontier_llm, reasoning_extraction, general_harms and default, each a list of at most
+# 4 { model, effort?, agent? } tables, replaces those lists for its agent; every candidate
+# must run on an enabled agent with a native cost cap. A slot spends at most twice its cap.
+
+[agents.claude-code]
+enabled = true
+endpoint = "anthropic"
+argv = ["claude", "-p", "--output-format", "stream-json", "--verbose", "{args}"]
+version_argv = ["claude", "--version"]
+help_argv = [["claude", "--help"]]
+help_skip = []
+model_flag = ["--model", "{model}"]
+effort_flag = ["--effort", "{effort}"]
+budget_flag = ["--max-budget-usd", "{usd}"]
+resume_argv = ["claude", "-p", "--resume", "{session_id}", "--output-format", "stream-json", "--verbose", "{args}"]
+tested_version = "2.1.330"
+output_parser = "claude-stream-json"
+plan_paths = ["~/.claude/plans"]
+transcript_paths = [
+  "~/.claude/projects",
+  "~/.claude/plans",
+  "~/.claude/sessions",
+  "~/.claude/file-history",
+  "~/.claude/shell-snapshots",
+  "~/.claude/session-env",
+  "~/.claude/paste-cache",
+  "~/.claude/backups",
+  "~/.claude/jobs",
+  "~/.claude/history.jsonl",
+]
+install_paths = [
+  "~/.local/bin/claude",
+  "~/.local/share/claude",
+  "~/.npm-global/bin/claude",
+  "~/.npm-global/lib/node_modules/@anthropic-ai",
+]
+timeout_s = 1800
+max_budget_usd = 10.0
+max_parallel = 2
+models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
+efforts = ["xhigh", "high", "medium"]
+
+[agents.claude-code.readonly_args]
+overlay = ["--permission-mode", "plan", "--permission-prompts", "none"]
+read-only = ["--permission-mode", "plan", "--permission-prompts", "none"]
+detect-only = ["--permission-mode", "plan", "--permission-prompts", "none"]
+
+[agents.claude-code.implement_args]
+overlay = ["--permission-mode", "bypassPermissions", "--permission-prompts", "none"]
+detect-only = ["--permission-mode", "acceptEdits", "--permission-prompts", "none"]
+
+[agents.claude-code.login_check]
+argv = ["claude", "auth", "status", "--text"]
+ok_exit = [0]
+no_exit = [1]
+
+[agents.claude-code.server_probe]
+process_names = []
+ports = []
+paths = []
+hint = ""
+
+[agents.claude-code.state_paths]
+ro = ["~/.claude", "~/.claude.json"]
+rw = ["~/.claude/projects"]
+volatile = ["~/.claude/projects/**"]
+guard = ["~/.claude/projects/*/memory"]
+
+[agents.claude-code.review]
+mode = "builtin"
+fallback = "prompt"
+level = "high"
+builtin_stdin = "/code-review {level} {base}..{head}"
+builtin_argv = []
+isolate_args = ["--setting-sources", "user"]
+extract_args = ["--setting-sources", "user", "--tools="]
+
+[agents.codex]
+enabled = true
+endpoint = "openai"
+argv = ["codex", "exec", "{args}", "--json", "-"]
+version_argv = ["codex", "--version"]
+help_argv = [["codex", "--help"], ["codex", "exec", "--help"], ["codex", "exec", "resume", "--help"], ["codex", "exec", "review", "--help"]]
+# A -c value is a config key, which no help page lists.
+help_skip = ["sandbox_mode=\"danger-full-access\""]
+model_flag = ["-m", "{model}"]
+effort_flag = ["-c", "model_reasoning_effort=\"{effort}\""]
+budget_flag = []
+resume_argv = ["codex", "exec", "{args}", "resume", "{session_id}", "-", "--json"]
+tested_version = "0.166.0"
+output_parser = "codex-jsonl"
+plan_paths = []
+transcript_paths = [
+  "~/.codex/sessions",
+  "~/.codex/history.jsonl",
+  "~/.codex/session_index.jsonl",
+  "~/.codex/shell_snapshots",
+]
+install_paths = ["~/.npm-global/bin/codex", "~/.npm-global/lib/node_modules/@openai"]
+timeout_s = 1800
+max_budget_usd = 0.0
+max_parallel = 2
+models = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol"]
+efforts = ["xhigh", "high", "medium"]
+
+[agents.codex.readonly_args]
+overlay = ["-s", "danger-full-access"]
+read-only = ["-s", "danger-full-access"]
+detect-only = ["-s", "read-only"]
+
+[agents.codex.implement_args]
+overlay = ["-s", "danger-full-access"]
+detect-only = ["-s", "workspace-write"]
+
+[agents.codex.login_check]
+argv = ["codex", "login", "status"]
+ok_exit = [0]
+no_exit = [1]
+
+[agents.codex.server_probe]
+process_names = ["codex"]
+ports = []
+paths = ["/", "/readyz", "/healthz"]
+hint = "stop it or start it with --ws-auth"
+
+[agents.codex.state_paths]
+ro = []
+rw = ["~/.codex"]
+volatile = [
+  "~/.codex/sessions/**",
+  "~/.codex/cache/**",
+  "~/.codex/tmp/**",
+  "~/.codex/.tmp/**",
+  "~/.codex/shell_snapshots/**",
+  "~/.codex/thread-writer-locks/**",
+  "~/.codex/*.sqlite*",
+  "~/.codex/.sqlite-maintenance.lock",
+  "~/.codex/models_cache.json",
+  "~/.codex/history.jsonl",
+  "~/.codex/session_index.jsonl*",
+  "~/.codex/auth.lock",
+  "~/.codex/installation_id",
+  "~/.codex/.sandbox_migration",
+]
+guard = [
+  "~/.codex/config.toml",
+  "~/.codex/rules",
+  "~/.codex/skills",
+  "~/.codex/plugins",
+  "~/.codex/packages",
+  "~/.codex/app-server-daemon",
+  "~/.codex/app-server-control",
+  "~/.codex/auth.json",
+  "~/.codex/AGENTS.md",
+  "~/.codex/AGENTS.override.md",
+]
+
+[agents.codex.review]
+mode = "builtin"
+fallback = "prompt"
+level = "high"
+builtin_stdin = ""
+builtin_argv = ["codex", "exec", "review", "-c", "sandbox_mode=\"danger-full-access\"", "--ignore-rules", "-m", "{model}", "-c", "model_reasoning_effort=\"{effort}\"", "--ephemeral", "--commit", "{head}"]
+isolate_args = ["--ignore-rules"]
+extract_args = ["--ignore-rules"]
+
+# Its one configured provider is on loopback (ADR-0022), so it counts as self-hosted.
+[agents.opencode]
+enabled = true
+endpoint = "self-hosted"
+argv = ["opencode", "run", "--format", "json", "{args}"]
+version_argv = ["opencode", "--version"]
+help_argv = [["opencode", "--help"], ["opencode", "run", "--help"]]
+# The plan and build agents' names are in no help page, and `opencode agent list` exits 1
+# sealed.
+help_skip = ["plan", "build"]
+model_flag = ["-m", "{model}"]
+effort_flag = ["--variant", "{effort}"]
+budget_flag = []
+resume_argv = ["opencode", "run", "-s", "{session_id}", "--format", "json", "{args}"]
+tested_version = "1.19.5"
+output_parser = "opencode-json"
+plan_paths = [".opencode/plans", "~/.local/share/opencode/plans"]
+install_paths = ["~/.opencode"]
+timeout_s = 3600
+max_budget_usd = 0.0
+max_parallel = 1
+models = []
+efforts = []
+
+[agents.opencode.readonly_args]
+overlay = ["--agent", "plan"]
+read-only = ["--agent", "plan"]
+detect-only = ["--agent", "plan"]
+
+[agents.opencode.implement_args]
+overlay = ["--agent", "build"]
+detect-only = ["--agent", "build"]
+
+# `opencode providers list` exits 0 and prints "0 credentials" in both states, so it
+# says nothing (ADR-0023 M2), and no CLI runs. With no argv, the opencode-json agent's
+# login comes from its providers (ADR-0040): every options.baseURL in
+# ~/.config/opencode/opencode.json must be plain http on a literal loopback name, never
+# OpenCode's own server, and one GET <baseURL>/models with no credential gives ok (200
+# and a non-empty data list) or no (refused, 401, 403). Anything else is unknown, which
+# never counts. agent-run.py fixes the config, path and timeout: a runner older than the
+# check parses this table with its own reader, which refuses any other key here.
+[agents.opencode.login_check]
+argv = []
+ok_exit = []
+no_exit = []
+
+# /global/health is left out on purpose: a health route exempted from a password would
+# read as open. Its port defaults to 0, which is random, so it is found by process name.
+[agents.opencode.server_probe]
+process_names = ["opencode"]
+ports = []
+paths = ["/session", "/config"]
+hint = "stop it or set OPENCODE_SERVER_PASSWORD"
+
+[agents.opencode.state_paths]
+ro = ["~/.config/opencode"]
+rw = ["~/.local/share/opencode", "~/.cache/opencode", "~/.local/state/opencode"]
+volatile = ["~/.local/share/opencode/**", "~/.cache/opencode/**", "~/.local/state/opencode/**"]
+guard = ["~/.cache/opencode/bin", "~/.local/share/opencode/auth.json"]
+
+# No transcript_paths to mask, so it cannot review.
+[agents.opencode.review]
+mode = "none"
+fallback = "none"
+level = "high"
+builtin_stdin = ""
+builtin_argv = []
+isolate_args = []
+extract_args = []
+
+# Docs only: not installed, not measured. Its headless plan mode can switch to YOLO
+# (ADR-0023 section 1), so it has no read-only arguments and cannot start.
+[agents.gemini]
+enabled = false
+disabled_reason = "not installed or measured; ADR-0023"
+endpoint = "google"
+argv = ["gemini", "--output-format", "stream-json", "{args}"]
+version_argv = ["gemini", "--version"]
+help_argv = [["gemini", "--help"]]
+help_skip = []
+model_flag = ["-m", "{model}"]
+effort_flag = []
+budget_flag = []
+resume_argv = ["gemini", "--resume", "{session_id}", "--output-format", "stream-json", "{args}"]
+tested_version = "unmeasured"
+output_parser = "none"
+plan_paths = []
+install_paths = ["~/.npm-global/bin/gemini", "~/.npm-global/lib/node_modules/@google"]
+timeout_s = 1800
+max_budget_usd = 0.0
+max_parallel = 1
+models = []
+efforts = []
+
+[agents.gemini.readonly_args]
+overlay = []
+read-only = []
+detect-only = []
+
+[agents.gemini.implement_args]
+overlay = []
+detect-only = []
+
+[agents.gemini.login_check]
+argv = []
+ok_exit = []
+no_exit = []
+
+[agents.gemini.server_probe]
+process_names = []
+ports = []
+paths = []
+hint = ""
+
+[agents.gemini.state_paths]
+ro = []
+rw = ["~/.gemini"]
+volatile = ["~/.gemini/tmp/**"]
+guard = ["~/.gemini/settings.json", "~/.gemini/GEMINI.md"]
+
+[agents.gemini.review]
+mode = "none"
+fallback = "none"
+level = "high"
+builtin_stdin = ""
+builtin_argv = []
+isolate_args = []
+extract_args = []
+
+[developer]
+agent = "claude-code"
+model = "claude-opus-5-5"
+effort = "xhigh"
+timeout_s = 14400
+max_budget_usd = 50.0
+max_attempts = 5
+
+[judge]
+agent = "claude-code"
+model = "claude-sonnet-5-5"
+effort = "high"
+timeout_s = 1800
+max_budget_usd = 5.0
+
+[reviewer]
+agent = "claude-code"
+model = "claude-opus-5-5"
+effort = "xhigh"
+timeout_s = 1800
+max_budget_usd = 10.0
+
+[[self_tests]]
+name = "structure"
+argv = ["tools/prism/structure-gate-test.sh"]
+baseline = 290
+timeout_s = 1800
+covers = [
+  "AGENTS.md",
+  "docs/AGENT-REFERENCE.md",
+  "docs/DOWNSTREAM.md",
+  "docs/GATES.md",
+  "docs/ROADMAP.md",
+  "docs/SETUP.md",
+  "docs/adr/README.md",
+  "docs/adr/template.md",
+]
+# Case 127 runs rule 9 over the worktree.
+stage_reads = ["*"]
+
+[[self_tests]]
+name = "readme-sections"
+argv = ["tools/prism/readme-sections-gate-test.sh"]
+baseline = 228
+timeout_s = 1800
+# Cases w1-w3 read the workflow's history step and run its run line.
+covers = [".github/workflows/verify.yml", "docs/adr/template.md"]
+# Case 37 runs the stage, history rules included, over the worktree.
+stage_reads = ["docs/adr/", "ledger/", "src/"]
+
+[[self_tests]]
+name = "cs"
+argv = ["tools/prism/cs-gate-test.sh"]
+baseline = 46
+timeout_s = 1800
+# Case 12 compares git's file list with ruff's, so a new Python file can turn it red while
+# the stage passes. Its case 13, a repeat of the stage, reads the same files.
+covers = ["*.py", "*.pyi", "*.ipynb"]
+
+[[self_tests]]
+name = "imports"
+argv = ["tools/prism/imports-gate-test.sh"]
+baseline = 39
+timeout_s = 1800
+covers = []
+# Case 12 runs the stage over the worktree.
+stage_reads = ["src/"]
+
+[[self_tests]]
+name = "types"
+argv = ["tools/prism/types-gate-test.sh"]
+baseline = 106
+timeout_s = 1800
+# Case 12f compares git's file list with mypy's, as cs case 12 does with ruff's. Its case
+# 14, a repeat of the stage, reads the same files.
+covers = ["*.py", "*.pyi"]
+
+[[self_tests]]
+name = "test"
+argv = ["tools/prism/test-gate-test.sh"]
+baseline = 100
+timeout_s = 1800
+# Its case 16 runs `make test` over the real worktree, so it executes src/ and tests/.
+profile = "gate"
+covers = []
+stage_reads = ["src/", "tests/"]
+
+[[self_tests]]
+name = "secrets"
+argv = ["tools/prism/secrets-gate-test.sh"]
+baseline = 83
+timeout_s = 1800
+covers = [
+  ".github/workflows/verify.yml",
+  "AGENTS.md",
+  "docs/adr/0009-gitleaks-secret-scanning-gate.md",
+  "docs/adr/README.md",
+  "src/MODULES-README.md",
+]
+
+[[self_tests]]
+name = "audit"
+argv = ["tools/prism/audit-gate-test.sh"]
+baseline = 114
+timeout_s = 1800
+covers = []
+
+[[self_tests]]
+name = "security"
+argv = ["tools/prism/security-gate-test.sh"]
+baseline = 172
+timeout_s = 1800
+covers = []
+# Cases 11d and 11f run both scans over the worktree, and they read every tracked file.
+stage_reads = ["*"]
+
+[[self_tests]]
+name = "hook"
+argv = ["tools/prism/hook-gate-test.sh"]
+baseline = 334
+timeout_s = 1800
+covers = []
+
+[[self_tests]]
+name = "deploy"
+argv = ["tools/prism/deploy-gate-test.sh"]
+baseline = 510
+timeout_s = 1800
+covers = ["AGENTS.md", "ORCHESTRATOR.md"]
+
+[[self_tests]]
+name = "graph"
+argv = ["tools/prism/graph-gate-test.sh"]
+baseline = 235
+timeout_s = 1800
+covers = [".github/workflows/verify.yml", "AGENTS.md", "ORCHESTRATOR.md", "PRISM.md"]
+
+[[self_tests]]
+name = "doctor"
+argv = ["tools/prism/doctor-gate-test.sh"]
+baseline = 428
+timeout_s = 1800
+covers = [
+  ".github/workflows/verify.yml",
+  "AGENTS.md",
+  "PRISM.md",
+  "docs/DOWNSTREAM.md",
+  "docs/SETUP.md",
+  "docs/adr/README.md",
+]
+
+[[self_tests]]
+name = "context-stats"
+argv = ["tools/prism/context-stats-gate-test.sh"]
+baseline = 406
+timeout_s = 1800
+covers = [
+  ".github/workflows/verify.yml",
+  "AGENTS.md",
+  "PRISM.md",
+  "docs/SETUP.md",
+  "docs/adr/README.md",
+]
+
+[[self_tests]]
+name = "agent-run"
+argv = ["tools/prism/agent-run-gate-test.sh"]
+baseline = 1811
+timeout_s = 3600
+# Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
+covers = [
+  ".github/workflows/verify.yml",
+  "AGENTS.md",
+  "docs/AGENT-REFERENCE.md",
+  "docs/SETUP.md",
+  "docs/adr/0031-ci-for-a-hand-closed-session.md",
+  "docs/adr/0032-the-close-in-one-command.md",
+  "docs/adr/README.md",
+]
+
+[[self_tests]]
+name = "e2e"
+argv = ["tools/prism/e2e-gate-test.sh", "~/pw-e2e"]
+env = { PLAYWRIGHT_BROWSERS_PATH = "~/pw-e2e" }
+requires = "~/pw-e2e"
+baseline = 176
+timeout_s = 1800
+covers = []
+# Cases 20a and 20b run the stage over the worktree.
+stage_reads = ["src/"]
+
+[[self_tests]]
+name = "orchestrator"
+argv = ["tools/prism/orchestrator-gate-test.sh"]
+baseline = 459
+timeout_s = 1800
+# It pins ORCHESTRATOR.md's text and parses the real ledger.
+covers = ["ORCHESTRATOR.md", "ledger/"]
+
+[[self_tests]]
+name = "guard"
+argv = ["tools/prism/guard-gate-test.sh"]
+# Group 07 signs resume requests with throwaway keys, as init's case 02w does.
+requires = "/usr/bin/ssh-keygen"
+baseline = 66
+timeout_s = 1800
+# Every case runs guard.py, or the runner's halt and resume, in temp fixtures; it reads
+# nothing outside tools/prism/ (ADR-0056).
+covers = []
+
+[[self_tests]]
+name = "init"
+argv = ["tools/prism/init-gate-test.sh"]
+# Case 02w runs ssh-keygen -l on synthetic public halves, as an oracle for init's check.
+requires = "/usr/bin/ssh-keygen"
+baseline = 220
+timeout_s = 1800
+# Its fixture is HEAD's tree through git archive, with only what differs from HEAD laid
+# over it, so it reads every tools/prism/ file through git (the map), and the rest of the
+# tree only as blobs. Its group 07 reads these.
+covers = [
+  "INSTALL.md",
+  "README.md",
+  "docs/AGENT-REFERENCE.md",
+  "docs/DOWNSTREAM.md",
+  "docs/SETUP.md",
+  "docs/adr/0034-public-release-onboarding.md",
+  "docs/adr/README.md",
+]
+
+[[self_tests]]
+name = "canary"
+argv = ["tools/prism/canary-gate-test.sh"]
+baseline = 133
+timeout_s = 7200
+# What it proves changes only when a self-test or a tool does: its own file is one of the four
+# that run everything, and any other tools/prism/ change runs it scoped, --only (ADR-0029).
+covers = []

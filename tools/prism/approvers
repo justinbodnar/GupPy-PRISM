@@ -1,0 +1,12 @@
+# tools/prism/approvers - who may sign an accept (ADR-0026). Public keys only.
+#
+# Read from the upstream ref, never the worktree, so a range cannot approve itself, and
+# agent-run.py refuses a range that edits this file: the human pushes such a change by
+# hand. The template ships with no key. `make init` writes the new owner's key from the
+# approval_key answer in INSTALL.md, and no signature verifies until a key is pushed:
+#
+#   docs/SETUP.md "The approval key"
+#
+# One line per key, in exactly this form:
+#
+#   prism-approver namespaces="prism-approval" ssh-ed25519 AAAA...

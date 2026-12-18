@@ -1,0 +1,8 @@
+# bandit's advisory profile for the code scope (`make security`, ORCHESTRATOR
+# m.1; ADR-0011): the gate profile in bandit.toml without its subprocess
+# inventory skips, so B404, B603 and B607 are reported for judgment, never
+# blocking. The tools scope keeps bandit-tools.toml. Read by bandit (-c) and by
+# tools/prism/security-check.py (tomllib), which rejects any key not used below.
+#   B101 (assert): ./tests/* only, as in the gate.
+[tool.bandit.assert_used]
+skips = ["./tests/*"]

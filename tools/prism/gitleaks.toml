@@ -1,0 +1,62 @@
+# tools/prism/gitleaks.toml - ruleset for the secrets gate (Makefile `secrets`
+# and `secrets-history`; ADR-0009).
+#
+# The gitleaks 8.30.1 default ruleset (222 rules, built into the binary), plus
+# two rules for credentials written into prose and docs, which the default set
+# does not cover (it has no basic-auth, URL-userinfo or DSN rule):
+#   - credential-pair-in-prose: a credential word (auth, login, password, user,
+#     ...) and, on the same line, a user:password pair, quoted, backticked or
+#     bare. It generalizes ForgeKit's basic-auth-prose, which needed the words
+#     "basic auth" and a quoted pair.
+#   - url-credential-pair: a password in URL userinfo (scheme://user:pw@host).
+# Each rule has one allowlist: a password part made only of letters, hyphens
+# and underscores is a placeholder (user:password, CHANGE_ME:CHANGE_ME), not a
+# credential.
+#
+# Policy (ADR-0009): there is no baseline, and gitleaks:allow comments and
+# .gitleaksignore files cannot silence a finding. This file is the only
+# exemption channel, and editing it is approval-gated (AGENTS.md "When to stop
+# and ask the developer" #4). A downstream that adopts a provider whose key
+# shape the default set misses adds a rule here in the same change.
+
+title = "PRISM secrets gate (ADR-0009)"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "credential-pair-in-prose"
+description = "A user:password pair written in prose or docs, after a credential word on the same line"
+regex = '''(?i)\b(?:basic[ _-]?auth|auth(?:entication|orization)?|credentials?|creds|log[ _-]?in|sign[ _-]?in|passw(?:or)?d|passphrase|pwd|user(?:name)?|account)\b[^\n\x60"']{0,60}?(?:[\x60"']([^\s\x60"':@/]{1,64}:[^\s\x60"':</][^\s\x60"']{5,127})[\x60"']|(?:^|[\s(=])([A-Za-z0-9._%+-]{1,64}:[^\s\x60"':</][^\s\x60"']{5,127}?)[.,;:)]*(?:\s|$))'''
+keywords = [
+    "auth",
+    "credential",
+    "creds",
+    "login",
+    "log in",
+    "log-in",
+    "log_in",
+    "sign in",
+    "sign-in",
+    "sign_in",
+    "passwd",
+    "password",
+    "passphrase",
+    "pwd",
+    "user",
+    "account",
+]
+
+[[rules.allowlists]]
+description = "A letters-only password part is a placeholder, not a credential"
+regexes = ['''^[^:]*:[A-Za-z_-]+$''']
+
+[[rules]]
+id = "url-credential-pair"
+description = "A password in URL userinfo (scheme://user:password@host)"
+regex = '''(?i)\b[a-z][a-z0-9+.-]{1,20}://([^\s/:@\x60"']{1,64}:[^\s/@\x60"':<][^\s/@\x60"']{2,127})@[^\s/@\x60"']'''
+keywords = ["://"]
+
+[[rules.allowlists]]
+description = "A letters-only password part is a placeholder, not a credential"
+regexes = ['''^[^:]*:[A-Za-z_-]+$''']

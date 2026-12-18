@@ -1,0 +1,8 @@
+{
+  "name": "prism-code-graph-tool",
+  "version": "0.0.0",
+  "private": true,
+  "dependencies": {
+    "@colbymchenry/codegraph-linux-x64": "1.6.2"
+  }
+}

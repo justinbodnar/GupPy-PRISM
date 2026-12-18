@@ -1,0 +1,16 @@
+# bandit's profile for the tools scope: the Python files directly in the
+# directories below, the gate's own stdlib checkers (ADR-0011). Both the gate
+# and `make security` use it. Read by bandit (-c, which reads only
+# [tool.bandit]) and by tools/prism/security-check.py (tomllib), which takes
+# the scope from [tool.prism.security] and rejects any other key. Every test
+# runs at every severity and confidence; these are the only exemptions:
+#   B310 (urllib urlopen): audit-check.py queries the PyPI Simple API, and its
+#     INDEX_URL accepts only https?:// URLs. B310 still blocks everywhere else.
+#   B404, B603, B607: the checkers run git by absolute path, with an argument
+#     list and no shell. The dangerous forms still block (B602, B605, B604,
+#     B609, prism-shell-command-injection).
+[tool.prism.security]
+dirs = ["tools/prism"]
+
+[tool.bandit]
+skips = ["B310", "B404", "B603", "B607"]

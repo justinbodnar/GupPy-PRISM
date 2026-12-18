@@ -1,0 +1,76 @@
+# tools/prism/self-test-map.toml - for each tracked file under tools/prism/, the host
+# self-tests the canary measured opening it (ADR-0029). A change to a file here selects its
+# row, every gate-profile self-test (the canary cannot watch one) and the canary, scoped to
+# the host self-tests chosen. Approval-gated (AGENTS.md stop-and-ask #4).
+#
+# Read strictly by agent-run.py: a row outside tools/prism/, a name that is not a host
+# self-test, a name out of table order or repeated, or a file that is not TOML runs every
+# self-test, saying why. A tools/prism/ file with no row, or a row whose file is gone, runs
+# every self-test too. agent-run.py, agents.toml, this file and canary-gate-test.sh decide
+# or measure selection, so they have no row and always run everything.
+#
+# A row leaves out a self-test whose covers already name the file, and one whose
+# stage_reads do: those open it only to repeat a stage `make verify` has just run, so they
+# select nothing (ADR-0027). Reads through git count as opens (ADR-0029): agent-run clones
+# HEAD for its real-hook cases, so it opens every file here.
+#
+# The canary checks every row both ways and prints the corrected rows when one is wrong:
+# copy them in from its log, do not edit a row by hand to make it pass.
+
+schema = 1
+
+[opens]
+"tools/prism/.markdownlint-cli2.jsonc" = ["secrets", "graph", "agent-run", "init"]
+"tools/prism/agent-run" = ["secrets", "agent-run", "orchestrator", "init"]
+"tools/prism/agent-run-gate-test.sh" = ["secrets", "agent-run", "init"]
+"tools/prism/approvers" = ["secrets", "agent-run", "init"]
+"tools/prism/audit-check.py" = ["secrets", "audit", "agent-run", "init"]
+"tools/prism/audit-gate-test.sh" = ["secrets", "audit", "agent-run", "init"]
+"tools/prism/bandit-advisory.toml" = ["secrets", "agent-run", "init"]
+"tools/prism/bandit-tools.toml" = ["secrets", "agent-run", "init"]
+"tools/prism/bandit.toml" = ["secrets", "agent-run", "init"]
+"tools/prism/check-structure.sh" = ["secrets", "doctor", "agent-run", "init"]
+"tools/prism/context-stats-gate-test.sh" = ["secrets", "context-stats", "agent-run", "init"]
+"tools/prism/context-stats.py" = ["secrets", "context-stats", "agent-run", "init"]
+"tools/prism/coverage-floor" = ["secrets", "agent-run", "init"]
+"tools/prism/coverage-floor-check.py" = ["secrets", "agent-run", "init"]
+"tools/prism/coverage.ini" = ["secrets", "agent-run", "init"]
+"tools/prism/cs-gate-test.sh" = ["cs", "secrets", "agent-run", "init"]
+"tools/prism/deploy-check.py" = ["secrets", "deploy", "agent-run", "init"]
+"tools/prism/deploy-gate-test.sh" = ["secrets", "deploy", "agent-run", "init"]
+"tools/prism/deploy.toml" = ["secrets", "deploy", "agent-run", "init"]
+"tools/prism/doctor-check.py" = ["secrets", "doctor", "agent-run", "init"]
+"tools/prism/doctor-gate-test.sh" = ["secrets", "doctor", "agent-run", "init"]
+"tools/prism/e2e-check.py" = ["secrets", "doctor", "agent-run", "e2e", "init"]
+"tools/prism/e2e-gate-test.sh" = ["secrets", "agent-run", "e2e", "init"]
+"tools/prism/e2e-pytest.ini" = ["secrets", "agent-run", "e2e", "init"]
+"tools/prism/e2e.toml" = ["secrets", "doctor", "agent-run", "e2e", "init"]
+"tools/prism/gitleaks.toml" = ["secrets", "agent-run", "init"]
+"tools/prism/graph-gate-test.sh" = ["secrets", "graph", "agent-run", "init"]
+"tools/prism/graph-query.py" = ["secrets", "graph", "doctor", "agent-run", "init"]
+"tools/prism/graph-tool/package-lock.json" = ["secrets", "graph", "agent-run", "init"]
+"tools/prism/graph-tool/package.json" = ["secrets", "graph", "doctor", "agent-run", "init"]
+"tools/prism/guard-gate-test.sh" = ["secrets", "agent-run", "guard", "init"]
+"tools/prism/guard.py" = ["secrets", "agent-run", "orchestrator", "guard", "init"]
+"tools/prism/guard.toml" = ["secrets", "agent-run", "guard", "init"]
+"tools/prism/hook-gate-test.sh" = ["secrets", "hook", "agent-run", "init"]
+"tools/prism/importlinter.ini" = ["imports", "secrets", "agent-run", "init"]
+"tools/prism/imports-gate-test.sh" = ["imports", "secrets", "agent-run", "init"]
+"tools/prism/init-gate-test.sh" = ["secrets", "agent-run", "init"]
+"tools/prism/init-repo.py" = ["secrets", "agent-run", "init"]
+"tools/prism/mypy.ini" = ["types", "secrets", "agent-run", "init"]
+"tools/prism/orchestrator-gate-test.sh" = ["secrets", "agent-run", "orchestrator", "init"]
+"tools/prism/project.toml" = ["readme-sections", "secrets", "agent-run", "orchestrator", "init"]
+"tools/prism/pytest.ini" = ["secrets", "agent-run", "init"]
+"tools/prism/readme-sections-check.py" = ["readme-sections", "secrets", "agent-run", "init"]
+"tools/prism/readme-sections-gate-test.sh" = ["readme-sections", "secrets", "agent-run", "init"]
+"tools/prism/ruff.toml" = ["cs", "secrets", "agent-run", "init"]
+"tools/prism/secrets-gate-test.sh" = ["secrets", "agent-run", "init"]
+"tools/prism/security-check.py" = ["secrets", "agent-run", "init"]
+"tools/prism/security-gate-test.sh" = ["secrets", "agent-run", "init"]
+"tools/prism/semgrep-boundaries.yaml" = ["secrets", "agent-run", "init"]
+"tools/prism/semgrep-security.yaml" = ["secrets", "agent-run", "init"]
+"tools/prism/structure-gate-test.sh" = ["secrets", "agent-run", "init"]
+"tools/prism/test-gate-test.sh" = ["secrets", "agent-run", "init"]
+"tools/prism/types-gate-test.sh" = ["types", "secrets", "agent-run", "init"]
+"tools/prism/types-suppressions-check.py" = ["secrets", "agent-run", "init"]

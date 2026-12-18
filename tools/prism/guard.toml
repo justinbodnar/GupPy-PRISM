@@ -1,0 +1,56 @@
+# tools/prism/guard.toml - the runner's operating limits (ADR-0056). tools/prism/guard.py
+# reads it and takes, for each limit, the least of its own CEILINGS, this file in the
+# worktree and this file at the upstream ref (refs/remotes/origin/<branch>, checked against
+# the remote with `git ls-remote`). An edit here can only lower a limit until it is pushed:
+# a raise takes effect once the upstream carries it, which is the push the human already
+# does. Raising past a ceiling is a hand edit to guard.py. Approval-gated (AGENTS.md
+# stop-and-ask #4); an autonomous (--auto) session may never list or land this file.
+#
+# Each limit is an outer backstop that stops a runaway Orchestrator or a loop of agents,
+# set well above a normal cycle; it is not a budget for one. The per-agent caps in
+# agents.toml still bind every run inside it. A normal session runs 4-5 planners and up to
+# 3 developer attempts, and no commit of the last 25 measured touched more than 19 files,
+# 1522 added or 206 removed lines. The dollar limits count each agent's reservation (its
+# own cap, or [assume_usd] below when it has none) until its reported cost settles it.
+
+schema = 1
+
+# One session: what its agents reserve and settle, counted from `start`.
+[session]
+usd = 150.0
+spawns = 40
+wall_hours = 12.0
+
+# One autonomous run: every --auto item in this checkout on the same upstream tip. The
+# human's push moves the tip and starts a new run.
+[run]
+usd = 400.0
+items = 8
+commits_ahead = 24
+wall_hours = 48.0
+
+# Rolling 24 hours, host-wide: every copy that has merged guard.py shares the journal.
+[day]
+usd = 300.0
+spawns = 150
+
+# One landing of a session approved with --auto, against its starting HEAD. A human-
+# approved session is bounded by the file list the human approved.
+[landing]
+files = 40
+added_lines = 6000
+removed_lines = 1000
+removed_files = 5
+
+# What an agent with no dollar cap of its own reserves, and settles at when it reports no
+# cost. A source can only raise these.
+[assume_usd]
+planner = 10.0
+developer = 50.0
+reviewer = 10.0
+judge = 5.0
+
+# Paths an --auto session may never list or land, added to guard.py's own: the approvers,
+# guard.py, this file, .githooks/ and .github/. A directory ends in /.
+[protected]
+paths = []

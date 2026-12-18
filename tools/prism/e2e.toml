@@ -1,0 +1,18 @@
+# tools/prism/e2e.toml - PRISM e2e gate declaration (ADR-0013). Read by
+# `make e2e`, a stage of `make verify` (tools/prism/e2e-check.py), which
+# rejects any key ADR-0013 does not allow. Approval-gated (AGENTS.md
+# stop-and-ask #4): this file is the human's statement of whether the project
+# serves a browser UI.
+#
+# ui = false: the project serves no browser UI. The stage then runs no spec
+# and launches no browser, and it FAILS if the tree shows a UI anyway: any
+# path under tests/e2e/, a file under src/ that a browser renders or runs
+# (.html .css .js .ts .tsx .vue .svelte ...), or a Python file under src/
+# that imports a web-serving module (flask, django, fastapi, http.server ...).
+# There is no exemption list.
+#
+# A downstream with a UI sets ui = true and adds server, ready_path,
+# ready_timeout, run_timeout and [e2e.browser_sha256], its golden-path and
+# error-path specs in tests/e2e/, and the pinned browser build (ADR-0013).
+[e2e]
+ui = false

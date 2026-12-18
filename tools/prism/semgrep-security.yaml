@@ -1,0 +1,67 @@
+# tools/prism/semgrep-security.yaml
+#
+# Repo-owned semgrep rules for Python security patterns that bandit 1.9.4
+# misses (measured; ADR-0011). They run on every Python file in the worktree,
+# in the security-gate stage (blocking) and in `make security` (advisory),
+# through `semgrep scan --experimental` (the OCaml engine) with no registry
+# rules and no network.
+#
+# AST patterns only: no pattern-regex (which would match comments, docstrings
+# and prose) and no metavariable-regex. String contents are matched with the
+# decoded string-literal operator "=~/regex/", as ForgeKit's own rules do;
+# metavariable-regex over quoted source text was measured to find nothing in
+# files that use PEP 695 generics, `type` aliases or a `match` statement.
+#
+# Self-test: tools/prism/security-gate-test.sh
+
+rules:
+  # A shell given a -c style script through an argument vector: any list or
+  # tuple whose first item is a shell (any directory, or behind env), and the
+  # varargs forms. Literal scripts block too, as bandit's B602 blocks a literal
+  # shell=True in this all-severity gate. Also: shell=True hidden from B602 in
+  # a **kwargs expansion, and the asyncio shell APIs bandit does not list.
+  - id: prism-shell-command-injection
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This runs a shell, or hides shell=True from review. Pass an argument
+      list with no shell, and pass keyword arguments explicitly (ADR-0011).
+    pattern-either:
+      - pattern: '["=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...]'
+      - pattern: '("=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...)'
+      - pattern: '["=~/^([^\/]*\/)*env$/", ..., "=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...]'
+      - pattern: '("=~/^([^\/]*\/)*env$/", ..., "=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...)'
+      - pattern: asyncio.create_subprocess_exec("=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...)
+      - pattern: asyncio.create_subprocess_exec("=~/^([^\/]*\/)*env$/", ..., "=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...)
+      - pattern: $LOOP.subprocess_exec($PROTO, "=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...)
+      - pattern: os.$EXEC($PATH, "=~/^([^\/]*\/)*(sh|bash|dash|zsh|ksh|mksh|ash|busybox)$/", ..., "=~/^-[A-Za-z]*c[A-Za-z]*$/", ...)
+      - pattern: subprocess.$FN(..., **$KW)
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern: $LOOP.subprocess_shell(...)
+
+  # TLS verification switched off, in the forms bandit misses (it catches only
+  # a call to ssl._create_unverified_context, as B323).
+  - id: prism-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate or hostname verification is switched off. Keep the
+      default context's checks (ADR-0011).
+    pattern-either:
+      - pattern: $CTX.check_hostname = False
+      - pattern: ssl.CERT_NONE
+      - pattern: ssl._create_unverified_context
+      - pattern: ssl._create_default_https_context = $X
+
+  # PyYAML's unsafe loaders, which PyYAML documents as resolving "all tags,
+  # even those known to be unsafe on untrusted input". bandit's B506 covers
+  # yaml.load without a safe loader, not these.
+  - id: prism-yaml-unsafe-load
+    languages: [python]
+    severity: ERROR
+    message: >-
+      This YAML loader can construct arbitrary Python objects. Use
+      yaml.safe_load (ADR-0011).
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)

@@ -1,0 +1,83 @@
+# Runs the same `make verify` gate chain as the pre-commit hook, plus the
+# full-history secrets scan (`make secrets-history`).
+name: verify
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      # fetch-depth: 0 fetches every commit on every branch and tag: nothing
+      # is staged in CI, so `make secrets-history` is CI's secret scan, and it
+      # (and the test stage's coverage-floor ratchet) needs the whole history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # The official release tarball, checked against the sha256 that the
+      # release's gitleaks_8.30.1_checksums.txt lists (a mismatch fails the
+      # step under bash -e), installed where the Makefile looks first, as on
+      # the dev host (ADR-0009). Keep the version in step with GITLEAKS_VERSION
+      # in the Makefile (the secrets stages reject any other).
+      - name: Install gitleaks 8.30.1 (pinned, sha256-verified; the secrets stages reject any other version)
+        run: |
+          d="$(mktemp -d)"
+          trap 'rm -rf -- "$d"' EXIT
+          curl -sSfL -o "$d/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $d/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$d/gitleaks.tar.gz" -C "$d" gitleaks
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "$d/gitleaks" "$HOME/.local/bin/gitleaks"
+      # The image's preinstalled Node.js (24.x) meets markdownlint-cli2's
+      # node >=22. Installing into ~/.npm-global, the dev host's layout, lets
+      # the Makefile's markdown stage find it; --ignore-scripts blocks
+      # install-time scripts. Keep the version in step with
+      # MARKDOWNLINT_VERSION in the Makefile (the stage rejects any other).
+      - name: Install markdownlint-cli2 0.23.3 (pinned; the markdown stage rejects any other version)
+        run: npm install --global --prefix "$HOME/.npm-global" --ignore-scripts --no-audit --no-fund markdownlint-cli2@0.23.3
+      # The image ships pipx (1.17.10) but not uv. A dev host installs uv from
+      # the checksum-verified release tarball instead (docs/SETUP.md, ADR-0017);
+      # `make dev` rejects any uv version but UV_VERSION in the
+      # Makefile, then syncs .venv from the committed, hashed uv.lock
+      # (--locked fails if it is stale), exactly as on the dev host.
+      - name: Install uv 0.13.1 (pinned; make dev rejects any other version)
+        run: pipx install uv==0.13.1
+      - name: Install the locked dev tools (make dev)
+        id: dev
+        run: make dev
+      # readme-sections' history rules H1-H6 (ADR-0023 section 6) compare a change
+      # with HEAD. In CI nothing is staged and the worktree is HEAD, so `make verify`
+      # checks nothing there: this step checks every commit the push brought, each
+      # against every parent. The push's ids reach the script only through env:, as
+      # GitHub's secure-use reference advises, never as an expression inside run:,
+      # which Actions pastes into the script before the shell runs it. A push it
+      # cannot check completely fails: a deleted branch, a force-push, a root commit,
+      # a shallow clone. The exceptions: a copy's adoption of the template's history,
+      # whose base's history is not walked, and a created branch, whose every commit
+      # is walked and whose one root commit is checked on its own (ADR-0057). The one
+      # exemption, LEGACY_EXEMPT, drops the template's two rule H4 violations made
+      # before the rule (ADR-0047). Pull requests skip it; their commits are checked
+      # when the push lands them on master.
+      - name: readme-sections history check (every pushed commit against its parents)
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: .venv/bin/python -I -B tools/prism/readme-sections-check.py history "$BEFORE" "$AFTER"
+      # Both gates run whatever the history step found, once make dev has
+      # succeeded, so a red history step never hides them; the job still fails
+      # when any step fails (ADR-0057).
+      - name: make secrets-history (every commit on every ref)
+        if: ${{ !cancelled() && steps.dev.outcome == 'success' }}
+        run: make secrets-history
+      - name: make verify
+        if: ${{ !cancelled() && steps.dev.outcome == 'success' }}
+        run: make verify

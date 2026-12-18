@@ -1,0 +1,56 @@
+# tools/prism/ruff.toml — config for the `cs` code-style gate (ADR-0004).
+#
+# The Makefile passes this file with --config, so ruff reads no other ruff
+# config and resolves every relative path below against the working
+# directory (the repo root).
+#   make cs       # verify-chain stage: format --check --diff + lint; never writes
+#   make cs-fix   # safe lint fixes, then format, then both checks again
+# Self-test (after touching this file or bumping ruff):
+#   tools/prism/cs-gate-test.sh
+#
+# Version note: uv.lock pins the exact ruff release and RUFF_VERSION in the
+# Makefile must match it. A ruff bump can change formatter style or rule
+# behavior: run `make cs-fix` in the same commit as the bump.
+
+# = pyproject.toml requires-python ">=3.12" (the self-test checks this).
+# Load-bearing: with --config ruff does not infer it, and ruff 0.17's
+# fallback is 3.11.
+target-version = "py312"
+line-length = 88          # formatter wrap target (ruff/Black default)
+indent-width = 4
+preview = false           # stable rules and style only
+# ForgeKit setRiskyAllowed(false): never apply a fix ruff marks unsafe.
+# Unsafe-fixable findings still fail the gate; fix them by hand. Never add
+# lint.extend-safe-fixes (it would promote unsafe fixes to safe).
+unsafe-fixes = false
+cache-dir = ".ruff_cache"
+# Scope: everything under the working directory minus .gitignore matches
+# (respect-gitignore, default true) and ruff's built-in excludes (.git,
+# .venv, build, dist, ...). Use extend-exclude, never exclude.
+# Markdown is markdownlint's (ADR-0003); ruff 0.16+ would
+# otherwise format Python code blocks in *.md files,
+# and cs-fix would rewrite docs (incl. docs/ROADMAP.md).
+extend-exclude = ["*.md"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"        # PSR-12: Unix LF only (ruff's default is "auto")
+skip-magic-trailing-comma = false
+docstring-code-format = false
+
+[lint]
+# The selection ruff's own docs give as their example (linter.md), plus W.
+select = [
+  "E",    # pycodestyle errors (stable subset)  ~ PSR-12 statement rules
+  "W",    # pycodestyle warnings                ~ PSR-12 trailing whitespace / EOF
+  "F",    # Pyflakes                            ~ no_unused_imports (+ correctness)
+  "I",    # isort                               ~ ordered_imports
+  "UP",   # pyupgrade, keyed to target-version  ~ Symfony modernization fixers
+  "B",    # flake8-bugbear                      stricter: no ForgeKit cs analog
+  "SIM",  # flake8-simplify                     ~ Symfony simplification fixers
+]
+ignore = [
+  "E501", # PSR-12 has no hard line limit; the formatter owns the soft limit
+  "W191", # redundant with the formatter (ruff docs, "Conflicting lint rules")
+]

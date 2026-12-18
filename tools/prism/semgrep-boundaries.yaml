@@ -1,0 +1,197 @@
+# tools/prism/semgrep-boundaries.yaml
+#
+# PRISM invariant rules: module rules that import-linter (ADR-0005) and mypy
+# (ADR-0007) cannot see. AST patterns and path globs only (ADR-0011). Each rule
+# has exactly one `paths` and cites its ADR in its message. Add a rule here only
+# through an ADR.
+#
+# prism-dynamic-import (ADR-0011): no dynamic import and no import-system change
+# in src/. import-linter analyses import statements only, so importlib,
+# __import__, runpy, loaders and sys.path edits are a side channel around the
+# module-boundary contracts, the import-channel counterpart of ForgeKit
+# ADR-0044's raw-SQL rule ("closes the side-channel Deptrac cannot see"). tests/
+# is out of its scope: it legitimately runs a module (runpy) and reloads one
+# (importlib.reload). importlib.util.find_spec (a lookup) and importlib.reload
+# are not flagged.
+#
+# Shape rules (ADR-0019). ForgeKit's class-shape tool, PHPArkitect, has no
+# equivalent here, because ADR-0002 states no class-level convention. These
+# encode the module-shape and test-double conventions it does state:
+#   prism-public-surface-undeclared: a module's package root assigns a
+#     module-level __all__. A root with no statement semgrep can anchor to
+#     (empty, comment-only or pass-only) binds no name and is not flagged.
+#   prism-module-name-invalid: a module's directory under src/ is a lowercase
+#     PEP 8 name. A directory with no statement yet is not flagged until code
+#     lands.
+#   prism-unspecced-mock: a test double in tests/ names a spec. The rule sees
+#     that one is named, not that it is meaningful. patch.multiple, PropertyMock
+#     and mock_open are not flagged.
+#   prism-unguarded-agent-spawn (ADR-0056 D1): tools/prism/agent-run.py starts
+#     an agent only through guarded_popen, which takes the guard's admission. A
+#     bare subprocess.Popen there may sit only in guarded_popen and the
+#     allow-listed git, gate and supervisor sites: capture, run_logged and
+#     launch_supervisor. subprocess.run, os.exec* and an aliased Popen are not
+#     flagged: the rule keeps the one shape every agent site has, it does not
+#     prove a process is not an agent.
+#
+# Runs in the security-gate stage (blocking) and in `make security`, through
+# `semgrep scan --experimental --project-root .`, which matches `paths` against
+# the repository root with or without git.
+#
+# Self-test: tools/prism/security-gate-test.sh
+
+rules:
+  - id: prism-dynamic-import
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A dynamic import or an import-system change bypasses the import-linter
+      module-boundary contracts (ADR-0005). Use an import statement (ADR-0011).
+    paths:
+      include:
+        - "src/"
+    pattern-either:
+      - pattern: importlib.import_module(...)
+      - pattern: importlib.__import__(...)
+      - pattern: __import__(...)
+      - pattern: importlib.util.spec_from_file_location(...)
+      - pattern: importlib.util.module_from_spec(...)
+      - pattern: importlib.machinery.$LOADER(...)
+      - pattern: zipimport.zipimporter(...)
+      - pattern: runpy.run_path(...)
+      - pattern: runpy.run_module(...)
+      - pattern: sys.path.$OP(...)
+      - pattern: sys.path = $X
+      - pattern: sys.path += $X
+      - pattern: sys.path[$I] = $X
+      - pattern: sys.path[$A:$B] = $X
+      - pattern: sys.path[:$B] = $X
+      - pattern: sys.path[$A:] = $X
+      - pattern: sys.path[:] = $X
+      - pattern: sys.meta_path.$OP(...)
+      - pattern: sys.path_hooks.$OP(...)
+      - pattern: sys.modules[$K] = $V
+      - pattern: site.addsitedir(...)
+  - id: prism-public-surface-undeclared
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A module's package root declares its public surface in a module-level
+      __all__ (ADR-0002, ADR-0019). An empty list declares an empty surface.
+    # Without this option a statement ellipsis reaches into nested blocks, so
+    # `if x: __all__ = []` would satisfy the first arm (measured).
+    options:
+      go_deeper_stmt: false
+    paths:
+      include:
+        - "src/*/__init__.py"
+    pattern-either:
+      - patterns:
+          - pattern: |
+              ...
+          - pattern-not-inside: |
+              ...
+              __all__ = ...
+              ...
+          - pattern-not-inside: |
+              ...
+              __all__: $T = ...
+              ...
+      # `def f(): __all__ = []` still satisfies the first arm with the option
+      # set (measured), so an assignment inside a def or class blocks here.
+      - patterns:
+          - pattern-either:
+              - pattern: __all__ = ...
+              - pattern: |
+                  __all__: $T = ...
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+              - pattern-inside: |
+                  class $C(...):
+                    ...
+  - id: prism-module-name-invalid
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A module's directory under src/ is a lowercase PEP 8 package name
+      (ADR-0002, ADR-0019).
+    # The globs list the bad characters: a negated class such as [!a-z0-9_] also
+    # matches `/`, which flagged every subpackage (measured).
+    paths:
+      include:
+        - "src/*[A-Z]*/"
+        - "src/*-*/"
+        - "src/*.*/"
+        - "src/[0-9]*/"
+    pattern: |
+      ...
+  - id: prism-unspecced-mock
+    languages: [python]
+    severity: ERROR
+    message: >-
+      A test double is built with spec=, spec_set=, autospec=True or
+      create_autospec, so it rejects calls the real object would reject
+      (ADR-0002, ADR-0019).
+    paths:
+      include:
+        - "tests/"
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: unittest.mock.Mock(...)
+              - pattern: unittest.mock.MagicMock(...)
+              - pattern: unittest.mock.AsyncMock(...)
+              - pattern: unittest.mock.NonCallableMock(...)
+              - pattern: unittest.mock.NonCallableMagicMock(...)
+          - pattern-not: $M(..., spec=$S, ...)
+          - pattern-not: $M(..., spec_set=$S, ...)
+          - pattern-not: $M($S, ...)
+      # $S above also matches a ** expansion, which can hide anything.
+      - pattern: unittest.mock.Mock(..., **$K, ...)
+      - pattern: unittest.mock.MagicMock(..., **$K, ...)
+      - pattern: unittest.mock.AsyncMock(..., **$K, ...)
+      - pattern: unittest.mock.NonCallableMock(..., **$K, ...)
+      - pattern: unittest.mock.NonCallableMagicMock(..., **$K, ...)
+      - patterns:
+          - pattern: unittest.mock.patch(...)
+          - pattern-not: unittest.mock.patch($T, $N, ...)
+          - pattern-not: unittest.mock.patch(..., new=$N, ...)
+          - pattern-not: unittest.mock.patch(..., spec=$N, ...)
+          - pattern-not: unittest.mock.patch(..., spec_set=$N, ...)
+          - pattern-not: unittest.mock.patch(..., autospec=$N, ...)
+          - pattern-not: unittest.mock.patch(..., new_callable=$N, ...)
+      - patterns:
+          - pattern: unittest.mock.patch.object(...)
+          - pattern-not: unittest.mock.patch.object($T, $A, $N, ...)
+          - pattern-not: unittest.mock.patch.object(..., new=$N, ...)
+          - pattern-not: unittest.mock.patch.object(..., spec=$N, ...)
+          - pattern-not: unittest.mock.patch.object(..., spec_set=$N, ...)
+          - pattern-not: unittest.mock.patch.object(..., autospec=$N, ...)
+          - pattern-not: unittest.mock.patch.object(..., new_callable=$N, ...)
+  - id: prism-unguarded-agent-spawn
+    languages: [python]
+    severity: ERROR
+    message: >-
+      An agent starts only through guarded_popen, which takes the guard's
+      admission (ADR-0056 D1). A bare subprocess.Popen in agent-run.py may sit
+      only in guarded_popen and the allow-listed capture, run_logged and
+      launch_supervisor.
+    paths:
+      include:
+        - "tools/prism/agent-run.py"
+    patterns:
+      - pattern: subprocess.Popen(...)
+      - pattern-not-inside: |
+          def guarded_popen(...):
+              ...
+      - pattern-not-inside: |
+          def capture(...):
+              ...
+      - pattern-not-inside: |
+          def run_logged(...):
+              ...
+      - pattern-not-inside: |
+          def launch_supervisor(...):
+              ...

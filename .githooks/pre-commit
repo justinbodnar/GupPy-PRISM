@@ -1,0 +1,19 @@
+#!/bin/sh
+# PRISM pre-commit gate: runs the full `make verify` chain exactly as
+# written, whatever the committer's environment says (Session 1.25, ADR-0012).
+# Any non-zero exit blocks the commit. Never bypass with --no-verify (AGENTS.md).
+# Enable once per clone with: make hooks   (sets core.hooksPath=.githooks)
+# Git runs hooks from the working-tree root, where the Makefile lives.
+#
+# make takes flags and variable assignments from MAKEFLAGS and GNUMAKEFLAGS
+# (-i, -n, -t, -o, -W, -C, -f, --eval, -v, VAR=value: each was measured to let
+# a failing chain exit 0), reads the makefiles MAKEFILES names before the
+# Makefile, and imports .SHELLFLAGS and .EXTRA_PREREQS from the environment
+# (dash drops those two dotted names, bash passes them on). MAKECMDGOALS from
+# the environment would hide the goal from the Makefile's guard; MAKELEVEL and
+# MFLAGS are sub-make bookkeeping (make 4.4.1 ignores MFLAGS). All eight are
+# cleared. `-f Makefile`: a GNUmakefile or makefile beside the Makefile would
+# otherwise be read instead (the Makefile also refuses to run while one exists).
+# There is no skip path: without make, env exits 127 and the commit is blocked.
+exec env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES -u MAKELEVEL \
+	-u MAKECMDGOALS -u .SHELLFLAGS -u .EXTRA_PREREQS make -f Makefile verify
