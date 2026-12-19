@@ -4891,9 +4891,10 @@ want = {"schema", "id", "repo", "created_at", "head_start", "phase", "request_sh
         "exclusions", "supervisor", "planners"}
 # ADR-0056: each supervisor's launch writes the guard block, so it is there exactly when one ran.
 want |= {"guard"} if s.get("supervisor") else set()
-sys.exit(0 if set(s) == want and s["schema"] == 2 else 1)
+want |= {"workflow_mode", "local_checkpoint"}
+sys.exit(0 if set(s) == want and s["schema"] == 2 and s["workflow_mode"] == "hosted" and s["local_checkpoint"] is None else 1)
 PYEOF
-check "27a state.json has exactly ADR-0023's session fields, ADR-0025's additions and ADR-0029's bindings" $?
+check "27a state.json keeps the exact schema-2 session envelope with hosted workflow and no local checkpoint" $?
 "$PY" -I - "$SDIR/state.json" <<'PYEOF'
 import json, sys
 s = json.load(open(sys.argv[1]))

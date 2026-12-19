@@ -1,8 +1,10 @@
 # GupPy-PRISM
 
-A starter repository that coordinates AI coding agents to plan, build, review,
-and test Python software. PRISM means **Programmable Repository Intelligence
-and Security Mesh**.
+A starter repository for building Python software with AI coding agents.
+Separate sessions propose plans, implement the chosen plan, and review the
+result. Every commit must pass the tests and security gates.
+
+PRISM means **Programmable Repository Intelligence and Security Mesh**.
 
 ## Quick start
 
@@ -38,8 +40,8 @@ in the same folder. Tell it:
 Describe your task in place of X. Request autonomous execution explicitly when
 you want it; otherwise you approve the plan before implementation.
 
-Every commit runs the security and quality gates. The complete guided setup
-is in [INSTALL.md](INSTALL.md); agent rules are in [AGENTS.md](AGENTS.md).
+The complete guided setup is in [INSTALL.md](INSTALL.md); agent rules are in
+[AGENTS.md](AGENTS.md).
 
 ## License
 
