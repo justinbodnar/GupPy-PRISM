@@ -603,7 +603,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:46 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:15 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 guard:9 19:3"
+PLAN="00:32 01:37 02:49 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69 and 71 to 76 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
@@ -991,6 +991,15 @@ new_home() { # new_home <dir>: a fake HOME with each stub at its real install pa
   write_stub "$h/.npm-global/lib/node_modules/@openai/codex/bin/codex.js"
   ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$h/.npm-global/bin/codex"
   write_stub "$h/.opencode/bin/opencode"
+}
+
+custom_codex() { # the same trusted stub installed through a custom npm/nvm prefix
+  CODEX_TEST_PREFIX="$FH/.nvm/versions/node/v99.0.0"
+  mkdir -p "$CODEX_TEST_PREFIX/bin" "$CODEX_TEST_PREFIX/lib/node_modules/@openai/codex/bin"
+  write_stub "$CODEX_TEST_PREFIX/lib/node_modules/@openai/codex/bin/codex.js"
+  ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$CODEX_TEST_PREFIX/bin/codex"
+  rm "$FH/.npm-global/bin/codex"
+  FP="$CODEX_TEST_PREFIX/bin:$FP"
 }
 
 guard_files() { # guard_files <dir>: guard.py, and a guard.toml at guard.py's ceilings, so no fixture's own cases trip a cap (ADR-0056)
@@ -2027,6 +2036,23 @@ check "02p an agent not installed is shown, not a FAIL" $?
 ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$FH/.npm-global/bin/codex"
 
 new_fixture
+rm "$FH/.npm-global/bin/codex"
+write_stub "$FH/.local/bin/codex"
+ar check
+[ "$RC" -eq 0 ] && grep -qE 'agents-check: codex: installed .*profile ok' <<<"$OUT"
+check "02au a standalone Codex in .local/bin passes the sealed profile checks" $?
+
+new_fixture
+custom_codex
+ar check
+[ "$RC" -eq 1 ] && grep -qF 'FAIL codex: installed outside install_paths' <<<"$OUT"
+check "02av a custom Codex prefix is refused until its exact installation is configured" $?
+table_edit '  "~/.local/bin/codex",' $'  "~/.nvm/versions/node/v99.0.0/bin/codex",\n  "~/.nvm/versions/node/v99.0.0/lib/node_modules/@openai/codex",\n  "~/.local/bin/codex",'
+ar check
+[ "$RC" -eq 0 ] && grep -qE 'agents-check: codex: installed .*profile ok' <<<"$OUT"
+check "02aw the exact custom launcher and resolved package pass without exposing the whole prefix" $?
+
+new_fixture
 mkdir -p "$TMP/elsewhere$SEQ"
 mv "$FH/.opencode/bin/opencode" "$TMP/elsewhere$SEQ/opencode"
 FP="$TMP/elsewhere$SEQ:$FP"
@@ -2759,6 +2785,21 @@ probe launcher-symlink test -L "$HOME/.npm-global/bin/codex"
 EOF
 run_to_end codex
 expect_probe "10l a symlink launcher is recreated as a symlink" launcher-symlink zero
+
+new_fixture
+custom_codex
+table_edit '  "~/.local/bin/codex",' $'  "~/.nvm/versions/node/v99.0.0/bin/codex",\n  "~/.nvm/versions/node/v99.0.0/lib/node_modules/@openai/codex",\n  "~/.local/bin/codex",'
+printf 'not an installation file\n' >"$FH/custom-prefix-secret"
+set_script codex <<'EOF' >"$conf_x"
+probe custom-launcher test -x "$HOME/.nvm/versions/node/v99.0.0/bin/codex"
+probe custom-write sh -c 'printf changed >> "$HOME/.nvm/versions/node/v99.0.0/lib/node_modules/@openai/codex/bin/codex.js"'
+probe private-home sh -c 'test ! -e "$HOME/custom-prefix-secret" && test ! -e "$HOME/.ssh"'
+EOF
+run_to_end codex
+expect_status "10m a planner runs from its exact custom Codex installation" ok
+expect_probe "10n its symlink launcher and resolved package are available" custom-launcher zero
+expect_probe "10o the custom program files stay read-only" custom-write nonzero
+expect_probe "10p other home files and SSH state stay hidden" private-home zero
 group_end 10
 
 # --- 11 layout refusals ------------------------------------------------------------
@@ -12975,13 +13016,15 @@ check "78w red post-bookkeeping deployment prevents checkpoint advancement" $?
 rm "$FH/gate-mode/deploy-red"
 cat >"$FH/.local/bin/git" <<'EOF'
 #!/bin/sh
+# git_output clears HOME, so locate the fixture flag from this shim, not $HOME.
+gate_mode="$(dirname "$0")/../../gate-mode"
 case "$*" in
   *' fetch prism-local')
-    if [ -e "$HOME/gate-mode/fetch-interrupted" ]; then exit 97; fi ;;
+    if [ -e "$gate_mode/fetch-interrupted" ]; then exit 97; fi ;;
 esac
 # Model a client interrupted after the private server accepted the push, before
 # its tracking-ref update completed. Native git push usually updates both itself.
-if [ "$#" -ge 6 ] && [ "$3" = push ] && [ "$5" = prism-local ] && [ -e "$HOME/gate-mode/fetch-interrupted" ]; then
+if [ "$#" -ge 6 ] && [ "$3" = push ] && [ "$5" = prism-local ] && [ -e "$gate_mode/fetch-interrupted" ]; then
   /usr/bin/git "$@" || exit "$?"
   old="${4##*:}"
   branch="$(/usr/bin/git -C "$2" symbolic-ref --short HEAD)" || exit "$?"

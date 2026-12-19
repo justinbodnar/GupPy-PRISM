@@ -142,6 +142,23 @@ make graph-refresh
 `make hooks` enables the gate. The graph tool uses its npm lock. Report
 package-network errors precisely, preserving versions and checksums.
 
+Locate each chosen CLI with `command -v claude` or `command -v codex`, and
+resolve its launcher with `readlink -f`. A standalone `~/.local/bin/codex`
+is supported. For a custom npm/nvm prefix outside the configured profile,
+inspect only that installation, then add its exact launcher and resolved
+program/package location to that chosen agent's `install_paths` in
+`tools/prism/agents.toml`. A symlink needs both its launcher entry and the
+program it resolves to; keep the symlink intact. Include the exact interpreter
+executable if it is outside the existing system bindings, and keep its bin
+directory on the explicit PATH for checks. Use only installed program files
+and containing directories owned by the current user or root, with no
+group/other write access; refuse
+dangling, unexpected or untrusted link targets. Never add all of HOME, an npm
+prefix, `.ssh`, an authentication/state directory, or all of `.local/bin`.
+Show any additional read-only program locations in the configuration summary;
+do not reinstall a working CLI or change its login. Rerun the profile checks
+after this narrow configuration adjustment.
+
 The final `make agents-check` in step 7 tests the selected roles, not template
 defaults. It requires `enforcement overlay`, installed/authenticated CLIs,
 and no failures. Report version warnings honestly. If namespaces or writable

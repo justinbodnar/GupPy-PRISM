@@ -26,7 +26,7 @@
 # ssh-keygen runs only in case 02w, as an oracle: `ssh-keygen -l -f` on synthetic public
 # halves written here, with HOME a fixture directory that must stay empty. make init
 # itself must run no OpenSSH program at all (cases 04x and 05d). Cases 07k to 07r and 07t
-# to 07y run docs/SETUP.md's approval-key blocks with a stub ssh-keygen, under fixture HOMEs.
+# to 07y run INSTALL.md's approval-key blocks with a stub ssh-keygen, under fixture HOMEs.
 #
 # Safety by construction:
 #   - every fixture, stub, key and temp dir lives under one mktemp dir (honoring TMPDIR)
@@ -1050,10 +1050,26 @@ grep -qxF "repo = \"$REPO1\"" "$P" && grep -qxF "maintainer = \"$MAINT1\"" "$P" 
   && grep -qxF "dev_checkout = \"$FX1\"" "$P" && [ "$(grep -E '^(inherited_names|chrome_profile|copyright_holder) ' "$P")" = "$(grep -E '^(inherited_names|chrome_profile|copyright_holder) ' "$TEMPLATE/tools/prism/project.toml")" ]
 check "04h project.toml: the new names and hosts, and inherited_names kept" $?
 OUT="$(head -3 "$FX1/README.md"; grep '^Created by' "$FX1/README.md")"
-[ "$(head -1 "$FX1/README.md")" = "# $REPO1" ] && grep -qxF "![$REPO1](docs/$DIST1-logo.png)" "$FX1/README.md" \
-  && [ -f "$FX1/docs/$DIST1-logo.png" ] && [ ! -e "$FX1/docs/$OLD_DIST-logo.png" ] && [ "$(grep -c '^Created by' "$FX1/README.md")" = 1 ] \
-  && grep -qxF "Created by $MAINT1." "$FX1/README.md"
-check "04i README.md: line 1, the logo and its file, the credit line" $?
+plain_readme=0
+[ "$(head -1 "$FX1/README.md")" = "# $REPO1" ] && [ "$(grep -c '^Created by' "$FX1/README.md")" = 1 ] \
+  && grep -qxF "Created by $MAINT1." "$FX1/README.md" && plain_readme=1
+F04LOGO="$(fixture four-logo "$REPO1")"
+"$PYTHON3" -I - "$F04LOGO/README.md" "$OLD_REPO" "$OLD_DIST" <<'PYEOF'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+text = path.read_text()
+logo = f"![{sys.argv[2]}](docs/{sys.argv[3]}-logo.png)"
+if logo not in text:
+    first, _, rest = text.partition("\n")
+    path.write_text(first + "\n\n" + logo + "\n" + rest.lstrip("\n"))
+PYEOF
+answers "$F04LOGO" "${A1[@]}"
+run_init "$F04LOGO"
+[ "$plain_readme" = 1 ] && [ "$RC" -eq 0 ] && grep -qxF "![$REPO1](docs/$DIST1-logo.png)" "$F04LOGO/README.md" \
+  && [ -f "$F04LOGO/docs/$DIST1-logo.png" ] && [ ! -e "$F04LOGO/docs/$OLD_DIST-logo.png" ] \
+  && [ "$(grep -c '^Created by' "$F04LOGO/README.md")" = 1 ] && grep -qxF "Created by $MAINT1." "$F04LOGO/README.md"
+check "04i README title/credit rename correctly, and a legacy logo link and asset are both renamed" $?
 OUT="$(grep -nE -- '--repo |^- `' "$FX1/AGENTS.md")"
 ! grep -qE -- "--repo $OLD_REPO( |$)" "$FX1/AGENTS.md" && grep -qF -- "--repo $REPO1" "$FX1/AGENTS.md" && grep -qE "^- \`$MOD1\` — " "$FX1/AGENTS.md"
 check "04j AGENTS.md: --repo and the Module index" $?
@@ -1239,22 +1255,25 @@ group_end 06
 INSTALL="$ROOT/INSTALL.md"
 OUT=""
 missing=""
-for word in 'make init' '.prism/init-answers.toml' 'uv lock' 'make dev' 'make agents-check' 'make doctor' 'make verify' 'git add -A' 'confirmed = true' 'read ORCHESTRATOR.md'; do
+for word in 'make init' '.prism/init-answers.toml' 'uv lock' 'make dev' 'make agents-check' 'make doctor' 'make verify' 'git add -A' 'confirmed = true' 'Read ORCHESTRATOR.md'; do
   grep -qF -- "$word" "$INSTALL" || missing="$missing [$word]"
 done
 [ -z "$missing" ]
 check "07a INSTALL.md names the commands this test ran and the steps after them${missing:+ (missing:$missing)}" $?
 missing=""
 for key in $TEMPLATE_KEYS $OPTIONAL_KEYS; do
-  grep -qF -- "\`$key\`" "$INSTALL" || missing="$missing $key"
+  grep -qwF -- "$key" "$INSTALL" || missing="$missing $key"
 done
 steps="$(grep -E '^## [0-9]+\. ' "$INSTALL" | tr '\n' '|')"
-[ -n "$TEMPLATE_KEYS" ] && [ -z "$missing" ] && grep -qF '|## 6. Check and commit|## 7. After the first push|## 8. Next|' <<<"|$steps"
-check "07b INSTALL.md names every key of the answers template${missing:+ (missing:$missing)}, and step 7 is After the first push, between 6 and 8" $?
-awk '/^## Step 3: / { q = 1; next } /^## / { q = 0 } q' "$ROOT/docs/SETUP.md" >"$TMP/x/step3"
-[ "$(grep -c '^- \*\*Without it,\*\*' "$INSTALL")" -ge 4 ] && [ "$(grep -c '^- \*\*Without it,\*\*' "$ROOT/docs/SETUP.md")" -ge 4 ] \
-  && grep -qF 'Give it a passphrase when `ssh-keygen` asks' "$TMP/x/step3" && grep -qF 'given its passphrase there' "$INSTALL"
-check "07c INSTALL.md and docs/SETUP.md say what is lost without each of the four credentials, and SETUP.md's Step 3 key gets a passphrase" $?
+[ -n "$TEMPLATE_KEYS" ] && [ -z "$missing" ] && grep -qF '|## 6. Verify and commit setup|## 7. Finish local setup or connect hosting|## 8. Start work|' <<<"|$steps"
+check "07b INSTALL.md names every answers key${missing:+ (missing:$missing)}, with verification, conditional checkpoint/hosting, then the fresh-session handoff" $?
+awk '/^## Hosted Git access$/ { q = 1; next } /^## / { q = 0 } q' "$INSTALL" >"$TMP/x/step3"
+credential_docs=1
+for heading in 'The approval key' 'The read-only fetch key' 'The push credential' 'The read-only CI token'; do
+  awk -v h="## $heading" '$0 == h { q = 1; next } /^## / { q = 0 } q' "$INSTALL" | grep -qF '**Without it,**' || credential_docs=0
+done
+[ "$credential_docs" = 1 ] && grep -qF 'Give it a passphrase when `ssh-keygen` asks' "$TMP/x/step3"
+check "07c all four conditional credentials explain their absence, and the hosted write key requires a passphrase" $?
 unknown=""
 for target in $(grep -oE '`make [a-z-]+`' "$INSTALL" | sed 's/`make //; s/`//' | LC_ALL=C sort -u); do
   grep -qE "^$target:" "$MAKEFILE" || unknown="$unknown $target"
@@ -1265,29 +1284,31 @@ awk '/^## 7\. / { q = 1; next } /^## / { q = 0 } q' "$INSTALL" >"$TMP/x/step7"
 first() { grep -nF -- "$1" "$TMP/x/step7" | head -1 | cut -d: -f1; }
 at_push="$(first 'git push -u origin HEAD')"
 at_fetch="$(first '.venv/bin/python -I -B -S tools/prism/agent-run.py fetch')"
-at_dry="$(first 'git push --dry-run git@prism-fetch-')"
+awk '/^## The read-only fetch key$/ { q = 1; next } /^## / { q = 0 } q' "$INSTALL" >"$TMP/x/fetch-key"
 OUT="$(cat "$TMP/x/step7")"
-! grep -qE '(^|[^A-Za-z-])ssh-add([^A-Za-z-]|$)' <(grep -v 'never' "$INSTALL") && grep -qF "never reads, lists or writes \`~/.ssh\`" "$INSTALL" \
-  && [ -n "$at_push" ] && [ -n "$at_fetch" ] && [ -n "$at_dry" ] && [ "$at_push" -lt "$at_fetch" ] && [ "$at_fetch" -lt "$at_dry" ]
-check "07e INSTALL.md keeps every key and ~/.ssh step the human's, never runs ssh-add, and step 7 runs the first push, then agent-run.py fetch, then the refused dry run" $?
+! grep -qE '(^|[^A-Za-z-])ssh-add([^A-Za-z-]|$)' <(grep -v 'never' "$INSTALL") && grep -qF "never read, list or write \`~/.ssh\`" "$INSTALL" \
+  && [ -n "$at_push" ] && [ -n "$at_fetch" ] && [ "$at_push" -lt "$at_fetch" ] \
+  && grep -qF 'git push --dry-run git@prism-fetch-' "$TMP/x/fetch-key" && grep -qF 'refused dry-run push' "$TMP/x/step7"
+check "07e credentials stay human-only: hosted first push precedes fetch and the optional fetch key requires a refused dry-run push" $?
 awk '/^## Quick start$/ { q = 1; next } /^## / { q = 0 } q' "$ROOT/README.md" >"$TMP/x/quick"
-grep -qF 'INSTALL.md' "$TMP/x/quick" && grep -qF 'Use this template' "$TMP/x/quick" && grep -qF 'Template repository' "$TMP/x/quick"
-check "07f README.md has a Quick start: the template button, read INSTALL.md, the template setting" $?
+grep -qF 'Run INSTALL.md' "$TMP/x/quick" && grep -qF 'git clone https://github.com/' "$TMP/x/quick" \
+  && grep -qF 'my-project' "$TMP/x/quick" && grep -qF 'codex' "$TMP/x/quick" && grep -qF 'Read ORCHESTRATOR.md and do X' "$TMP/x/quick"
+check "07f README quickstart clones into the project folder, supports either installed CLI and gives the install/fresh-session task prompts" $?
 awk '/^## Rename a copy$/ { q = 1; next } /^## / { q = 0 } q' "$ROOT/docs/DOWNSTREAM.md" >"$TMP/x/rename"
 grep -qF 'make init' "$TMP/x/rename" && grep -qF 'INSTALL.md' "$TMP/x/rename"
 check "07g docs/DOWNSTREAM.md \"Rename a copy\" starts from make init and INSTALL.md" $?
 grep -qF '`make init`' "$ROOT/docs/AGENT-REFERENCE.md" && grep -qF '`tools/prism/init-gate-test.sh`' "$ROOT/docs/AGENT-REFERENCE.md"
 check "07h docs/AGENT-REFERENCE.md lists make init and this self-test" $?
-! grep -qF 'will automate' "$ROOT/docs/SETUP.md" && grep -qF 'make init' "$ROOT/docs/SETUP.md"
-check "07i docs/SETUP.md says what make init does, not what a later session will" $?
+! grep -qF 'will automate' "$ROOT/INSTALL.md" && grep -qF 'make init' "$ROOT/INSTALL.md"
+check "07i INSTALL.md says what make init does, not what a later session will" $?
 grep -qE '^\| \[0034\]\(0034-public-release-onboarding\.md\) \| .* \| (Proposed|Accepted) \|$' "$ROOT/docs/adr/README.md" \
   && grep -qxF 'id: "0034"' "$ROOT/docs/adr/0034-public-release-onboarding.md" && grep -qF 'INSTALL.md' "$ROOT/docs/adr/0034-public-release-onboarding.md"
 check "07j ADR-0034 exists, names INSTALL.md, and has its Index row" $?
-# docs/SETUP.md "The approval key": each block run as the human runs it, by sh, under a
+# INSTALL.md "The approval key": each block run as the human runs it, by sh, under a
 # fixture HOME whose ssh-keygen is a stub that logs each call (ROADMAP Session 1.48,
 # ADR-0043). ~ is the fixture's, so the real ~/.ssh is never named.
-setup_block() { # setup_block <name>: the sh block after SETUP.md's <!-- approval-key: <name> --> marker
-  awk -v m="<!-- approval-key: $1 -->" '$0 == m { f = 1; next } f == 1 && $0 == "```sh" { f = 2; next } f == 2 && $0 == "```" { exit } f == 2 { print }' "$ROOT/docs/SETUP.md"
+setup_block() { # setup_block <name>: the sh block after INSTALL.md's <!-- approval-key: <name> --> marker
+  awk -v m="<!-- approval-key: $1 -->" '$0 == m { f = 1; next } f == 1 && $0 == "```sh" { f = 2; next } f == 2 && $0 == "```" { exit } f == 2 { print }' "$ROOT/INSTALL.md"
 }
 KB="$TMP/keyblocks"
 mkdir -p "$KB/bin" "$KB/outside"
@@ -1356,7 +1377,7 @@ h="$(key_home fresh)"
 run_block "$h" "$MAKE_BLOCK"
 OUT="$OUT"$'\n'"calls: $CALLS"
 [ "$RC" -eq 0 ] && [ "$CALLS" = "-t ed25519 -a 100 -f $h/.ssh/prism_approval -C prism-approval" ] && [ -f "$h/.ssh/prism_approval" ] && [ -f "$h/.ssh/prism_approval.pub" ]
-check "07k SETUP.md's approval-key block on a host with no key: ssh-keygen makes it, once, at ~/.ssh/prism_approval" $?
+check "07k INSTALL.md's approval-key block on a host with no key: ssh-keygen makes it, once, at ~/.ssh/prism_approval" $?
 kept pair "$MAKE_BLOCK" "already exists: keep it, and check the pair below"
 check "07l ... with the key there, it keeps both halves byte for byte, never calls ssh-keygen, and says to check the pair" $?
 kept pub-only "$MAKE_BLOCK" "exists with no private half: stop, and change nothing"
@@ -1404,11 +1425,13 @@ kept linked "$HALF_BLOCK" "is a symlink: stop, and change nothing" || odd="$odd 
 OUT="$OUT${odd:+ (wrong:$odd)}"
 [ "$ok" = 1 ] && [ -z "$odd" ]
 check "07r the public-half block makes the .pub from the private half, never from a linked one, and never writes over a .pub or a link that is there" $?
-awk '/^### The approval key$/ { q = 1; next } /^#/ { q = 0 } q' "$INSTALL" >"$TMP/x/install-key"
+awk '/^## The approval key$/ { q = 1; next } /^## / { q = 0 } q' "$INSTALL" >"$TMP/x/install-key"
+awk '/^## For the agent$/ { q = 1; next } /^## Pinned user tools$/ { q = 0 } q' "$INSTALL" >"$TMP/x/install-core"
 OUT="$(cat "$TMP/x/install-key")"
-grep -qF 'If it already exists, the block keeps it' "$TMP/x/install-key" && grep -qF 'checks the pair' "$TMP/x/install-key" \
-  && grep -qF 'You never check whether the key exists' "$TMP/x/install-key" && ! grep -qF 'ssh-keygen -' "$INSTALL"
-check "07s INSTALL.md's approval key step: an existing key is kept and checked, the human runs the block, and INSTALL.md has no ssh-keygen line of its own" $?
+grep -qF 'check the pair' "$TMP/x/install-key" && grep -qF 'Never overwrite either half' "$TMP/x/install-key" \
+  && grep -qF 'The agent never runs any of this' "$TMP/x/install-key" \
+  && grep -qF 'You never read, list or write' "$TMP/x/install-core" && ! grep -qE '^[[:space:]]*ssh-keygen ' "$TMP/x/install-core"
+check "07s the agent leaves keys alone; human instructions check existing pairs and never overwrite either half" $?
 # Replacing a key (the review of Session 1.48, finding 806ae47be66b): a move that mv -n
 # skipped, because an earlier rotation's .old was there, left the exposed key in use.
 ASIDE_BLOCK="$(setup_block set-aside)"
@@ -1496,7 +1519,7 @@ for s in pair pub-only; do
   h="$(key_home "$s")"
   not_moved "$UNLOOKED" "$KB/bin-mv" "NOT moved: " && ok=0
 done
-grep -nE 'mv (-n )?~/' "$ROOT/docs/SETUP.md" "$INSTALL" && ok=0
+grep -nE 'mv (-n )?~/' "$ROOT/INSTALL.md" "$INSTALL" && ok=0
 [ "$ok" = 1 ]
 check "07v sabotage: a move to a fixed .old name keeps the exposed key, so 07t is red; the block that does not look is caught by 07u; and no doc has an unchecked mv of the key" $?
 # A private half ssh-keygen -y cannot read (the review of Session 1.48, finding
@@ -1527,11 +1550,11 @@ h="$(key_home pair)"
 run_block "$h" "$CHECK_BLOCK" "$KB/bin-typo"
 run_block "$h" "$CHECK_BLOCK"
 has "the pair matches: reuse it" || odd="$odd retry"
-awk '/^## The approval key$/ { q = 1; next } /^## / { q = 0 } q' "$ROOT/docs/SETUP.md" >"$TMP/x/setup-key"
+awk '/^## The approval key$/ { q = 1; next } /^## / { q = 0 } q' "$ROOT/INSTALL.md" >"$TMP/x/setup-key"
 grep -qF 'A mistyped passphrase gives it, so run the check again' "$TMP/x/setup-key" && grep -qF 'A stop is not by itself a reason to replace a key' "$TMP/x/setup-key" \
   && grep -qF 'If the check answers without asking, the key has no passphrase' "$TMP/x/setup-key" \
   && ! grep -qF 'a pair that differs is a key to replace' "$TMP/x/setup-key" || odd="$odd text"
-grep -qF 'runs the check again on `NOT checked`' "$TMP/x/install-key" || odd="$odd install"
+grep -qF 'NOT checked' "$TMP/x/install-key" && grep -qF 'run the check again' "$TMP/x/install-key" || odd="$odd install"
 OUT="${odd:+wrong:$odd; }$OUT"
 [ -z "$odd" ]
 check "07w a private half ssh-keygen cannot read, as with a mistyped passphrase, gives NOT checked or NOT made, never a verdict on the key, and the next try answers" $?
@@ -1718,7 +1741,7 @@ run_in "$F10" "$H_CODEX"
 [ "$RC" -ne 0 ] && [ "$(template_reviewer)" = codex ] && has 'claude-code is not installed here, so it was drawn at random from: codex.'
 check "10b with claude-code not installed, the template's is drawn from the installed agents that can review" $?
 run_in "$F10" "$H_NONE"
-[ "$RC" -ne 0 ] && has 'init: FAIL - no agent that can review is installed here (claude-code or codex)' && has 'docs/SETUP.md "The agent"' && ! has 'reviewer_agent = ' && [ "$(fx_state "$F10")" = "$TEN" ]
+[ "$RC" -ne 0 ] && has 'init: FAIL - no agent that can review is installed here (claude-code or codex)' && has 'INSTALL.md "The agent"' && ! has 'reviewer_agent = ' && [ "$(fx_state "$F10")" = "$TEN" ]
 check "10c with none installed there is no template: init refuses, names the fix, and writes nothing" $?
 refusal "$F10" 'reviewer_agent "none" is refused: the review is on by default in every cycle (ADR-0036)' < <(variant reviewer_agent 'reviewer_agent = "none"')
 check "10d reviewer_agent \"none\" is refused, with its own reason" $?
@@ -1834,7 +1857,7 @@ OUT="$OUT11"
 has "init: your terminal, not the agent's; each is optional (INSTALL.md \"Credentials\"), with <repo> = $REPO1:" \
   && has '  no CI token: the remote is not on GitHub, so agent-run ci reports "no CI to read" (exit 6)' \
   && ! has 'read-only CI token' && ! has 'read-only fetch key' && ! has '<owner>' \
-  && grep -qxF '  read-only CI token: docs/SETUP.md "The read-only CI token"' <<<"$FIRST_OUT"
+  && grep -qxF '  read-only CI token: INSTALL.md "The read-only CI token"' <<<"$FIRST_OUT"
 check "11g its terminal steps leave out the CI token, fetch key and <owner>, and say ci has no CI to read (exit 6); a GitHub remote keeps the CI token step" $?
 "$GIT" -C "$F11" config remote.origin.pushurl "git@github.com:acme-fixture/$REPO1.git"
 run_init "$F11"
@@ -1893,6 +1916,7 @@ answers "$F11WT" "$(local_answers true)"
 run_init "$F11WT"
 [ "$RC" -ne 0 ] && has 'ordinary clone' && [ "$("$GIT" -C "$F11W" config --local --list)" = "$F11_CONFIG" ]
 check "11p local init refuses a linked worktree before changing the shared Git configuration" $?
+mkdir -p "$F11W/.prism"
 F11_PRIMARY_BEFORE="$(fx_state "$F11W")"
 answers "$F11W" "$(local_answers true)"
 run_init "$F11W"

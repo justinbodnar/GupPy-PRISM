@@ -247,7 +247,13 @@ transcript_paths = [
   "~/.codex/session_index.jsonl",
   "~/.codex/shell_snapshots",
 ]
-install_paths = ["~/.npm-global/bin/codex", "~/.npm-global/lib/node_modules/@openai"]
+# A standalone executable is allowed exactly, without exposing all of ~/.local/bin.
+# INSTALL.md scopes custom npm/nvm launchers and their resolved package separately.
+install_paths = [
+  "~/.local/bin/codex",
+  "~/.npm-global/bin/codex",
+  "~/.npm-global/lib/node_modules/@openai",
+]
 timeout_s = 1800
 max_budget_usd = 0.0
 max_parallel = 2
@@ -611,7 +617,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1847
+baseline = 1854
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [

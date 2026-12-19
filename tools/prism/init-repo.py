@@ -236,7 +236,7 @@ TEMPLATE = """\
 # 1. The project's name: the new repository's name. The folder must have it too.
 repo = ""
 
-# 2. Local-only by default. Omit this answer or use "local": GupPy manages its private
+# 2. Local-only by default. Omit this answer or use "local": the installer manages its private
 #    checkpoint automatically; visibility, fetch_key and push_key may be omitted.
 #    Hosted, as GitHub shows it, and whether the repository is public:
 #    git@github.com:<owner>/<repo>.git or https://github.com/<owner>/<repo>

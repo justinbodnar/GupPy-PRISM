@@ -14,9 +14,9 @@ The Python reference implementation of PRISM is a base repo that downstream Pyth
 2. **Do not add paid dependencies.** No paid SaaS, no commercial services, no subscriptions. If a free OSS equivalent exists, use it. If only paid solutions exist, surface the trade-off and wait for explicit approval.
 3. **Do not invent novel solutions** unless (a) no free tool exists for the job and (b) the maintainer has explicitly approved the custom build. Default to adoption over invention.
 4. **Do not use paid CI minutes** or any service that requires the repo to be public. Every gate must work in a private repository. All gates run via the pre-commit hook + make verify locally; CI runs the same make verify inside free private-repo minutes.
-5. **Commit to master; never run `git push`.** Work directly on master — no feature branches. The dev session commits to master and stops. The maintainer reviews, then pushes to origin by hand or signs an accept that `agent-run.py push` verifies (ADR-0026), gated on their test-and-approve.
+5. **Commit to master; never run `git push`.** Work directly on master — no feature branches. The dev session commits to master and stops. Local projects finish with the human's `finish-local` confirmation. For hosted projects, the maintainer reviews, then pushes by hand or signs an accept that `agent-run.py push` verifies (ADR-0026).
 6. **Keep the gate green.** Every commit must leave make verify green, and the sample package must keep working.
-7. **When in doubt, re-read this file.** It is the source of truth for the paradigm and its constraints. docs/ROADMAP.md is the authoritative build plan. [docs/PROBLEMS-TO-TACKLE.md](docs/PROBLEMS-TO-TACKLE.md) is the failure-mode checklist.
+7. **When in doubt, re-read this file.** It is the source of truth for the paradigm and its constraints. When selected, docs/ROADMAP.md is the authoritative build plan. Otherwise the human supplies the task directly. [docs/PROBLEMS-TO-TACKLE.md](docs/PROBLEMS-TO-TACKLE.md) is the failure-mode checklist.
 
 ## What PRISM is (and isn't)
 
@@ -98,7 +98,7 @@ Verification gates (NOT MCP — pre-commit / CI, chained by `make verify`, in or
 
 ## Eventual workflow
 
-You SSH into the dev host and type the task into the agent: "Add function X to module Y."
+Open the agent in your project checkout and type the task: "Add function X to module Y."
 
 1. **Boot.** The agent loads its config; nothing is spawned until a code-graph query.
 2. **Orient.** Lean AGENTS.md: use the code-graph tool (or ripgrep for what it does not index); consult ADRs whose governs: mentions your module.
@@ -107,7 +107,7 @@ You SSH into the dev host and type the task into the agent: "Add function X to m
 5. **Read target.** Read the target source file(s).
 6. **Write.** Make the change.
 7. **Local gates** on git commit: make verify (secrets, structure, markdown, readme-sections, cs, imports, types, test, audit, security-gate, e2e).
-8. **Commit.** Green → commit to master (no push — the maintainer reviews, then pushes by hand or through a signed accept). Red → the agent iterates with gate output as context.
+8. **Commit.** Green → commit to master; the human reviews and confirms local completion, or optionally publishes through the hosted workflow. Red → the agent iterates with gate output as context.
 
 ## Repo layout
 
@@ -123,9 +123,8 @@ You SSH into the dev host and type the task into the agent: "Add function X to m
 ├── LICENSE               ← the license; rule 8 checks it (ADR-0018)
 ├── .gitignore
 ├── docs/
-│   ├── ROADMAP.md        ← authoritative build plan (human-approved edits)
+│   ├── ROADMAP.md        ← optional build plan (human-approved edits)
 │   ├── DOWNSTREAM.md     ← checklist for renaming a copy or moving to a new machine
-│   ├── INSTALL.md          ← dev-host bootstrap: every tool, pinned and verified
 │   ├── GATES.md          ← on-demand: what each `make verify` stage checks
 │   ├── AGENT-REFERENCE.md ← on-demand: pre-approved operations, economics, starter prompt
 │   ├── PROBLEMS-TO-TACKLE.md ← on-demand: failure-mode checklist and future-work list
