@@ -1,6 +1,6 @@
 # Install
 
-This is the complete guided installation after the apt packages in README.md
+This is the complete guided installation after the prerequisites in README.md
 are installed, the repository is cloned into its project folder, and an
 installed, signed-in Claude Code or Codex session is open there. The human
 says **Run INSTALL.md**, answers questions, and stays in that session until
@@ -16,12 +16,12 @@ below are conditional reference for the agent, not extra default setup steps.
 - Read AGENTS.md and work from the checkout root. Follow these steps in order.
 - Keep human-facing messages short and plain. Ask only missing inputs, show
   detected defaults, and obtain one concise configuration confirmation.
-  Do not print large derived-value tables or dump prerequisite commands when
-  you can perform the approved user-level installs yourself.
+  Do not print large derived-value tables or add a tool-install permission question.
 - Nothing here starts a paid planner, developer, reviewer or judge. Those
   start in the fresh ORCHESTRATOR.md session, after installation.
-- Name missing user-level tools/destinations and get permission once before
-  installing under the user's home. Use the exact pinned blocks in this file.
+- Shared programs and pinned uv, gitleaks and markdownlint-cli2 are installed by
+  the human's upfront README.md command. Verify them; do not offer or perform
+  their installation during this guided procedure.
 - **You never run anything as root or with sudo.** Only a genuinely missing
   system package needs a human-run apt command. Do not introduce another host
   or development environment as an installation step.
@@ -40,22 +40,29 @@ below are conditional reference for the agent, not extra default setup steps.
 
 Run `id -u` and `make doctor`. A uid of 0 means ask the human to continue as
 their regular account; project installation and coding do not run as root.
-The human should already have run these system commands:
+The human should already have run the complete prerequisites block in README.md,
+including the three pinned tools and its PATH export. Start each shell call with
+`export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"`.
+
+The system-package portion is repeated here only as a human repair reference:
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y git make python3 nodejs npm curl ca-certificates ripgrep strace bubblewrap openssh-client
 ```
 
-Report an exact missing package only if this check finds one. A missing hook,
-virtual environment or graph index is expected before the later setup steps.
-Ask permission and install missing/wrong uv, gitleaks and markdownlint-cli2
-using "Pinned user tools" below. `make doctor` installs nothing itself.
+Report an exact missing prerequisite only if this check finds one. If a shared
+program or pinned uv, gitleaks or markdownlint-cli2 is missing or wrong, stop
+and point the human to README.md's prerequisites block. Do not ask to install
+them or run the repair-reference blocks below.
+
+A missing hook, virtual environment, project Python dependency, graph tool or
+graph index is expected before the later project setup steps; those items alone
+are not a prerequisite failure. `make doctor` installs nothing itself.
 
 The installed Claude Code or Codex that the human opened is the agent
-prerequisite; do not require Claude when they use Codex. The optional "The
-agent" section below has CLI installation commands if that prerequisite
-was missed. Sign-in is always the human's.
+prerequisite; do not require Claude when they use Codex. Installing and signing
+into that client is the human's prerequisite, not part of this procedure.
 
 Check host capabilities before paid work, but do not run the template's
 role-specific `make agents-check` before configuring the chosen roles. Its
@@ -276,9 +283,10 @@ has a dollar cap when it supports only time limits.
 
 ## Pinned user tools
 
-Run only missing/wrong tool blocks, after approval. Each verifies pinned
-checksums before installing under the user's home. Keep the current shell
-PATH explicit as step 4 shows; no mid-install logout or restart is needed.
+These blocks are human repair references and the checksum source read by
+`make doctor`. The guided procedure does not execute them or ask permission
+to install these tools. README.md installs these same pins upfront. Keep the
+current shell PATH explicit as step 4 shows; no mid-install logout is needed.
 
 **gitleaks.** The tarball's hash is the one in the release's `checksums.txt`; the second is the binary inside it (ADR-0009).
 
@@ -349,25 +357,10 @@ PLAYWRIGHT_BROWSERS_PATH="$HOME/pw-e2e" .venv/bin/playwright install --only-shel
 
 ## The agent
 
-Claude Code or Codex must be installed and signed in before it can read this
-file. The apt packages do not install either coding agent. If missed, the
-human chooses one user-level install:
-
-```sh
-npm install --global --prefix "$HOME/.npm-global" --no-audit --no-fund @anthropic-ai/claude-code
-```
-
-Or Codex:
-
-```sh
-npm install --global --prefix "$HOME/.npm-global" --no-audit --no-fund @openai/codex
-```
-
-The terminal starting it needs
-`export PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH"`. Sign-in is
-the human's. The human may approve persisting that export once in their
-profile; the agent still uses explicit PATH for this installation's commands.
-Both CLIs can develop and review; other planner agents are optional.
+Claude Code or Codex must already be installed, on PATH and signed in before
+this procedure starts. The human manages that client; this guide does not
+install or sign into it. Both CLIs can develop and review; other planner
+agents are optional.
 
 ## Hosted Git access
 
