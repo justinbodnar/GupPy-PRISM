@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -194,15 +194,13 @@ chmod 755 "$BIN/ssh" "$BIN/git"
 # The fixture's new names, joined at run time: rule 9 scans this file in the renamed
 # copy, where each is a current name, so none may appear here whole.
 join() { local IFS=""; printf '%s' "$*"; }
-REPO1="$(join my - project)"
-DIST1="$(pep503 "$REPO1")"
-MOD1="$(tr '[:upper:]-' '[:lower:]_' <<<"$REPO1")"
+PUBLIC_BOOTSTRAP="git clone https://github.com/justinbodnar/$(join Gup Py - PRISM).git $(join my - project)"
+PUBLIC_BOOTSTRAP_CD="cd $(join my - project)"
 MAINT1="$(join Mi ra ' ' Van tol)"
 HOST1="$(join fixture-host - a)"
 REPO2="$(join Birch - Gadgets)"
 DIST2="$(pep503 "$REPO2")"
 # adr_namespace as init derives it (ADR-0046): the dist name's letters and digits.
-NS1="$(printf '%s' "$DIST1" | tr -cd 'a-z0-9' | sed 's/^[0-9]*//' | cut -c1-16)"
 NS2="$(printf '%s' "$DIST2" | tr -cd 'a-z0-9' | sed 's/^[0-9]*//' | cut -c1-16)"
 # A maintainer with YAML's flow and comment characters, ', ', ' #', '[', ']' and ': '.
 # Each word stays one rule 9 can scan for without a false hit in the copy.
@@ -298,10 +296,11 @@ SHAPE_EDITS="names sample module-adr roadmap approver reviewer"
 # there (ADR-0049); template_shape <dir> own leaves that out, as a control.
 # template_shape <dir> module prints the module and writes nothing.
 template_shape() {
-  "$PYTHON3" -I - "$1" "${2:-}" "$SHAPE_EDITS" <<'PYEOF'
+  "$PYTHON3" -I - "$1" "${2:-}" "$SHAPE_EDITS" "$PUBLIC_BOOTSTRAP" "$PUBLIC_BOOTSTRAP_CD" <<'PYEOF'
 import base64, configparser, os, re, shutil, struct, sys, tomllib
 
 root, skip, edits = sys.argv[1], sys.argv[2], sys.argv[3].split()
+bootstrap, bootstrap_cd = sys.argv[4:6]
 PROJECT, INDEX = "tools/prism/project.toml", "docs/adr/README.md"
 APPROVERS, AGENTS = "tools/prism/approvers", "tools/prism/agents.toml"
 ROADMAP, INI, GUIDE = "docs/ROADMAP.md", "tools/prism/importlinter.ini", "AGENTS.md"
@@ -576,10 +575,12 @@ if skip != "own":
 
     def kept(rel, text):
         out, inside = [], False
-        for n, line in enumerate(text.split("\n")):
+        lines = text.split("\n")
+        for n, line in enumerate(lines):
             if rel == GUIDE and re.match(r"##? ", line):
                 inside = line == "## Module index"
-            if rel == "README.md" and (n == 0 or logo.fullmatch(line) or re.fullmatch(r"Created by .+\.", line)):
+            if rel == "README.md" and (n == 0 or logo.fullmatch(line) or re.fullmatch(r"Created by .+\.", line)
+                    or line == bootstrap or (line == bootstrap_cd and n > 0 and lines[n - 1] == bootstrap)):
                 pass
             elif rel == "pyproject.toml" and re.fullmatch(r'(?:name|description) = "[^"]*"', line):
                 pass
@@ -646,6 +647,30 @@ if ! OLD_MODULE="$(template_shape "$TEMPLATE" module 2>&1)"; then
   echo "init-gate-test: $OLD_MODULE"
   exit 1
 fi
+# Prefer the advertised folder, but still test a real rename when this is already a copy.
+REPO1=""
+for init_repo_candidate in "$(join my - project)" "$(join Acme - Widgets)" "$(join Cedar - Tools)"; do
+  init_repo_collision=0
+  init_candidate_dist="$(pep503 "$init_repo_candidate")"
+  for init_source_name in "$OLD_REPO" "$OLD_DIST" "$OLD_MODULE" "${INHERITED[@]}"; do
+    init_source_dist="$(pep503 "$init_source_name")"
+    if [ -n "$init_source_dist" ] && [[ "$init_candidate_dist" == *"$init_source_dist"* ]]; then
+      init_repo_collision=1
+      break
+    fi
+  done
+  if [ "$init_repo_collision" = 0 ]; then
+    REPO1="$init_repo_candidate"
+    break
+  fi
+done
+if [ -z "$REPO1" ]; then
+  echo "init-gate-test: every primary fixture identity collides with a source or inherited name"
+  exit 1
+fi
+DIST1="$(pep503 "$REPO1")"
+MOD1="$(tr '[:upper:]-' '[:lower:]_' <<<"$REPO1")"
+NS1="$(printf '%s' "$DIST1" | tr -cd 'a-z0-9' | sed 's/^[0-9]*//' | cut -c1-16)"
 TREE_BEFORE_SHAPE="$(tree_sum "$TEMPLATE")"
 if ! SHAPED="$(template_shape "$TEMPLATE" 2>&1)"; then
   echo "init-gate-test: $SHAPED"
@@ -709,8 +734,17 @@ scanned_hits() { # scanned_hits <fixture> <name>...: the files that still name o
   for n in "$@"; do args+=(-e "$n"); done
   (cd "$fx" && "$GIT" ls-files -z -c -o --exclude-standard | tr '\0' '\n' \
     | grep -vE '^(docs/adr/[0-9]|docs/adr/[a-z][a-z0-9]*-[0-9]{4}-|ledger/|docs/ROADMAP\.md$|LICENSE$|uv\.lock$)' \
-    | while IFS= read -r f; do [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f"; done \
-    | xargs -0 -r grep -I -l -i -w -F "${args[@]}" --)
+    | while IFS= read -r f; do
+      [ -f "$f" ] && [ ! -L "$f" ] || continue
+      if [ "$f" = README.md ]; then
+        awk -v clone="$PUBLIC_BOOTSTRAP" -v cdline="$PUBLIC_BOOTSTRAP_CD" '
+          { if ($0 != clone && !($0 == cdline && previous == clone)) print; previous = $0 }
+        ' "$f" >"$TMP/x/scanned-readme"
+        if grep -I -q -i -w -F "${args[@]}" -- "$TMP/x/scanned-readme"; then printf '%s\n' "$f"; fi
+      else
+        grep -I -l -i -w -F "${args[@]}" -- "$f"
+      fi
+    done)
 }
 connects() { grep -E 'connect\(.*AF_INET' "$1"; }
 # venv_py <args>: the real .venv's interpreter, which imports from the real .venv. -I
@@ -1195,6 +1229,14 @@ check "06a changed answers: it exits 0" $?
 OUT="$(scanned_hits "$FX2" "$REPO1" "$DIST1" "$MOD1" "$MAINT1" "$HOST1"; grep -n -i -F -e "$REPO1" -e "$MOD1" -e "$MAINT1" -e "$HOST1" "$FX2/tools/prism/project.toml")"
 [ -z "$OUT" ]
 check "06b every first-run name is gone from the files rule 9 scans and from project.toml" $?
+cp "$FX2/README.md" "$TMP/x/readme-before06n"
+printf '\nA stale reference to %s.\n' "$REPO1" >>"$FX2/README.md"
+OUT="$(scanned_hits "$FX2" "$REPO1" "$DIST1" "$MOD1" "$MAINT1" "$HOST1")"
+stale_readme_seen=0
+grep -qxF README.md <<<"$OUT" && stale_readme_seen=1
+cp "$TMP/x/readme-before06n" "$FX2/README.md"
+[ "$stale_readme_seen" = 1 ] && cmp -s "$TMP/x/readme-before06n" "$FX2/README.md"
+check "06n the public README example does not hide another stale first-run name, and its original bytes are restored" $?
 ADR2="$FX2/docs/adr/$N_ADR-gadgetry-module.md"
 static=0
 [ -d "$FX2/src/gadgetry" ] && [ -d "$FX2/tests/gadgetry" ] && [ ! -e "$FX2/src/$MOD1" ] && [ ! -e "$FX2/docs/adr/$N_ADR-$DIST1-module.md" ] \
