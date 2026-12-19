@@ -1880,6 +1880,7 @@ answers "$F14" "$(codex14)" 'judge_agent = "codex"' 'judge_model = "gpt-judge-fi
 run_in "$F14" "$FHOME"
 [ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-judge-fixture', 'high', 1111, 0.0)" ]
 check "14f explicit judge model/effort survive even when its backend matches the developer" $?
+rm -f -- "$F14/.prism/init-answers.toml"
 refusal "$F14" "judge_agent 'nobody' is not in tools/prism/agents.toml" < <(variant x; printf '%s\n' 'judge_agent = "nobody"')
 check "14g an unknown judge is refused before any project writes" $?
 refusal "$F14" "judge_agent 'gemini' is disabled" < <(variant x; printf '%s\n' 'judge_agent = "gemini"')
