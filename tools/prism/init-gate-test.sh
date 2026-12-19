@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 11:10 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 11:13 12:24 13:21 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1852,6 +1852,30 @@ sed -i "s/^name = \"$OLD_DIST\"\$/name = \"$DIST1\"/" "$STAND11/uv.lock"
 OUT="$(bash "$STAND11/tools/prism/check-structure.sh" "$STAND11" 2>&1)"
 grep -qx 'structure: OK - all structure checks passed (1 module(s))' <<<"$OUT"
 check "11i with uv.lock as uv lock writes it, the copy's structure check is OK: rule 8c reads the file:// remote's name" $?
+# A local-only project: remote = "local" names a bare repository under HOME, which the
+# human creates, and visibility, fetch_key and push_key may be left out (ADR-0058).
+local_answers() { # local_answers <confirmed>: A1 with remote "local", and no visibility, fetch_key or push_key
+  variant remote 'remote = "local"' | grep -vE '^(visibility|fetch_key|push_key) = ' | sed "s/^confirmed = true\$/confirmed = $1/"
+}
+F11L="$(fixture eleven-local "$REPO1")"
+mkdir -p "$F11L/.prism"
+F11L_BEFORE="$(fx_state "$F11L")"
+RL="$FHOME/git/$REPO1.git"
+answers "$F11L" "$(local_answers false)"
+run_init "$F11L"
+rm -f -- "${F11L:?}/.prism/init-answers.toml"
+[ "$RC" -ne 0 ] && has "init: PREVIEW - nothing written" && grep -qxF "$(row remote "$RL" 'local-only: a bare repository you create, INSTALL.md 7')" <<<"$OUT" \
+  && grep -qxF "$(row visibility private 'local-only')" <<<"$OUT" && grep -qxF "$(row 'push url' "$RL" 'the remote as given, not on GitHub')" <<<"$OUT" \
+  && [ "$(fx_state "$F11L")" = "$F11L_BEFORE" ]
+check "11k remote = \"local\": with no visibility, fetch_key or push_key, the preview shows ~/git/<repo>.git and private, and writes nothing" $?
+answers "$F11L" "$(local_answers true)"
+run_init "$F11L"
+rm -f -- "${F11L:?}/.prism/init-answers.toml"
+[ "$RC" -eq 0 ] && [ "$("$GIT" -C "$F11L" config --get-all remote.origin.url)" = "$RL" ] && ! "$GIT" -C "$F11L" config --get-all remote.origin.pushurl >/dev/null \
+  && [ ! -e "$RL" ] && [ ! -e "$FHOME/git" ] && has "  the local remote, before the first push: git init --bare $RL" && has '  no CI token: the remote is not on GitHub'
+check "11l init sets that path as the url alone, creates nothing outside the checkout, and gives the human the bare repository's command" $?
+refusal "$F11L" "so set push_key = false" < <(variant remote 'remote = "local"' | grep -vE '^(visibility|fetch_key) = ')
+check "11m a local-only project still refuses push_key = true, which needs GitHub" $?
 group_end 11
 
 # --- 12 the template's shape, from a copy (ROADMAP Session 1.48, ADR-0043) --------------

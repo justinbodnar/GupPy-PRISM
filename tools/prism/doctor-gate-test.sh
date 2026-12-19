@@ -99,7 +99,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:11 01:4 02:53 03-04:198 05:7 06:26 07:11 08:12 09:9 10:13 11:12 12:3 13:33 14:17 guard:12 15:6"
+PLAN="00:11 01:4 02:53 03-04:198 05:7 06:26 07:11 08:12 09:10 10:13 11:12 12:3 13:33 14:17 guard:12 15:6"
 SELF_NAME="doctor-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1099,6 +1099,11 @@ DPATH="$b"
 masked "$d" --ro-bind /dev/null "$(readlink -f "$GIT")" --
 DPATH="$BIN"
 expect_bad "09h git on PATH but not in /usr/bin:/bin" MISSING 'git in /usr/bin:/bin' "sudo apt-get install -y git"
+# uid 0 in a user namespace is root to every check doctor makes (ADR-0058).
+d="$(fixture as-root)"
+masked "$d" --unshare-user --uid 0 --gid 0 --
+expect_bad "09h1 running as root fails, saying only SETUP.md Step 1 is root's" "WRONG VALUE" 'running as root' "make a regular user as docs/SETUP.md Step 1 says, log in as that user, and run make doctor again"
+cover user
 
 # Every item in the golden run has a case above.
 uncovered=""

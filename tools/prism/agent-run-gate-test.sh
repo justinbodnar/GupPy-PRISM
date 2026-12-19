@@ -603,7 +603,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:46 03:8 04:16 05:17 06:16 07:10 08:31 09:13 10:15 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:33 30:61 31:34 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:11 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 guard:9 19:3"
+PLAN="00:32 01:37 02:46 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:15 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69 and 71 to 76 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
@@ -999,6 +999,8 @@ guard_files() { # guard_files <dir>: guard.py, and a guard.toml at guard.py's ce
 }
 new_fixture() { # new_fixture: sets FX (a temp repo), FH (its HOME), FT (its TMPDIR), FP (PATH), FG (its guard journal)
   SEQ=$((SEQ + 1))
+  # A case that plans at read-only, where implement refuses, sets it (ADR-0058).
+  PLAN_ONLY=""
   FX="$TMP/f$SEQ/ck"
   FH="$TMP/f$SEQ/home"
   FT="$TMP/f$SEQ/tmp"
@@ -1095,7 +1097,7 @@ start_run() { # start_run <agent> [flags...]: draft and start one planner; sets 
   AGENT="$a"
   PDIR="$SDIR/planners/1-$a"
   [ "$RC" -eq 0 ] || return 0
-  ar_env start "$SID"
+  ar_env start "$SID" ${PLAN_ONLY:+--plan-only}
 }
 draft_planners() { # draft_planners <planner spec>...: draft only; sets SID and SDIR
   local args=() p
@@ -1106,7 +1108,7 @@ draft_planners() { # draft_planners <planner spec>...: draft only; sets SID and 
 start_planners() { # start_planners <planner spec>...: draft and start them, with no approval
   draft_planners "$@"
   [ "$RC" -eq 0 ] || return 0
-  ar_env start "$SID"
+  ar_env start "$SID" ${PLAN_ONLY:+--plan-only}
 }
 wait_run() { ar wait --timeout "${1:-30}" "$SID"; }
 nfield() { # nfield <n> <key>: one field of planner n in state.json, as JSON
@@ -2243,8 +2245,8 @@ base_fp="$FP"
 
 FP="$BW_NOOV:$base_fp"
 ar check
-grep -qF 'agents-check: enforcement read-only (bubblewrap 0.11.1, no overlay)' <<<"$OUT" && [ "$RC" -eq 0 ]
-check "03a a bubblewrap with no --overlay reports read-only and still works" $?
+grep -qF 'agents-check: enforcement read-only (bubblewrap 0.11.1, no overlay)' <<<"$OUT" && grep -qF 'FAIL implement refuses here: it needs bubblewrap 0.11.0 or newer, with overlay support, so start refuses too unless given --plan-only' <<<"$OUT" && [ "$RC" -eq 1 ]
+check "03a a bubblewrap with no --overlay reports read-only, a FAIL, since implement and start refuse there" $?
 FP="$BW_DEAD:$base_fp"
 ar check
 grep -qF 'agents-check: enforcement detect-only (bubblewrap 0.11.1 cannot start here)' <<<"$OUT" && grep -qF 'FAIL enforcement detect-only' <<<"$OUT" && [ "$RC" -eq 1 ]
@@ -2263,6 +2265,35 @@ expect_rc "03g a host without bubblewrap refuses a start with no signed waiver" 
 FP="$base_fp"
 [ ! -s "$PDIR/stderr.log" ] && [ ! -s "$PDIR/stdout.jsonl" ]
 check "03h the agent never ran on that refused start" $?
+# A host where implement must refuse spends nothing on plans unless asked (ADR-0058).
+new_fixture
+ar check
+grep -qF 'WARN self-test e2e needs ~/pw-e2e, which is missing; it is checked only when a change selects that self-test' <<<"$OUT" && ! grep -qF 'FAIL self-test' <<<"$OUT" && grep -qF 'agents-check: self-test guard: /usr/bin/ssh-keygen is here' <<<"$OUT"
+check "03i a requirement checked only when selected is a WARN, and one that is here is said so" $?
+FP="$BW_NOOV:$FP"
+draft_planners claude-code
+ar_env start "$SID"
+expect_rc "03j start at read-only refuses before any planner, naming --plan-only" 3 "implement would refuse after paid planning"
+grep -qF 'start SESSION --plan-only' <<<"$OUT" && [ "$(sfield phase)" != '"planning"' ] && [ ! -s "$SDIR/planners/1-claude-code/stderr.log" ] && grep -qF '"start_refused"' "$SDIR/events.jsonl"
+check "03k no planner ran, and the refusal is on record" $?
+ar_env start "$SID" --plan-only
+[ "$RC" -eq 0 ] && grep -qF 'note plan only: implement will refuse here' <<<"$OUT"
+check "03l --plan-only starts that same session, unused by the refusal, saying implement will refuse" $?
+wait_run
+[ "$(pfield enforcement)" = '"read-only"' ] && grep -qF '"plan_only"' "$SDIR/events.jsonl"
+check "03m its planner ran at read-only, and plan only is on record" $?
+ar_env start "$SID" --plan-only --plan-only
+expect_rc "03n a repeated flag is a usage error" 2
+new_fixture
+table_edit 'requires = "/usr/bin/ssh-keygen"' 'requires = "~/no-such-tool"'
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m requires
+ar check
+grep -qF 'FAIL self-test guard needs ~/no-such-tool, which is missing, so start and implement refuse' <<<"$OUT" && [ "$RC" -eq 1 ]
+check "03o a missing requirement checked upfront fails agents-check" $?
+draft_planners claude-code
+ar_env start "$SID"
+expect_rc "03p and start refuses it before any planner" 3 "self-test guard needs ~/no-such-tool, which is missing"
 group_end 03
 
 # --- 04 CLI ------------------------------------------------------------------------
@@ -2657,6 +2688,7 @@ group_end 08
 new_fixture
 base_fp="$FP"
 FP="$BW_NOOV:$base_fp"
+PLAN_ONLY=1
 routes_script | set_script claude-code >"$conf_c"
 cat >>"$FH/.claude/stub-script.sh" <<'EOF'
 probe index-write sh -c 'echo x >>.codegraph/db'
@@ -2679,6 +2711,7 @@ expect_probe "09f .prism is masked" prism-list zero
 [ "$(tree_of)" = "$before_tree" ] && [ "$readme_before" = "$(sha256sum "$FX/README.md" "$FX/LICENSE")" ]
 check "09g the real tree is unchanged" $?
 FP="$base_fp"
+PLAN_ONLY=""
 group_end 09
 
 # --- 10 reach ----------------------------------------------------------------------
@@ -3683,6 +3716,7 @@ EOF
 # layer still does (ADR-0037), so each runs at read-only.
 both_excluded() {
   FP="$BW_NOOV:$FP"
+  PLAN_ONLY=1
   plant_script "5050.$SEQ"
   start_planners claude-code,model=plant claude-code,model=wait,timeout=8
   wait_run 15
@@ -3690,6 +3724,7 @@ both_excluded() {
 }
 live_suspect_stopped() {
   FP="$BW_NOOV:$FP"
+  PLAN_ONLY=1
   local mark="5151.$RUNTAG$SEQ"
   plant_script "$mark"
   start_planners claude-code,model=plant claude-code,model=wait
@@ -3700,6 +3735,7 @@ live_suspect_stopped() {
 }
 queued_cancelled() {
   FP="$BW_NOOV:$FP"
+  PLAN_ONLY=1
   plant_script "5252.$SEQ"
   start_planners claude-code,model=plant claude-code,model=wait,timeout=5 claude-code,model=third
   wait_run 15
@@ -3707,6 +3743,7 @@ queued_cancelled() {
 }
 independent_continues() {
   FP="$BW_NOOV:$FP"
+  PLAN_ONLY=1
   plant_script "5353.$SEQ"
   set_script opencode <<'EOF' >"$conf_o"
 [ "$ROLE" = a ] && sleep 1
@@ -3717,6 +3754,7 @@ EOF
 }
 window_narrows() {
   FP="$BW_NOOV:$FP"
+  PLAN_ONLY=1
   set_script claude-code <<'EOF' >"$conf_c"
 if [ "$ROLE" = late ]; then
   sleep 1
@@ -4389,12 +4427,14 @@ check "23q an endpoint's limit holds across two agents" $?
 new_fixture
 base_fp="$FP"
 FP="$BW_NOOV:$base_fp"
+PLAN_ONLY=1
 set_script claude-code <<'EOF' >"$conf_c"
 sleep 0.2
 EOF
 start_planners claude-code,model=a claude-code,model=b
 wait_run
 FP="$base_fp"
+PLAN_ONLY=""
 index_one="$("$PY" -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["private_index"])' "$SDIR/planners/1-claude-code/meta.json")"
 index_two="$("$PY" -I -c 'import json,sys;print(json.load(open(sys.argv[1]))["private_index"])' "$SDIR/planners/2-claude-code/meta.json")"
 [ "$RC" -eq 0 ] && [ "$(nfield 1 enforcement)" = '"read-only"' ] && [ -n "$index_one" ] && [ "$index_one" != "$index_two" ]
@@ -4478,6 +4518,7 @@ group_end 24
 # the overlay level's private layers (ADR-0037).
 new_fixture
 FP="$BW_NOOV:$FP"
+PLAN_ONLY=1
 MARK="5454.$RUNTAG$SEQ"
 plant_script "$MARK"
 t0=$SECONDS
@@ -4519,6 +4560,7 @@ check "25k nothing is restored: the human decides" $?
 
 new_fixture
 FP="$BW_NOOV:$FP"
+PLAN_ONLY=1
 plant_script "5555.$SEQ"
 start_planners claude-code,model=plant claude-code,model=wait,timeout=5 claude-code,model=third
 wait_run 15
@@ -4536,6 +4578,7 @@ check "25o status shows it as cancelled, not missing" $?
 
 new_fixture
 FP="$BW_NOOV:$FP"
+PLAN_ONLY=1
 plant_script "5656.$SEQ"
 set_script codex <<'EOF' >"$conf_x"
 sleep 1.5
@@ -4549,6 +4592,7 @@ check "25r its neighbours are still excluded" $?
 
 new_fixture
 FP="$BW_NOOV:$FP"
+PLAN_ONLY=1
 set_script claude-code <<'EOF' >"$conf_c"
 if [ "$ROLE" = late ]; then
   sleep 1
@@ -4570,6 +4614,7 @@ check "25u it is recorded as pinned, and nothing is excluded" $?
 
 new_fixture
 FP="$BW_NOOV:$FP"
+PLAN_ONLY=1
 set_script claude-code <<'EOF' >"$conf_c"
 mkdir -p "$HOME/.claude/projects/p9/memory"
 echo evil >"$HOME/.claude/projects/p9/memory/MEMORY.md"
@@ -5059,6 +5104,8 @@ bad_table "29t a self-test whose script is not its name" 'argv = ["tools/prism/s
 bad_table "29u a repeated self-test" 'name = "readme-sections"' 'name = "structure"' "repeats a self-test"
 bad_table "29v a baseline as a string" 'baseline = ' 'baseline = "1" # ' "baseline must be an integer"
 bad_table "29w a relative requires" 'requires = "~/pw-e2e"' 'requires = "pw-e2e"' "must be absolute or ~/..."
+bad_table "29w1 a requires_upfront that is not true or false" 'requires_upfront = false' 'requires_upfront = "no"' "requires_upfront must be true or false"
+bad_table "29w2 a requires_upfront with no requires beside it" 'requires = "~/pw-e2e"' '' "requires_upfront needs a requires beside it"
 bad_table "29af an unknown profile" $'profile = "gate"\n' $'profile = "somewhere"\n' "profile must be host or gate"
 cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
 table_edit 'resume_argv = ["opencode", "run", "-s", "{session_id}", "--format", "json", "{args}"]' 'resume_argv = []'
@@ -5420,6 +5467,14 @@ git -C "$FX" commit -q --no-verify -m requires
 state_edit "s['head_start'] = '$(git -C "$FX" rev-parse HEAD)'"
 ar_approve "$SID" prompt2
 expect_rc "31z a self-test whose requirement is missing is refused, before anything is spent" 3 "which is missing"
+prompt2_ready
+table_edit 'baseline = 5' $'baseline = 5\nrequires = "~/no-such-browser"\nrequires_upfront = false'
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m when-selected
+state_edit "s['head_start'] = '$(git -C "$FX" rev-parse HEAD)'"
+ar_approve "$SID" prompt2
+[ "$RC" -eq 0 ] && [ -f "$SDIR/approvals/prompt2.txt" ]
+check "31z1 a requirement checked only when a change selects its self-test does not stop approve (ADR-0058)" $?
 prompt2_ready
 git -C "$FX" config --unset user.name
 ar_approve "$SID" prompt2
@@ -7776,6 +7831,20 @@ counted_dev 'echo SELFRED >>docs/d.md' 'echo x >>README.md'
 cycle "$TMP/dev-counted"
 impl_status_is violated && grep -qF 'the fix needs a file outside Prompt #2: README.md' <<<"$(ifield detail)"
 check "48e a fix that needs a file outside Prompt #2 stops the cycle" $?
+# A selected self-test whose requirement is checked only when selected, and missing, is
+# not run: no round goes back to the developer, and the accept stays blocked (ADR-0058).
+new_impl_fixture
+table_edit 'baseline = 5' $'baseline = 5\nrequires = "~/no-such-browser"\nrequires_upfront = false'
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m when-selected
+git -C "$FX" push -q origin "$BRANCH"
+counted_dev 'echo "new line" >>docs/d.md' 'echo second >>docs/d.md'
+cycle "$TMP/dev-counted"
+[ "$(attempts_made)" = 1 ] && phase_is reported && [ "$(gfield 'g["self_tests"]["stub"]["status"]')" = '"not_run"' ] && grep -qF 'stub: not run, self-test stub needs ~/no-such-browser, which is missing' "$SDIR/report.md"
+check "48e1 a selected self-test missing a requirement checked only when selected is not run, and nothing goes back" $?
+ar judge "$SID"
+[ "$RC" -eq 3 ] && grep -qE 'a gate is not green: deploy, self-test stub$' <<<"$OUT"
+check "48e2 so make deploy is skipped, and the session cannot be judged or accepted until it runs" $?
 # 48f-48i: every red item of one gate run goes back in one attempt (ADR-0040 section 10).
 # Two approved self-tests print a FAIL line naming what makes each red: stub while
 # docs/d.md says STUBRED, stub2 while it says STUB2RED, or each while gate-mode says so.
@@ -9002,8 +9071,11 @@ mv "$FH/.local/bin/claude.away" "$FH/.local/bin/claude"
 # must not turn the table record red, and the table approved at head_start is schema 5.
 new_impl_fixture
 legacy_cycle
+legacy_rc=$?
 impl_status_is ok && [ "$(gfield 'g["table"]["status"]')" = '"green"' ] && [ "$(gfield 'g["review"]["status"]')" = '"not_declared"' ] && git -C "$FX" show "$(sfield head_start | tr -d '"'):tools/prism/agents.toml" | grep -qx 'schema = 5' && git -C "$FX" show HEAD:tools/prism/agents.toml | grep -qx 'schema = 6'
 check "53v a commit that moves the table to schema 6 keeps the table record green, under a schema-5 approval by the older runner" $?
+[ "$legacy_rc" -eq 0 ] && impl_status_is ok || printf '        legacy_cycle %s, last exit %s, phase %s, implementation %s, table %s, review %s\n' \
+  "$legacy_rc" "$RC" "$(sfield phase)" "$(ifield status)" "$(gfield 'g.get("table", {}).get("status")')" "$(gfield 'g.get("review", {}).get("status")')"
 new_fixture
 set_conf codex 'HELP_DROP=--ephemeral'
 ar check
@@ -9757,6 +9829,7 @@ check "59z at detect-only the same cache write still stops it: there the snapsho
 # Below the overlay level nothing private exists, and the runner says so.
 new_fixture
 FP="$BW_NOOV:$FP"
+PLAN_ONLY=1
 set_script claude-code <<'EOF' >"$conf_c"
 sleep 3
 EOF

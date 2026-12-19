@@ -30,7 +30,9 @@ steps 2-8, which stay the by-hand list):
  11. The origin remote: remote.origin.pushurl first, then url. No network call. A
      remote on another host than GitHub (ROADMAP Session 1.45) is set as given, as
      url alone: init removes any pushurl, and writes no alias, so push_key and
-     fetch_key = true are refused for it.
+     fetch_key = true are refused for it. remote = "local" is such a remote: the bare
+     repository <HOME>/git/<repo>.git, which the human creates before the first push,
+     and visibility, fetch_key and push_key may then be left out (ADR-0058).
 
 It never runs `uv lock` (that needs the network), never reads, lists or writes ~/.ssh,
 and never fetches, pushes or runs ssh or any other OpenSSH program: it checks a pasted
@@ -216,6 +218,15 @@ KEYS_REQUIRED = (
     "push_key",
     "confirmed",
 )
+# remote = "local" names a bare repository under the home init is given, which the
+# human creates before the first push. These answers may then be left out (ADR-0058).
+LOCAL_REMOTE = "local"
+LOCAL_REMOTE_DIR = "git"
+LOCAL_DEFAULTS: dict[str, str | bool] = {
+    "visibility": "private",
+    "fetch_key": False,
+    "push_key": False,
+}
 
 TEMPLATE = """\
 # .prism/init-answers.toml - the answers `make init` reads (INSTALL.md). Gitignored.
@@ -224,7 +235,9 @@ TEMPLATE = """\
 # 1. The project's name: the new repository's name. The folder must have it too.
 repo = ""
 
-# 2. The new remote, as GitHub shows it, and whether the repository is public.
+# 2. Local-only or hosted. "local" is a bare repository on this host, ~/git/<repo>.git,
+#    which you create before the first push; visibility, fetch_key and push_key may go.
+#    Hosted, as GitHub shows it, and whether the repository is public:
 #    git@github.com:<owner>/<repo>.git or https://github.com/<owner>/<repo>
 #    Another host: [user@]host:path, ssh://, https://, file:// or an absolute path,
 #    ending in <repo>, with no password; then fetch_key and push_key stay false.
@@ -296,6 +309,7 @@ class Values:
     fetch_key: bool
     push_key: bool
     github: bool
+    local: bool
 
 
 @dataclass(frozen=True)
@@ -540,14 +554,15 @@ def load_answers(path: Path) -> dict[str, Any]:
     for key in data:
         if key not in known:
             raise Refused(f"the answers have an unknown key '{key}'")
+    local = data.get("remote") == LOCAL_REMOTE
     for key in KEYS_REQUIRED:
-        if key not in data:
+        if key not in data and not (local and key in LOCAL_DEFAULTS):
             raise Refused(f"the answers have no '{key}': INSTALL.md asks for it")
     for key in KEYS_STR:
         if key in data and not isinstance(data[key], str):
             raise Refused(f"'{key}' must be a quoted string")
     for key in KEYS_BOOL:
-        if not isinstance(data[key], bool):
+        if key in data and not isinstance(data[key], bool):
             raise Refused(f"'{key}' must be true or false")
     roadmap = data["roadmap"]
     if not isinstance(roadmap, list) or not all(isinstance(i, str) for i in roadmap):
@@ -1022,15 +1037,25 @@ def values_of(
         )
     shown.append(("repo", name, "answers"))
     remote = text_of(answers, "remote")
+    local = remote == LOCAL_REMOTE
+    if local:
+        remote = str(Path(repo.home) / LOCAL_REMOTE_DIR / f"{name}.git")
+        shown.append(
+            ("remote", remote, "local-only: a bare repository you create, INSTALL.md 7")
+        )
     owner, github = remote_of(remote, name)
     if github:
         shown.append(("owner", owner, "answers (remote)"))
     else:
         shown.append(("owner", owner or "(none)", "answers (remote, not on GitHub)"))
+    given_visibility = "visibility" in answers
     visibility = text_of(answers, "visibility")
+    if local and not given_visibility:
+        visibility = str(LOCAL_DEFAULTS["visibility"])
     if visibility not in ("public", "private"):
         raise Refused(f'visibility must be "public" or "private", not \'{visibility}\'')
-    shown.append(("visibility", visibility, "answers"))
+    source = "answers" if given_visibility else "local-only"
+    shown.append(("visibility", visibility, source))
     module = pick("module", derive_module(name), "derived from repo")
     problem = module_problem(module, old)
     if problem:
@@ -1102,8 +1127,8 @@ def values_of(
     shown.append(("roadmap", count, source))
     approver = approver_of(text_of(answers, "approval_key"))
     shown.append(("approval_key", "given" if approver else "none", "answers"))
-    fetch_key = answers["fetch_key"] is True
-    push_key = answers["push_key"] is True
+    fetch_key = answers.get("fetch_key") is True
+    push_key = answers.get("push_key") is True
     if not github and (push_key or fetch_key):
         key = "push_key" if push_key else "fetch_key"
         raise Refused(
@@ -1160,6 +1185,7 @@ def values_of(
         fetch_key=fetch_key,
         push_key=push_key,
         github=github,
+        local=local,
     )
     return values, shown
 
@@ -1830,6 +1856,10 @@ def your_terminal(v: Values) -> list[str]:
         out.append(
             '  no CI token: the remote is not on GitHub, so agent-run ci reports "no '
             'CI to read" (exit 6)'
+        )
+    if v.local:
+        out.append(
+            f"  the local remote, before the first push: git init --bare {v.push_url}"
         )
     out.append("  and the first push, after the first commit: git push -u origin HEAD")
     return out

@@ -114,7 +114,8 @@ You SSH into the dev host and type the task into the agent: "Add function X to m
 ```text
 <repo>/
 ├── PRISM.md              ← this file: the paradigm and the plan
-├── README.md             ← entry doc: language, layout, hard rules
+├── README.md             ← entry doc: prerequisites, quick start, where to read more
+├── INSTALL.md            ← the first run of a new copy, which an agent follows
 ├── AGENTS.md             ← agent orientation (navigation, gate, rituals)
 ├── ORCHESTRATOR.md       ← the interactive multi-planner loop, driven through tools/prism/agent-run.py
 ├── pyproject.toml        ← project + build config (gate config lives in tools/prism/)

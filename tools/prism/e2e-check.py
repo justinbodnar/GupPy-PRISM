@@ -53,6 +53,13 @@ display variable reaches it.
 prints the sha256 of the installed build, the value an activated declaration
 records for this machine (ADR-0013).
 
+    .venv/bin/python -I -B tools/prism/e2e-check.py launch PLAYWRIGHT BROWSERS
+
+launches that build once, headless and offline, and has it render a page: a
+build that is present but cannot start, as on a host missing the browser's
+system libraries, fails here instead of in a spec (ADR-0058). It writes only
+its own temp dir, never under BROWSERS.
+
 Stdlib only. Exit status: 0 pass, 1 fail, 2 usage error.
 """
 
@@ -170,7 +177,24 @@ LOG_TAIL = 40
 USAGE = (
     "usage: e2e-check.py gate TMP GIT PLAYWRIGHT PLAYWRIGHT_VERSION PYTEST "
     "PYTEST_VERSION BROWSERS\n"
-    "       e2e-check.py digest PLAYWRIGHT BROWSERS"
+    "       e2e-check.py digest PLAYWRIGHT BROWSERS\n"
+    "       e2e-check.py launch PLAYWRIGHT BROWSERS"
+)
+# Run by the venv's interpreter beside PLAYWRIGHT: one headless launch that renders a
+# page set from a string, so it needs no network and no server.
+LAUNCH_SCRIPT = """\
+from playwright.sync_api import sync_playwright
+with sync_playwright() as driver:
+    browser = driver.chromium.launch()
+    page = browser.new_page()
+    page.set_content("<p id=probe>launched</p>")
+    print(page.inner_text("#probe"))
+    browser.close()
+"""
+LIBRARIES_HINT = (
+    "a host missing the browser's system libraries fails here; "
+    ".venv/bin/playwright install-deps --dry-run chromium-headless-shell lists the "
+    "packages, which a root shell installs"
 )
 
 
@@ -700,6 +724,15 @@ def installed_build(
     playwright: str, browsers: str, env: dict[str, str]
 ) -> tuple[str, str, str, str]:
     """(version, revision, location, sha256) of the installed pinned build."""
+    version, revision, location = installed_location(playwright, browsers, env)
+    return version, revision, location, build_digest(location)
+
+
+def installed_location(
+    playwright: str, browsers: str, env: dict[str, str]
+) -> tuple[str, str, str]:
+    """(version, revision, location) of the pinned build, which must be installed and
+    complete."""
     version, revision, location = browser_build(playwright, browsers, env)
     if not os.path.isdir(location):
         raise fail(
@@ -716,7 +749,7 @@ def installed_build(
                 f"Remove it and install again: {INSTALL_COMMAND}"
             ]
         )
-    return version, revision, location, build_digest(location)
+    return version, revision, location
 
 
 def free_port() -> int:
@@ -1127,6 +1160,38 @@ def digest(args: Sequence[str]) -> int:
     return 0
 
 
+def launch(args: Sequence[str]) -> int:
+    """Launch the installed pinned build once and have it render a page (ADR-0058)."""
+    playwright, browsers = args
+    with tempfile.TemporaryDirectory(prefix="e2e-launch.") as tmp:
+        os.mkdir(os.path.join(tmp, "home"))
+        os.mkdir(os.path.join(tmp, "tmp"))
+        venv_bin = os.path.dirname(os.path.abspath(playwright))
+        env = child_env(tmp, venv_bin)
+        location_of = os.path.abspath(browsers)
+        version, revision, location = installed_location(playwright, location_of, env)
+        env.update(dead_proxy())
+        env["PLAYWRIGHT_BROWSERS_PATH"] = location_of
+        # Host validation would write DEPENDENCIES_VALIDATED under BROWSERS; the launch
+        # below is the proof, as in the stage's own spec run.
+        env["PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS"] = "1"
+        python = os.path.join(venv_bin, "python")
+        result = run([python, "-I", "-B", "-c", LAUNCH_SCRIPT], env)
+    if result.returncode != 0 or result.stdout.strip() != b"launched":
+        raise fail(
+            [
+                f"chromium-headless-shell {revision} ({version}) at {location} did not "
+                f"launch and render a page (exit {result.returncode}); {LIBRARIES_HINT}:\n"
+                f"{indented((result.stdout + result.stderr)[-4000:])}"
+            ]
+        )
+    print(
+        f"{NAME}: OK - chromium-headless-shell {revision} ({version}) at {location} "
+        "launched and rendered a page"
+    )
+    return 0
+
+
 def on_signal(signum: int, _frame: types.FrameType | None) -> None:
     """SIGTERM/SIGHUP unwind through the finally blocks that stop the children."""
     raise SystemExit(128 + signum)
@@ -1138,6 +1203,8 @@ def main(argv: list[str]) -> int:
         mode, args = gate, argv[2:]
     elif len(argv) == 4 and argv[1] == "digest":
         mode, args = digest, argv[2:]
+    elif len(argv) == 4 and argv[1] == "launch":
+        mode, args = launch, argv[2:]
     else:
         print(USAGE, file=sys.stderr)
         return 2

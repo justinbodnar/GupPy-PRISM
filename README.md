@@ -2,75 +2,63 @@
 
 ![GupPy-PRISM](docs/guppy-prism-logo.png)
 
-This repository is the Python base repo of **PRISM** (Programmable Repo Intelligence & Safety Mesh): a template that downstream Python projects copy to inherit an AI-friendly, gated development workflow.
+A template for Python projects built with AI coding agents. Every commit passes gates for secrets, structure, style, module boundaries, types, tests, dependency audit and security scanning. A runner plans, implements and reviews each change in a sandbox, and the human approves the plan and accepts the result.
 
-AI agents: start at [`AGENTS.md`](AGENTS.md).
+This is a base repo, not a product. A project copies it once, `make init` renames the copy, and the project builds its own modules in place of the sample package. AI agents: start at [`AGENTS.md`](AGENTS.md).
 
-This is a base repo, not a product. It has no application domain of its own. A downstream project copies it once, and may then take this repo's later changes by git merge (`docs/DOWNSTREAM.md` § "Take template updates"); nothing a copy changes flows back here. `docs/DOWNSTREAM.md` is the rename checklist.
+## Before you start
+
+- **Ubuntu 26.04 on x86_64,** on a host or in a container. It is the one platform every command here was measured on.
+- **Root once, for the system packages:** `docs/SETUP.md` Step 1. On a host where you log in as a regular user, that is one `sudo apt-get` line. In a fresh container you are root: run the line without `sudo`, then make a regular user and switch to it.
+- **A regular user for everything else.** Every step after Step 1 runs as that user, never as root, and `make doctor` fails under root.
+- **An agent CLI, installed and logged in** as that user: Claude Code, Codex or OpenCode (`docs/SETUP.md` "The agent").
+- **A sandbox the runner can use:** bubblewrap that can create user namespaces. A container's default settings may not allow that; `make agents-check` says so before anything paid runs.
+- **A spending limit at your model vendor.** The runner caps every agent run, each cycle and each day (`INSTALL.md` step 8), but only the vendor's limit bounds the session you talk to.
+- **A GitHub account, only for a hosted project.** A local-only project needs none.
+
+The agent installs the pinned per-user tools (uv, gitleaks, markdownlint-cli2) with your OK, and `make doctor` checks all of the above.
 
 ## Quick start
 
-1. On this repository's GitHub page, click **Use this template**, then **Create a new repository**. The copy starts with a single commit and shares no history with this one until it adopts this repo's history once, to take its updates by merge (`docs/DOWNSTREAM.md`).
-2. Clone the copy into a folder with the new repository's name, and start an agent there: Claude Code, Codex, OpenCode or any agent with a shell.
-3. Tell the agent: read INSTALL.md. It asks you a few questions, runs `make init`, and gives you the key and token steps to run in your own terminal.
+As the regular user:
 
-**Video walk-through:** not recorded yet; its link goes here.
+```sh
+git clone <this repository's URL> <your-project>
+cd <your-project>
+claude
+```
 
-The button appears only while the maintainer has ticked **Template repository** under the repository's Settings, General. Without it, clone this repository and follow `docs/DOWNSTREAM.md` "Rename a copy", or set the new origin in the answers and run INSTALL.md all the same.
+Name the folder for your project: letters, digits, `.`, `_` and `-`. Start your own agent in place of `claude` if you use another. Then tell it:
 
-## Dev Workflow
+```text
+read INSTALL.md
+```
 
-The PRISM development loop, originally built for the ForgeKit (PHP/Symfony) project. This repo keeps the same loop and swaps the gates to Python equivalents.
+It checks the host, asks you a few questions, local-only or hosted among them, runs `make init`, and gives you the steps that are yours to run in your own terminal.
 
-![PRISM dev workflow — PHP reference](docs/llm-dev-workflow.png)
+For a hosted project, you can instead click **Use this template** on GitHub, then **Create a new repository**, and clone that copy the same way. The button appears only while the maintainer has ticked **Template repository** under the repository's Settings, General.
 
-## Mission
+## Learn more
 
-These docs exist for one reason: to let AI agents and humans confidently add, modify, or remove features in a system without breaking unrelated parts. Every rule, every approval gate, and every module boundary serves that goal. If a rule does not serve it, the rule is wrong and should be revised.
+| To learn | Read |
+|---|---|
+| How a change goes from request to commit | [`PRISM.md`](PRISM.md), [`ORCHESTRATOR.md`](ORCHESTRATOR.md) |
+| What a host needs, and how to fix one | [`docs/SETUP.md`](docs/SETUP.md) |
+| What each gate checks | [`docs/GATES.md`](docs/GATES.md) |
+| How modules are laid out and kept apart | [`src/MODULES-README.md`](src/MODULES-README.md) |
+| The runner's commands and exit codes | [`docs/AGENT-REFERENCE.md`](docs/AGENT-REFERENCE.md) |
+| Renaming a copy, and taking template updates | [`docs/DOWNSTREAM.md`](docs/DOWNSTREAM.md) |
+| Why each rule is there | [`docs/adr/`](docs/adr/README.md) |
+
+![PRISM dev workflow, from the PHP project it was first built for](docs/llm-dev-workflow.png)
 
 ## Language
 
-Python 3.12+ (confirm against `python3 --version` on the dev host). No web or application framework is mandated; a downstream project picks its own (FastAPI, Flask, Django, CLI-only, etc.) and records the choice as an ADR. Prefer established, well-maintained libraries over custom code; record any deviation in an ADR under `docs/adr/`.
-
-## Layout
-
-| Path | Role |
-|---|---|
-| `src/<package>/` | application / library code (`AGENTS.md` "Module index" lists the packages) |
-| `src/MODULES-README.md` | cross-cutting module conventions: layout, tests, boundaries, plan requirements, ADR workflow |
-| `tests/` | pytest suite |
-| `tools/prism/` | gate configuration (ruff, mypy, import-linter, bandit, etc.), and `project.toml`, this project's names and hosts |
-| `docs/adr/` | architecture decision records (MADR front-matter, `governs:`) |
-| `docs/ROADMAP.md` | scope ledger (human-approved edits only, ADR-0030) |
-| `INSTALL.md` | the first run of a new copy, which an agent reads after the clone (`make init`) |
-| `docs/DOWNSTREAM.md` | checklist for renaming a copy or moving to a new machine |
-| `docs/GATES.md` | on-demand reference: what each `make verify` stage checks |
-| `docs/AGENT-REFERENCE.md` | on-demand reference: pre-approved operations, session economics, starter prompt |
-| `docs/PROBLEMS-TO-TACKLE.md` | on-demand reference: failure modes rated against this repo's gates, and the future-work list |
-| `ledger/` | session ledger (which model/effort built what) |
-| `Makefile` | the `make verify` gate runner |
-
-## Core Architecture
-
-A module owns one responsibility and defines its rules in its own `README.md`. Modules do not import one another's internals; functionality needed across a boundary is exposed as a documented public API first. Module boundaries are enforced by **import-linter** (`tools/prism/importlinter.ini`), not by convention. A fresh copy ships with a single sample package; downstream projects add modules under the same rules.
+Python, at the version `requires-python` in `pyproject.toml` names. No framework is mandated: a project picks its own and records the choice in an ADR.
 
 ## Security Baseline
 
-The base repo mandates the automated security gates only: **gitleaks** (secrets), **pip-audit** (dependency CVEs), and **bandit + semgrep** (Python code scan). A downstream project sets its own application security standard (for example OWASP ASVS) and cites it in ADRs.
-
-## Hard Rules
-
-- Work on one module at a time unless an accepted ADR permits cross-module work.
-- Do not import another module's internal files; expose a documented public API first.
-- Update a module's `README.md` when its public API, callers, dependencies, or data usage change.
-- Prefer established best-practice libraries over custom code; do not reinvent security-sensitive systems without a documented reason.
-- Security-related decisions must be researched against current best practice and documented in the relevant module README before being written as code.
-- `docs/ROADMAP.md` is edited only by the human, by hand or through a signed accept's bookkeeping commit (ADR-0030).
-- Never bypass the pre-commit gate (`make verify`).
-
-## Gates
-
-Every commit runs `make verify` through the pre-commit hook in `.githooks/`; a fresh clone enables the hook once with `make hooks`. See [`AGENTS.md`](AGENTS.md) § "Before committing" for the full chain.
+The base repo mandates the automated gates only: gitleaks for secrets, pip-audit for dependency CVEs, and bandit and semgrep for the code. A project sets its own application security standard, such as OWASP ASVS, and cites it in its ADRs.
 
 ## License
 

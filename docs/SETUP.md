@@ -10,6 +10,8 @@ Use this for a new dev host, for a copy of this repo on a new machine, or to rec
 
 **Supported platform:** Ubuntu 26.04 LTS on x86_64, which is where every command here was measured. The install blocks and the graph bundle are linux-x64 only (ADR-0015). On another distro, install the same tools with its package manager. On another architecture there is no ready path yet.
 
+**Root and the regular user.** Step 1 is the only step that needs root. Everything after it runs as one regular user, who owns the checkout and starts the agent. `make doctor` fails under root: root would install every per-user tool under `/root`, the sandbox's read-only binds do not hold against it, and it voids the guard's root layer (ADR-0058).
+
 ## What a host needs
 
 "Repo" means this repository pins the version and a stage or target rejects any other. "OS" means whatever the OS ships, with a floor where one exists.
@@ -37,7 +39,7 @@ Use this for a new dev host, for a copy of this repo on a new machine, or to rec
 
 ## Step 1: system packages
 
-This is the only step that needs sudo.
+This is the only step that needs root. On a host where you log in as a regular user with sudo:
 
 ```sh
 sudo apt-get update
@@ -46,11 +48,28 @@ sudo apt-get install -y git make python3 nodejs npm curl ca-certificates ripgrep
 
 Optional: `tmux` for sessions that survive a dropped connection, and `openssh-server` if the host does not already accept SSH.
 
+**In a fresh container** you are root, and `sudo` is usually not installed: run the two lines above without `sudo`. Then make the regular user who does everything else, and switch to it with a login shell, which reads `~/.profile`:
+
+```sh
+useradd --create-home --shell /bin/bash <user>
+su - <user>
+```
+
+`<user>` is any name you choose. From outside, `docker exec -it -u <user> -w /home/<user> <container> bash -l` opens the same login shell. The user needs no sudo: a later root step, such as the browser's system libraries, runs in a root shell of its own. Clone the repository as that user, under its home directory.
+
 ## Step 2: per-user tools
 
 No sudo. Each block pins a version, stops on a checksum mismatch and removes its temp dir. If a checksum does not match, do not install the file: fetch it again, and tell a human if it still fails.
 
-You do not need to edit `PATH`. Every stage also looks in `~/.local/bin` and `~/.npm-global/bin`. To run these tools by hand, use the full path.
+**`PATH`.** The stages find these tools without it: each also looks in `~/.local/bin` and `~/.npm-global/bin`. You need both on `PATH` to run a tool by name, as `INSTALL.md` runs `uv lock`, and to start an agent CLI installed there. Ubuntu's `~/.profile` adds `~/.local/bin` only if it exists when you log in, so make both now, and add them for every login:
+
+```sh
+mkdir -p "$HOME/.local/bin" "$HOME/.npm-global/bin"
+line='export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"'
+grep -qxF "$line" "$HOME/.profile" 2>/dev/null || printf '%s\n' "$line" >>"$HOME/.profile"
+```
+
+Then log in again, or run `. ~/.profile`, and start the agent from that shell: an agent keeps the `PATH` it started with.
 
 **gitleaks.** The tarball's hash is the one in the release's `checksums.txt`; the second is the binary inside it (ADR-0009).
 
@@ -170,16 +189,31 @@ The guard (ADR-0056) bounds an Orchestrator that uses the runner, and detects on
 
 ## Optional: the e2e browser build
 
-You need this only when `tools/prism/e2e.toml` says `ui = true`, or to run the e2e self-test. It is an unhashed download from Playwright's CDN, about 120 MiB, so `AGENTS.md` requires a human's approval each time. The base repo says `ui = false`, so `make doctor` and `make verify` do not ask for it.
+Two things launch a browser, each from its own build:
+
+- **The `e2e` stage,** on every commit, once `tools/prism/e2e.toml` says `ui = true`. Its build lives in `.venv/ms-playwright`.
+- **The e2e self-test,** only when a change selects it, such as one that edits the `Makefile`, `pyproject.toml` or `uv.lock`, as adding a dependency does. Its build lives in `~/pw-e2e`. Without it, `make agents-check` warns, and a change that selects the self-test records it as not run, which blocks that change's accept until it runs (ADR-0058).
+
+The base repo says `ui = false`, so `make doctor` and `make verify` do not ask for a build. Each is an unhashed download from Playwright's CDN, about 120 MiB, so `AGENTS.md` requires a human's approval each time.
+
+For the stage:
 
 ```sh
 PLAYWRIGHT_BROWSERS_PATH="$PWD/.venv/ms-playwright" .venv/bin/playwright install --only-shell chromium
+.venv/bin/python -I -B tools/prism/e2e-check.py launch .venv/bin/playwright .venv/ms-playwright
 .venv/bin/python -I -B tools/prism/e2e-check.py digest .venv/bin/playwright .venv/ms-playwright
 ```
 
-The second command prints the `x86_64 = "<sha256>"` line to record under `[e2e.browser_sha256]`. ADR-0013 lists the other steps of activating the stage. To run the self-test against a build elsewhere: `tools/prism/e2e-gate-test.sh <browsers-dir>`.
+For the self-test:
 
-The system libraries the browser needs have not been measured on a minimal host. A host without them fails when the browser launches, and `.venv/bin/playwright install-deps --dry-run chromium-headless-shell` lists what Playwright wants.
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$HOME/pw-e2e" .venv/bin/playwright install --only-shell chromium
+.venv/bin/python -I -B tools/prism/e2e-check.py launch .venv/bin/playwright "$HOME/pw-e2e"
+```
+
+`launch` starts the build once, headless and offline, and has it render a page. It must print `e2e-check: OK`. `digest` prints the `x86_64 = "<sha256>"` line to record under `[e2e.browser_sha256]`. ADR-0013 lists the other steps of activating the stage. To run the self-test against a build elsewhere: `tools/prism/e2e-gate-test.sh <browsers-dir>`.
+
+**The system libraries.** A minimal host or container lacks some that the browser needs, so `launch` fails and prints what the browser said. `.venv/bin/playwright install-deps --dry-run chromium-headless-shell` prints the `apt-get` command that installs them. Run it in a root shell, then `launch` again.
 
 ## The agent
 
@@ -284,7 +318,9 @@ make agents-check
 ```
 
 - **Bubblewrap.** Step 1 installs it. The runner finds out what it can do by trying, so the level it prints is the one you have: `overlay` with an overlay-capable bubblewrap (0.11.0 or newer; 0.11.1 was measured here), `read-only` without one, and `detect-only` with none or inside another sandbox.
-- **`read-only`** can plan, and `implement` refuses, because a developer needs an overlay to write to.
+- **`read-only`** cannot implement, because a developer needs an overlay to write to. So `make agents-check` calls it a FAIL, and `start` refuses before any planner runs, unless given `--plan-only` to plan anyway (ADR-0058).
+- **In a container,** bubblewrap needs user namespaces, and the overlay level needs an overlay mount inside one. A container's default seccomp and AppArmor profiles can refuse either, and on an Ubuntu host, `kernel.apparmor_restrict_unprivileged_userns = 1` limits user namespaces as well. Which container settings reach `overlay` has not been measured here. Overlays were measured only on tmpfs, as the "Overlays" bullet below says, and a container's `/tmp` is usually not one: Docker's `--tmpfs /tmp` makes it one. Run `make agents-check` after each change to the container: only `enforcement overlay` lets a cycle run.
+- **Each self-test's `requires`** gets a line. A missing one that is checked upfront, such as `/usr/bin/ssh-keygen`, is a FAIL, and `start`, approve and implement refuse. The e2e self-test's `~/pw-e2e` is checked only when a change selects that self-test, so it is a WARN ([The e2e browser build](#optional-the-e2e-browser-build)).
 - **`detect-only`** refuses every start, unless bubblewrap is truly absent and you sign a waiver with [the approval key](#the-approval-key). A bubblewrap that is present but cannot start gets no waiver. Under one, the developer's writes are detected, not prevented, and its tests and the hook run unsandboxed.
 - **An open agent server blocks every start,** because a sandboxed planner can reach loopback and such a server runs tools outside the sandbox. If the check names one, set its password (for OpenCode, `OPENCODE_SERVER_PASSWORD`) or stop it. The runner does neither for you.
 - **An agent installed somewhere else** shows as a FAIL. Add its paths to `install_paths` in `tools/prism/agents.toml`.
@@ -475,7 +511,7 @@ fi
 - **One key, every copy that lists it.** Each copy trusts only the keys its own `tools/prism/approvers` lists, and an accept names the repository it was signed for, so a copy refuses one signed for another name. But a key that is exposed can sign for every copy that lists it, so replace it in each of them.
 - **It is not your push key.** [The push credential](#the-push-credential) below has its own passphrase, which `close` asks for after this one, once, to push. With the [read-only fetch key](#the-read-only-fetch-key), the Orchestrator's fetch never asks at all.
 - **On a new copy,** give `INSTALL.md`'s `approval_key` answer the public half instead of running the `printf`: `make init` rewrites the file from its answers.
-- **Without it,** no accept can be signed, and `make agents-check` warns that a push refuses. You review and push by hand, and stamp `docs/ROADMAP.md` and the ledger by hand.
+- **Without it,** no accept can be signed, and `make agents-check` warns that a push refuses. An autonomous run still commits each item's ROADMAP stamp and ledger line with no key (`ORCHESTRATOR.md`). Otherwise you review and push by hand, and stamp `docs/ROADMAP.md` by hand, and the cycle gets no ledger line, which only the runner writes (`INSTALL.md` step 8).
 
 ## The push credential
 
@@ -589,6 +625,12 @@ An offline host cannot commit, because `audit` fails closed.
 **The pre-commit hook blocks on Markdown.** Run `make markdown` to see every finding, fix them, re-stage and commit again. Never use `--no-verify`.
 
 **An SSH login lands you as root.** The fix is in the client's `~/.ssh/config`: add a `User` line to that host's block.
+
+**`make doctor` says `running as root`.** Make the regular user, as [Step 1](#step-1-system-packages) says for a container, log in as it, and run everything from there.
+
+**`uv: command not found`, or an agent that is not found by name.** `~/.local/bin` or `~/.npm-global/bin` is not on `PATH` in this shell. Run Step 2's `PATH` block, log in again, and start the agent from that shell.
+
+**`agent-run start` refuses: implement would refuse.** The host cannot implement, so no planner ran and nothing was spent. `make agents-check` names the cause: a sandbox level below `overlay`, or a missing self-test requirement. Fix it, then run the same `start` again: the refusal used nothing.
 
 ## What this does not cover
 

@@ -61,6 +61,11 @@
 # canary fails if a self-test opens a tracked path outside them and the runner's run-all
 # paths (ADR-0027).
 #
+# requires names a path the host must hold to run a self-test. start, approve and
+# implement refuse without it, before any paid run, unless the entry sets
+# requires_upfront to false: then it is checked only when a change selects the
+# self-test, and a missing one records it not run, which blocks the accept (ADR-0058).
+#
 # models and efforts are what `agent-run.py recommend` spreads across, in preference order,
 # and are the human's choice. Empty means the agent's own default. OpenCode's model id names
 # the host, which rule 9 keeps out of a tracked file. [recommend] holds the project's closed
@@ -579,7 +584,7 @@ covers = [".github/workflows/verify.yml", "AGENTS.md", "ORCHESTRATOR.md", "PRISM
 [[self_tests]]
 name = "doctor"
 argv = ["tools/prism/doctor-gate-test.sh"]
-baseline = 428
+baseline = 429
 timeout_s = 1800
 covers = [
   ".github/workflows/verify.yml",
@@ -606,7 +611,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1811
+baseline = 1824
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
@@ -624,7 +629,9 @@ name = "e2e"
 argv = ["tools/prism/e2e-gate-test.sh", "~/pw-e2e"]
 env = { PLAYWRIGHT_BROWSERS_PATH = "~/pw-e2e" }
 requires = "~/pw-e2e"
-baseline = 176
+# Only a change that selects this self-test needs the browser build (ADR-0058).
+requires_upfront = false
+baseline = 180
 timeout_s = 1800
 covers = []
 # Cases 20a and 20b run the stage over the worktree.
@@ -654,7 +661,7 @@ name = "init"
 argv = ["tools/prism/init-gate-test.sh"]
 # Case 02w runs ssh-keygen -l on synthetic public halves, as an oracle for init's check.
 requires = "/usr/bin/ssh-keygen"
-baseline = 220
+baseline = 223
 timeout_s = 1800
 # Its fixture is HEAD's tree through git archive, with only what differs from HEAD laid
 # over it, so it reads every tools/prism/ file through git (the map), and the rest of the

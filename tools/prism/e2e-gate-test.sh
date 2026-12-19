@@ -123,7 +123,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:5 01:2 02:16 03:19 04:8 05:4 06:3 07:6 08:7 09:6 10:12 11:28 12:9 13:8 14:5 15:2 16:5 17:3 18:5 19:5 guard:12 20:5"
+PLAN="00:5 01:2 02:16 03:19 04:8 05:4 06:3 07:6 08:7 09:6 10:12 11:28 12:9 13:8 14:5 15:2 16:5 17:3 18:5 19:9 guard:12 20:5"
 SELF_NAME="e2e-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1298,6 +1298,29 @@ IND="$(cd "$BROWSERS/chromium_headless_shell-$REV" && find . -mindepth 1 \( -typ
 done | sha256sum | cut -d' ' -f1)"
 [ "$IND" = "$REAL_DIGEST" ]
 check "19e an independent find | sort | sha256sum digest of the build equals the checker's" $?
+# launch proves the build starts on this host, before any spec needs it (ADR-0058).
+BEFORE_LAUNCH="$(cd "$BROWSERS" && ls -la --time-style=full-iso . "chromium_headless_shell-$REV")"
+mkdir -p "$TMP/launch-tmp"
+OUT="$(env -i PATH=/usr/bin:/bin TMPDIR="$TMP/launch-tmp" "$PY" -I -B "$CHECK" launch "$PW" "$BROWSERS" 2>&1)"
+RC=$?
+[ "$RC" -eq 0 ] && grep -qxF "e2e-check: OK - chromium-headless-shell $REV ($BVER) at $BROWSERS/chromium_headless_shell-$REV launched and rendered a page" <<<"$OUT"
+check "19f launch starts the real build headless and has it render a page" $?
+[ "$(cd "$BROWSERS" && ls -la --time-style=full-iso . "chromium_headless_shell-$REV")" = "$BEFORE_LAUNCH" ] && [ -z "$(ls -A "$TMP/launch-tmp")" ]
+check "19g launch writes nothing under the browser directory and leaves no temp dir" $?
+fb="$TMP/launch-fake"
+mkdir -p "$fb/.venv"
+fake_build "$fb" "$REV"
+OUT="$(env -i PATH=/usr/bin:/bin TMPDIR="$TMP/bare-tmp" "$PY" -I -B "$CHECK" launch "$PW" "$fb/.venv/ms-playwright" 2>&1)"
+RC=$?
+[ "$RC" -eq 1 ] && grep -qF "at $fb/.venv/ms-playwright/chromium_headless_shell-$REV did not launch and render a page" <<<"$OUT" && grep -qF 'install-deps --dry-run chromium-headless-shell' <<<"$OUT" && grep -qF 'e2e-check: FAIL' <<<"$OUT"
+check "19h a build that is complete but cannot start fails launch, naming the system-library check" $?
+mkdir -p "$TMP/launch-empty"
+OUT="$(env -i PATH=/usr/bin:/bin TMPDIR="$TMP/bare-tmp" "$PY" -I -B "$CHECK" launch "$PW" "$TMP/launch-empty" 2>&1)"
+RC=$?
+"$PY" -I -B "$CHECK" launch "$PW" >/dev/null 2>&1
+r=$?
+[ "$RC" -eq 1 ] && grep -qF "is not installed at $TMP/launch-empty/chromium_headless_shell-$REV" <<<"$OUT" && [ "$r" -eq 2 ]
+check "19i launch with no build installed fails, naming the install command; a missing argument is a usage error" $?
 group_end 19
 
 # guard: break a copy of this script on purpose. The copy keeps the real harness, ledger,

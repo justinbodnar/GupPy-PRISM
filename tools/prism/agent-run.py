@@ -9,7 +9,7 @@ through the wrapper tools/prism/agent-run, which runs exactly
     tools/prism/agent-run draft \
         --planner AGENT[,model=M][,effort=E][,timeout=S][,budget=USD] ... \
         [--overlay-root DIR] [--task-type T] [--roadmap-item I] [--request FILE] < prompt
-    tools/prism/agent-run start SESSION
+    tools/prism/agent-run start SESSION [--plan-only]
     tools/prism/agent-run draft-prompt2 SESSION --choose N \
         --why TEXT --summary FILE --artifacts FILE --commit-message FILE [--override] \
         [--comparison FILE] [--timeout S] [--budget USD] < prompt
@@ -29,7 +29,8 @@ through the wrapper tools/prism/agent-run, which runs exactly
 `draft` records a prompt and its planners and runs nothing. It refuses a Prompt #1 that
 lacks a mandatory text, and it writes the binding: what the planners will be sent, the
 tree, the table and the caps, hash-bound. Prompt #1 needs no approval (ADR-0029): `start`
-checks the binding, then launches a detached supervisor and returns at once, so an
+checks the binding, refuses a host where implement would refuse unless given
+--plan-only (ADR-0058), then launches a detached supervisor and returns at once, so an
 agent's shell-tool limit cannot kill a run. `wait` is bounded for the same reason. `check` is the body of `make agents-check`:
 every vendor command runs sealed, with no network and its state read-only, so it makes
 no model call and writes only a temp dir it removes.
@@ -859,7 +860,7 @@ USAGE = (
     "       agent-run.py draft --planner AGENT[,model=M][,effort=E][,timeout=S]"
     "[,budget=USD] ... [--overlay-root DIR] [--task-type T] [--topic TOPIC]... "
     "[--roadmap-item I] [--request FILE] < prompt\n"
-    "       agent-run.py start SESSION\n"
+    "       agent-run.py start SESSION [--plan-only]\n"
     "       agent-run.py draft-prompt2 SESSION --choose N --why TEXT --summary FILE "
     "--artifacts FILE --commit-message FILE [--override] [--comparison FILE] [--timeout S] "
     "[--budget USD] < prompt\n"
@@ -1085,6 +1086,9 @@ class SelfTest:
     # are read only by a case that repeats a stage `make verify` has just run.
     covers: tuple[str, ...]
     stage_reads: tuple[str, ...]
+    # False: requires is checked only when a change selects this self-test, never before
+    # the planners or at approve and implement (ADR-0058).
+    requires_upfront: bool = True
 
 
 @dataclass(frozen=True)
@@ -1763,7 +1767,9 @@ def load_self_tests(value: object) -> tuple[SelfTest, ...]:
             item,
             where,
             frozenset({"name", "argv", "baseline", "timeout_s", "covers"}),
-            frozenset({"env", "requires", "profile", "stage_reads"}),
+            frozenset(
+                {"env", "requires", "requires_upfront", "profile", "stage_reads"}
+            ),
         )
         profile = str_of(data.get("profile", "host"), f"{where}.profile")
         if profile not in ("host", "gate"):
@@ -1783,6 +1789,11 @@ def load_self_tests(value: object) -> tuple[SelfTest, ...]:
         requires = str_of(data.get("requires", ""), f"{where}.requires")
         if requires:
             check_path(requires, f"{where}.requires")
+        upfront = data.get("requires_upfront", True)
+        if not isinstance(upfront, bool):
+            raise bad_table(f"{where}.requires_upfront", "must be true or false")
+        if "requires_upfront" in data and not requires:
+            raise bad_table(f"{where}.requires_upfront", "needs a requires beside it")
         found.append(
             SelfTest(
                 name=name,
@@ -1801,6 +1812,7 @@ def load_self_tests(value: object) -> tuple[SelfTest, ...]:
                 stage_reads=covers_of(
                     data.get("stage_reads", []), f"{where}.stage_reads"
                 ),
+                requires_upfront=upfront,
             )
         )
     return tuple(found)
@@ -8321,7 +8333,8 @@ def launch_supervisor(sid: str, table: Table, lock_fd: int) -> int:
 
 
 def cmd_start(args: Sequence[str]) -> int:
-    if len(args) != 1 or not ID_RE.fullmatch(args[0]):
+    plan_only = len(args) == 2 and args[1] == "--plan-only"
+    if len(args) != (2 if plan_only else 1) or not ID_RE.fullmatch(args[0]):
         raise Usage
     sid = args[0]
     table = load_table()
@@ -8330,12 +8343,12 @@ def cmd_start(args: Sequence[str]) -> int:
     ensure_workspace()
     lock_fd = take_lock()
     try:
-        return start_locked(sid, table, lock_fd)
+        return start_locked(sid, table, lock_fd, plan_only)
     finally:
         os.close(lock_fd)
 
 
-def start_locked(sid: str, table: Table, lock_fd: int) -> int:
+def start_locked(sid: str, table: Table, lock_fd: int, plan_only: bool) -> int:
     session = session_dir(sid)
     state = read_state(sid)
     try:
@@ -8381,6 +8394,22 @@ def start_locked(sid: str, table: Table, lock_fd: int) -> int:
         text = "changed scope: the enforcement level differs from the draft"
         append_event(session, "start_refused", text)
         raise Refused(f"{NAME}: FAIL - session {sid}: binding refused: {text}")
+    # A host where implement must refuse spends nothing on plans unless the human asks
+    # for plans alone. Nothing is used yet, so start runs again once the host is fixed.
+    host = None if problem else planning_host_problem(table, level, found, home_dir())
+    if host is not None and not plan_only:
+        text = (
+            f"host: {host}, so implement would refuse after paid planning. Fix the host "
+            "(make agents-check). Plans alone are the human's choice: start SESSION "
+            "--plan-only (ADR-0058)"
+        )
+        append_event(session, "start_refused", text)
+        raise Refused(f"{NAME}: FAIL - session {sid}: {text}")
+    if host is not None:
+        append_event(session, "plan_only", host)
+        print(
+            f"{NAME}: note plan only: implement will refuse here: {ascii(host)[1:-1]}"
+        )
 
     # The binding is used from here on, so anything that follows needs a new draft.
     bound = as_dict(as_dict(state.get("bindings")).get("prompt1"))
@@ -8846,10 +8875,29 @@ def self_test_problem(table: Table, home: str) -> str | None:
     for test in table.self_tests:
         if not (ROOT / test.argv[0]).is_file():
             return f"{test.argv[0]} does not exist"
-        missing = missing_requirement(test, home)
+    return upfront_requirement_problem(table, home)
+
+
+def upfront_requirement_problem(table: Table, home: str) -> str | None:
+    """The first self-test requirement this host lacks, of those checked before a change
+    is known. One with requires_upfront = false is checked only once a change selects it,
+    and then a missing one records the self-test not run, which blocks the accept
+    (ADR-0058)."""
+    for test in table.self_tests:
+        missing = missing_requirement(test, home) if test.requires_upfront else ""
         if missing:
             return missing
     return None
+
+
+def planning_host_problem(
+    table: Table, level: str, found: str, home: str
+) -> str | None:
+    """Why implement would refuse on this host whatever the plans say, checked before any
+    paid planner starts (ADR-0058). Detect-only is prepare_session's to refuse or waive."""
+    if level == "read-only":
+        return implement_level_problem(level, found)
+    return upfront_requirement_problem(table, home)
 
 
 def missing_requirement(test: SelfTest, home: str) -> str:
@@ -10797,7 +10845,7 @@ def selection_lines(selection: Selection, verb: str = "Ran") -> list[str]:
 # in force once the human signs; this run keeps the approved value. What an entry runs,
 # and where, stays as approved, so an edit to one of these is a problem.
 EDITABLE_TEST_FIELDS = ("covers", "stage_reads", "timeout_s")
-FIXED_TEST_FIELDS = ("argv", "profile", "env", "requires")
+FIXED_TEST_FIELDS = ("argv", "profile", "env", "requires", "requires_upfront")
 ADDED_REASON = "added by the commit"
 
 
@@ -12746,10 +12794,11 @@ def run_self_test_pass(
     pending: list[TestRun] = []
     for test in change.effective:
         missing = missing_requirement(test, run.home)
-        if test.name in change.added and missing:
-            # An approved entry with this problem never reaches the gates, because
-            # implement refuses it. An added one is recorded as not run, which blocks
-            # the accept (ADR-0033).
+        if missing and (test.name in change.added or test.name in selection.chosen):
+            # An approved entry checked upfront never reaches the gates with this
+            # problem, because implement refuses it. An added one, and a selected one
+            # whose requirement is checked only when selected, is recorded as not run,
+            # which blocks the accept and goes back to no developer (ADR-0033, ADR-0058).
             tests[test.name] = {
                 "status": "not_run",
                 "reason": missing,
@@ -18161,6 +18210,25 @@ def interpreter_warning(table: Table, home: str) -> str | None:
     )
 
 
+def check_requirements(
+    table: Table, home: str, say: list[str], fail: list[str], warn: list[str]
+) -> None:
+    """Each self-test's requires, as start and implement read it (ADR-0058)."""
+    for test in table.self_tests:
+        if not test.requires:
+            continue
+        missing = missing_requirement(test, home)
+        if not missing:
+            say.append(f"{CHECK_NAME}: self-test {test.name}: {test.requires} is here")
+        elif test.requires_upfront:
+            fail.append(f"{missing}, so start and implement refuse")
+        else:
+            warn.append(
+                f"{missing}; it is checked only when a change selects that self-test, "
+                "whose accept is then blocked until it runs (docs/SETUP.md)"
+            )
+
+
 def check_developer(
     table: Table, bwrap: str | None, say: list[str], warn: list[str]
 ) -> None:
@@ -18246,10 +18314,12 @@ def cmd_check(args: Sequence[str]) -> int:
             "waiver is offered only when it is absent"
         )
     if level == "read-only":
-        warn.append(
+        fail.append(
             f"implement refuses here: it needs bubblewrap {BWRAP_OVERLAY_VERSION} or "
-            "newer, with overlay support"
+            "newer, with overlay support, so start refuses too unless given --plan-only "
+            "(ADR-0058)"
         )
+    check_requirements(table, home, say, fail, warn)
     check_developer(table, bwrap, say, warn)
     check_reviewer(table, bwrap, say, fail, warn)
     usable = sum(

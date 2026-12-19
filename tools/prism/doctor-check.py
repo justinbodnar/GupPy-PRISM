@@ -396,6 +396,23 @@ def check_markdownlint(args: Args) -> list[Item]:
     return check_host_tool(MARKDOWNLINT, path, args)
 
 
+def check_user(_args: Args) -> list[Item]:
+    # Root installs every per-user tool under /root, is not held by the sandbox's read-only
+    # binds, and voids the guard's root layer (ADR-0058). Only SETUP.md Step 1 is root's.
+    uid = os.geteuid()
+    if uid != 0:
+        return [Item(OK, f"user uid {uid}, not root")]
+    return [
+        Item(
+            WRONG_VALUE,
+            "running as root: only docs/SETUP.md Step 1 runs as root, and everything "
+            "after it as a regular user",
+            "make a regular user as docs/SETUP.md Step 1 says, log in as that user, and "
+            "run make doctor again",
+        )
+    ]
+
+
 def check_platform(args: Args) -> list[Item]:
     path = shutil.which("uname")
     machine = first_line(probe([path, "-m"], args.timeout).stdout) if path else ""
@@ -934,6 +951,7 @@ def parse_args(argv: Sequence[str]) -> Args:
 def run_checks(args: Args) -> list[Item]:
     """In the order docs/SETUP.md installs things, so the fixes run top to bottom."""
     return [
+        *check_user(args),
         *check_platform(args),
         *check_git(args),
         *check_node(args),
