@@ -603,7 +603,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:49 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 guard:9 19:3"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69 and 71 to 76 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
@@ -1300,6 +1300,9 @@ if old not in text:
 open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PYEOF
 }
+codex_judge() { # a fixture's judge uses its installed Codex, with no dollar cap
+  table_edit $'[judge]\nagent = "claude-code"\nmodel = "claude-sonnet-5-5"\neffort = "high"\ntimeout_s = 1800\nmax_budget_usd = 5.0' $'[judge]\nagent = "codex"\nmodel = "gpt-6.1-sol"\neffort = "high"\ntimeout_s = 1800\nmax_budget_usd = 0.0'
+}
 bad_table() { # bad_table <case> <from> <to> <needle>: the edit makes check and start refuse
   local name="$1" from="$2" to="$3" needle="$4"
   cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
@@ -1963,8 +1966,8 @@ check "02g a login check's output, which can hold the email, is never printed" $
 
 set_conf claude-code 'LOGIN_EXIT=1'
 ar check
-grep -qF "claude-code: installed $CLAUDE_STUB_VERSION (tested), flags ok, login no, profile ok" <<<"$OUT" && [ "$RC" -eq 0 ]
-check "02h login exit 1 is no, which is not a FAIL" $?
+grep -qF "claude-code: installed $CLAUDE_STUB_VERSION (tested), flags ok, login no, profile ok" <<<"$OUT" && [ "$RC" -eq 1 ] && grep -qF "the judge claude-code's login is no" <<<"$OUT"
+check "02h login exit 1 is no, and an unavailable configured judge fails readiness" $?
 set_conf claude-code 'LOGIN_EXIT=7'
 ar check
 grep -qF "claude-code: installed $CLAUDE_STUB_VERSION (tested), flags ok, login unknown, profile ok" <<<"$OUT"
@@ -2236,6 +2239,44 @@ provider_config "http://127.0.0.1:$PORT/v1"
 opencode_login unknown && ! grep -qF '/v1/models' "$SERVER_LOG"
 check "02at a baseURL on OpenCode's own server is never asked: unknown" $?
 stop_server
+new_fixture
+codex_judge
+ar check
+[ "$RC" -eq 0 ] && grep -qF 'agents-check: judge codex gpt-6.1-sol/high, caps 1800 s, no dollar cap, login ok' <<<"$OUT"
+check "02ax readiness names the chosen Codex judge and honestly reports no dollar cap" $?
+rm "$FH/.npm-global/bin/codex"
+ar check
+[ "$RC" -eq 1 ] && grep -qF 'the judge codex is not installed, so the full cycle refuses before paid planning' <<<"$OUT"
+check "02ay a missing configured judge fails readiness even when the planner and developer are installed" $?
+start_run claude-code
+[ "$RC" -eq 3 ] && grep -qF 'the judge codex is not installed' <<<"$OUT" \
+  && [ ! -s "$PDIR/stdout.jsonl" ] && [ ! -s "$PDIR/stderr.log" ] && grep -qF 'start_refused' "$SDIR/events.jsonl"
+check "02az a missing judge refuses the full cycle before any paid planner starts" $?
+
+new_fixture
+codex_judge
+set_conf codex 'LOGIN_EXIT=1'
+ar check
+[ "$RC" -eq 1 ] && grep -qF "the judge codex's login is no" <<<"$OUT"
+check "02ba a judge whose login is no fails readiness" $?
+start_run claude-code
+[ "$RC" -eq 3 ] && grep -qF "the judge codex's login is no" <<<"$OUT" \
+  && [ ! -s "$PDIR/stdout.jsonl" ] && [ ! -s "$PDIR/stderr.log" ]
+check "02bb a logged-out judge also refuses before any paid planner starts" $?
+set_conf codex 'LOGIN_EXIT=7'
+ar check
+[ "$RC" -eq 1 ] && grep -qF "the judge codex's login is unknown" <<<"$OUT"
+check "02bc an unknown judge login never counts as ready" $?
+set_conf codex 'HELP_DROP=--json'
+ar check
+[ "$RC" -eq 1 ] && grep -qF 'the judge codex has flag drift: --json' <<<"$OUT"
+check "02bd a configured judge with incompatible flags fails readiness" $?
+
+new_fixture
+printf 'workflow_mode = "local"\n' >"$FX/tools/prism/project.toml"
+ar check
+[ "$RC" -eq 0 ] && ! grep -qF 'approval key at the upstream ref' <<<"$OUT"
+check "02be local unsigned readiness gives no hosted signing or push-key warning" $?
 group_end 02
 
 # --- 03 enforcement level ----------------------------------------------------------
@@ -5226,8 +5267,8 @@ grep -qF 'WARN no approval key at the upstream ref' <<<"$OUT" && [ "$RC" -eq 0 ]
 check "29ab with no approval key it warns, and a host can still plan" $?
 set_conf claude-code 'LOGIN_EXIT=1'
 ar check
-grep -qF "WARN the developer's login is no" <<<"$OUT" && [ "$RC" -eq 0 ]
-check "29ac a developer who is not logged in warns" $?
+grep -qF "WARN the developer's login is no" <<<"$OUT" && [ "$RC" -eq 1 ] && grep -qF "the judge claude-code's login is no" <<<"$OUT"
+check "29ac a developer who is not logged in warns, and the same judge's failed login blocks readiness" $?
 set_conf claude-code 'HELP_DROP=bypassPermissions'
 ar check
 [ "$RC" -eq 1 ] && grep -qF 'flag drift: bypassPermissions not in the help output' <<<"$OUT"
@@ -8518,10 +8559,11 @@ good_cycle
 import json, sys
 s = json.load(open(sys.argv[1]))
 pinned = {"adr_accept", "approvals", "bindings", "caps", "choice", "comparison_sha256", "created_at", "exclusions", "gates", "head_start", "id", "implementation", "ledger_written", "overlay_dir", "overlay_root", "phase", "planners", "prompt1_sha256", "prompt2_sha256", "push", "repo", "request_sha256", "roadmap_item", "schema", "stamped", "stop_reason", "supervisor", "task_type", "topics", "guard"}
+pinned |= {"workflow_mode", "local_checkpoint"}
 extra = set(s) - pinned
-sys.exit(0 if not extra and s["schema"] == 2 else 1)
+sys.exit(0 if not extra and s["schema"] == 2 and s["workflow_mode"] == "hosted" and s["local_checkpoint"] is None else 1)
 PYEOF
-check "50a up to reported, state.json holds only the 1.40a.1 keys and ADR-0056's guard block, schema 2" $?
+check "50a reported state keeps the closed schema-2 field set plus bound workflow metadata, hosted with no local checkpoint" $?
 "$PY" -I - "$TABLE_SRC" <<'PYEOF'
 import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
@@ -10197,7 +10239,9 @@ group_end 61
 # sleep, and read status. Each running step started 630 s ago and every cap is whole
 # minutes, so a figure rounded up to the minute holds for 29 s of test time. The fixture
 # table has two self-tests: stub (30 min, covers everything) and other (10 min, one path).
-# Past sessions are older ids than ETA_SID, which sorts after them all.
+# Both group 62 and group 67 use this fixture. A shard keeps helper definitions,
+# not earlier groups' top-level setup, so create its identity and state writer here.
+eta_files() {
 ETA_SID="20261120-120000-aaaaaa"
 cat >"$TMP/eta-state.py" <<'PYEOF'
 import json, os, sys, time
@@ -10221,7 +10265,9 @@ os.makedirs(os.path.join(sessions, sid), exist_ok=True)
 with open(os.path.join(sessions, sid, "state.json"), "w") as handle:
     json.dump(s, handle)
 PYEOF
+}
 eta_fixture() { # eta_fixture: a fixture with the two-self-test table, no session yet
+  eta_files
   new_fixture
   "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
 import sys

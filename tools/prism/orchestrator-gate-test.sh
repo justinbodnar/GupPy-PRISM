@@ -471,7 +471,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:9 01:63 02:60 03:22 04:12 05:5 06:39 07:55 08:14 09:20 10:42 11:49 12:34 13:22 guard:9 19:3"
+PLAN="00:9 01:66 02:60 03:22 04:12 05:5 06:39 07:55 08:14 09:20 10:42 11:49 12:34 13:22 guard:9 19:3"
 GUARD_ARGS=("$@")
 DONE=""
 GROUP_MARK=0
@@ -1893,7 +1893,7 @@ want = [
     ("1", 'Says "read ORCHESTRATOR.md" in a fresh session.'),
     ("2", "Gives the request or the ROADMAP item."),
     ("3", "Approves the chosen plan once, in their own terminal, at `agent-run approve <id> prompt2`."),
-    ("4", "Runs `tools/prism/agent-run close <id>`, which accepts, signs, bookkeeps and pushes."),
+    ("4", "Completes the cycle with `tools/prism/agent-run finish-local <id>` locally, `tools/prism/agent-run close <id>` for signed hosting, or human-reviewed bookkeeping and a manual push for optional unsigned hosting (Step 17)."),
 ]
 tail = ("The one exception to the four: on a host with no bubblewrap, "
         "`tools/prism/agent-run waive <id>` and `tools/prism/agent-run sign <id> detect-only` are the human's too.")
@@ -1913,11 +1913,49 @@ want = [
 sys.exit(0 if items == want and "Every other question is decided by the planners, or by you between their plans." in part else 1)
 PYEOF
 check "01y the Orchestrator asks the human in exactly three cases" $?
-line_is "01z the final message is at most five lines" "**Your final message.** At most five lines, saying what changed from the human's point of view: what the commit does, whether every gate is green, and what the human does next. Once the push has landed and every gate is green, \`agent-run ci <id>\` exiting 0 among them, or exiting 6 because the remote has no CI to read (Step 18), it ends with exactly \`Task done. What next?\` as its own last line. Any stop before that ends with a \`NOT DONE: <reason>.\` line, then what the human must do. Handing the human a step of their part is not a stop."
+line_is "01z the final message is at most five lines" "**Your final message.** At most five lines, saying what changed from the human's point of view: what the commit does, whether every gate is green, and what the human does next. Once local completion is confirmed, or the optional hosted push has landed, and every applicable gate is green, including hosted CI exiting 0 or reporting no CI with exit 6 (Step 18), it ends with exactly \`Task done. What next?\` as its own last line. Any stop before that ends with a \`NOT DONE: <reason>.\` line, then what the human must do. Handing the human a step of their part is not a stop."
 ! grep -qF 'prompt1' "$ORCH"
 check "01aa no Prompt #1 approval is named anywhere" $?
 grep -qF 'its subject is exactly `Bookkeeping for session <id>`' "$ORCH" && grep -qF 'copied verbatim and never composed' "$ORCH" && grep -qF 'send your final message, at most five lines' "$ORCH"
 check "01ab Steps 17 and 18: the bookkeeping commit, the block verbatim, then the final message" $?
+"$PY" -I -B - "$ORCH" <<'PYEOF'
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+step = next(line for line in doc.splitlines() if line.startswith("17. "))
+local = step.index("For local mode, hand the human the printed")
+manual = step.index("For hosting explicitly chosen without signing")
+signed = step.index("For optional hosted signed acceptance only")
+want = ["do not run or retry the printed `close` command",
+        'docs/AGENT-REFERENCE.md "Optional unsigned hosted completion"',
+        "A missing or failing key in signed mode is a stop, never an unsigned fallback"]
+sys.exit(0 if local < manual < signed and all(text in step[manual:signed] for text in want) else 1)
+PYEOF
+check "01bc Step 17 separates local, chosen unsigned hosting and signed hosting without a missing-key downgrade" $?
+"$PY" -I -B - "$ROOT/docs/AGENT-REFERENCE.md" <<'PYEOF'
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+part = doc.split("## Optional unsigned hosted completion\n", 1)[1].split("\n## ", 1)[0]
+want = ["only when the human explicitly chose", "Do not run or retry",
+        "ledger-line.json` exactly once", "ledger/<repo>.jsonl", "pre-commit hook",
+        "ordinary commit subject", "never use the reserved `Bookkeeping for session <id>` subject",
+        "`make verify`", "`make secrets-history`", "`make deploy`", "without overrides",
+        "The agent never makes that commit or push", "edits session receipts",
+        "does not mark the session signed, accepted or", "closed"]
+flat = " ".join(part.split())
+sys.exit(0 if all(text in flat for text in want) else 1)
+PYEOF
+check "01bd unsigned hosted bookkeeping stays human-only, gated and outside the reserved signed-close subject" $?
+"$PY" -I -B - "$ORCH" <<'PYEOF'
+import sys
+doc = open(sys.argv[1], encoding="utf-8").read()
+step = next(line for line in doc.splitlines() if line.startswith("18. "))
+want = ["For local mode", "For signed hosting", "For hosting explicitly chosen without signing",
+        "ordinary commit subject", "never a runner-accepted or closed session",
+        "For either hosted route, run `agent-run ci <id>`",
+        "(pushed by hand, contains <commit>)", "it is not closed"]
+sys.exit(0 if all(text in step for text in want) else 1)
+PYEOF
+check "01be Step 18 checks either hosted push without calling an unsigned hand-push a runner close" $?
 grep -qF 'The table'"'"'s `[reviewer]` is on by default in every cycle: a fresh read-only reviewer reviews each commit against Prompt #2 after the hook, `make verify` and `make security`, before any self-test and before `make deploy` (ADR-0041)' "$ORCH" && grep -qF 'a major may not be declined' "$ORCH" && grep -qF 'stops the cycle as `review_blocked`, as a review that cannot run stops it as `review_failed`' "$ORCH" && grep -qF 'Only a session approved under the schema-5 table, before 1.43b dropped it, has no review, and its record says `not_declared` (ADR-0036)' "$ORCH" && ! grep -qF 'Under a schema-5 table no review runs' "$ORCH"
 check "01ac Step 13: the independent review, before the self-tests, its two stops, and on by default" $?
 grep -qF 'Read its `## Review` section and report each decline with its reason, name every minor marked `category_major`, and name any open major, a review that did not run, and a review that is `switched_off`, `not_declared` or has `no record`: none of them reads as passed.' "$ORCH"
@@ -1930,8 +1968,9 @@ check "01bb the review switch is typed at approval only, its record says switche
 import sys
 doc = open(sys.argv[1], encoding="utf-8").read()
 part = doc[doc.index("**Your final message.**"):doc.index("These three rules bind every step below:")]
-done = ("Once the push has landed and every gate is green, `agent-run ci <id>` exiting 0 among them, "
-        "or exiting 6 because the remote has no CI to read (Step 18), "
+done = ("Once local completion is confirmed, or the optional hosted push has landed, "
+        "and every applicable gate is green, including hosted CI exiting 0 or "
+        "reporting no CI with exit 6 (Step 18), "
         "it ends with exactly `Task done. What next?` as its own last line.")
 sys.exit(0 if done in part and doc.count("Task done. What next?") == 1 else 1)
 PYEOF

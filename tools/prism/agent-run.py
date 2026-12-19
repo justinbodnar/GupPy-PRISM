@@ -9086,11 +9086,16 @@ def upfront_requirement_problem(table: Table, home: str) -> str | None:
 def planning_host_problem(
     table: Table, level: str, found: str, home: str
 ) -> str | None:
-    """Why implement would refuse on this host whatever the plans say, checked before any
-    paid planner starts (ADR-0058). Detect-only is prepare_session's to refuse or waive."""
+    """A known host or configured-judge problem, checked before any paid planner starts
+    (ADR-0058). Detect-only is prepare_session's to refuse or waive."""
     if level == "read-only":
         return implement_level_problem(level, found)
-    return upfront_requirement_problem(table, home)
+    problem = upfront_requirement_problem(table, home)
+    if problem:
+        return problem
+    bwrap = shutil.which("bwrap", path=os.environ.get("PATH", os.defpath))
+    agent = table.agents[table.judge.agent]
+    return judge_problem(table, agent_health(table, agent, bwrap, home))
 
 
 def missing_requirement(test: SelfTest, home: str) -> str:
@@ -17960,6 +17965,26 @@ def agent_health(
     )
 
 
+def judge_problem(table: Table, health: AgentHealth) -> str | None:
+    """A configured judge must be runnable before the full cycle spends on plans.
+    This checks readiness, not a model's output; a later failed judge run still
+    follows the existing unscored-close policy (ADR-0030)."""
+    name = table.judge.agent
+    if health.state == "disabled":
+        return f"the judge {name} is disabled"
+    if health.state == "not_installed":
+        return f"the judge {name} is not installed"
+    if health.state == "outside":
+        return f"the judge {name} is installed outside install_paths"
+    if not health.profile:
+        return f"the judge {name} cannot launch in its profile"
+    if health.drift:
+        return f"the judge {name} has flag drift: {', '.join(health.drift)}"
+    if health.login != "ok":
+        return f"the judge {name}'s login is {health.login}"
+    return None
+
+
 def check_one(
     table: Table,
     agent: Agent,
@@ -18742,6 +18767,8 @@ def check_developer(
     )
     if login != "ok":
         warn.append(f"the developer's login is {login}, so implement may not run")
+    if local_workflow():
+        return
     if not ssh_keygen_path():
         warn.append("ssh-keygen is not installed, so no signature can be verified")
     try:
@@ -18789,6 +18816,27 @@ def check_reviewer(
         warn.append(f"the reviewer's login is {login}, so implement may refuse")
 
 
+def check_judge(
+    table: Table, bwrap: str | None, home: str, say: list[str], fail: list[str]
+) -> None:
+    """Readiness for the selected judge, with no model call or inferred dollar cap."""
+    spec = table.judge
+    agent = table.agents[spec.agent]
+    health = agent_health(table, agent, bwrap, home)
+    caps = (
+        f"{spec.timeout_s} s ${spec.max_budget_usd}"
+        if agent.budget_flag
+        else f"{spec.timeout_s} s, no dollar cap"
+    )
+    say.append(
+        f"{CHECK_NAME}: judge {spec.agent} {spec.model}/{spec.effort}, caps "
+        f"{caps}, login {health.login}"
+    )
+    problem = judge_problem(table, health)
+    if problem:
+        fail.append(f"{problem}, so the full cycle refuses before paid planning")
+
+
 def cmd_check(args: Sequence[str]) -> int:
     if args:
         raise Usage
@@ -18820,6 +18868,7 @@ def cmd_check(args: Sequence[str]) -> int:
     check_requirements(table, home, say, fail, warn)
     check_developer(table, bwrap, say, warn)
     check_reviewer(table, bwrap, say, fail, warn)
+    check_judge(table, bwrap, home, say, fail)
     usable = sum(
         check_one(table, agent, bwrap, say, fail, warn)
         for agent in table.agents.values()

@@ -32,8 +32,10 @@ and optional hosting. Reverting the trial alone would leave required remotes and
    Remove the separate setup guide and migrate live references atomically. Preserve
    frozen historical ADRs as records; they do not direct the current install.
 3. **Check prerequisites before paid work.** Check shared tools and PATH early, then the
-   selected developer and reviewer after configuring the human's choices. Do not require
-   the template's default agent when the human chose another. Missing user tools are
+   selected developer, reviewer and judge after configuring the human's choices. The
+   judge defaults to the chosen developer backend, model and effort; an explicit judge
+   choice can remain independent. Do not require the template's default agent when the
+   human chose another. Missing user tools are
    installed with permission; PATH changes take effect in the current shell. Keep the
    sandbox preflight and selected-only browser requirement from ADR-0058.
 4. **Hosting is optional.** Default to local-only; no hosted repository, origin, SSH key,

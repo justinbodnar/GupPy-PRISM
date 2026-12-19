@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 11:17 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1107,9 +1107,9 @@ OUT="$(cat "$FX1/docs/ROADMAP.md")"
 check "04o docs/ROADMAP.md drafted from the answers, in order" $?
 OUT="$(sed -n '/^\[developer\]/,/^$/p' "$FX1/tools/prism/agents.toml")"
 [ "$(toml_get "$FX1/tools/prism/agents.toml" '(d["developer"]["agent"], d["developer"]["model"], d["developer"]["effort"])')" = "('claude-code', '$M1', 'high')" ] \
-  && [ "$(toml_get "$FX1/tools/prism/agents.toml" '{k: v for k, v in d.items() if k != "developer"}')" = "$(toml_get "$TEMPLATE/tools/prism/agents.toml" '{k: v for k, v in d.items() if k != "developer"}')" ] \
+  && [ "$(toml_get "$FX1/tools/prism/agents.toml" '{k: v for k, v in d.items() if k not in ("developer", "judge")}')" = "$(toml_get "$TEMPLATE/tools/prism/agents.toml" '{k: v for k, v in d.items() if k not in ("developer", "judge")}')" ] \
   && [ "$(toml_get "$FX1/tools/prism/agents.toml" 'd["developer"]["timeout_s"]')" = "$(toml_get "$TEMPLATE/tools/prism/agents.toml" 'd["developer"]["timeout_s"]')" ]
-check "04p agents.toml [developer] set, and every other table unchanged" $?
+check "04p agents.toml [developer] set, and every table outside developer/judge unchanged" $?
 OUT="$(cat "$FX1/tools/prism/approvers")"
 header="$(sed -n '/^[^#]/q;p' "$TEMPLATE/tools/prism/approvers" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}')"
 inherited_keys="$(grep -v '^#' "$PRISTINE/tools/prism/approvers" | grep -c . || true)"
@@ -1807,20 +1807,95 @@ run_in "$F10" "$FHOME"
 cp "$F10/tools/prism/agents.toml" "$TMP/x/agents-run1.toml"
 OUT="$OUT"$'\n'"$(sed -n '/^\[reviewer\]/,/^$/p' "$F10/tools/prism/agents.toml")"
 [ "$RC" -eq 0 ] && [ "$(toml_get "$F10/tools/prism/agents.toml" "$REVIEWER_OF")" = "('codex', 'gpt-6.1-sol', 'xhigh', 1800, 0.0)" ] \
-  && [ "$(outside "$F10/tools/prism/agents.toml" developer reviewer)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer reviewer)" ]
+  && [ "$(outside "$F10/tools/prism/agents.toml" developer reviewer judge)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer reviewer judge)" ]
 check "10k a confirmed run with reviewer_agent codex: [reviewer] is codex, its first model and effort, 1800 s and 0.0, and every other table but [developer] is the template's" $?
 sed -i 's/^reviewer_agent = "codex"$/reviewer_agent = "claude-code"/' "$F10/.prism/init-answers.toml"
 run_in "$F10" "$FHOME"
 OUT="$OUT"$'\n'"$(sed -n '/^\[reviewer\]/,/^$/p' "$F10/tools/prism/agents.toml")"
 [ "$RC" -eq 0 ] && [ "$(toml_get "$F10/tools/prism/agents.toml" "$REVIEWER_OF")" = "('claude-code', 'claude-opus-5-5', 'xhigh', 1800, 10.0)" ] \
   && [ "$(outside "$F10/tools/prism/agents.toml" reviewer)" = "$(outside "$TMP/x/agents-run1.toml" reviewer)" ] \
-  && [ "$(outside "$F10/tools/prism/agents.toml" developer)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer)" ]
+  && [ "$(outside "$F10/tools/prism/agents.toml" developer judge)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer judge)" ]
 check "10l a second run with claude-code: [reviewer] takes it, \$10.0, nothing else moves, and [reviewer] is the template's byte for byte" $?
 OUT="$(cat "$LOG/agent-ran" 2>/dev/null)"
 [ ! -e "$LOG/agent-ran" ]
 check "10o init only looked for agents: no agent stub ran in any run" $?
 group_end 10
 
+# --- 14 the chosen developer is also the default judge, without another CLI ---------
+JUDGE_OF='tuple(d["judge"][k] for k in ("agent", "model", "effort", "timeout_s", "max_budget_usd"))'
+codex14() {
+  variant x | sed -e 's/^developer_agent = .*$/developer_agent = "codex"/' \
+    -e 's/^developer_model = .*$/developer_model = "gpt-fixture"/' \
+    -e 's/^developer_effort = .*$/developer_effort = "medium"/' \
+    -e 's/^reviewer_agent = .*$/reviewer_agent = "codex"/'
+}
+F14="$(fixture fourteen "$REPO1")"
+answers "$F14" "$(codex14 | sed 's/^confirmed = true$/confirmed = false/')"
+before="$(fx_state "$F14")"
+run_in "$F14" "$H_CODEX"
+[ "$RC" -ne 0 ] && has 'init: PREVIEW - nothing written' \
+  && grep -qE '^  judge +codex gpt-fixture medium +chosen developer$' <<<"$OUT" \
+  && ! has "judge_agent 'claude-code'" && [ "$(fx_state "$F14")" = "$before" ]
+check "14a Codex-only preview defaults the judge to the chosen developer and writes nothing" $?
+answers "$F14" "$(codex14)"
+run_in "$F14" "$H_CODEX"
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-fixture', 'medium', 1800, 0.0)" ]
+check "14b confirmed Codex-only setup writes the selected judge identity with no native dollar cap" $?
+OUT="$(venv_py -S - "$F14/tools/prism/agent-run.py" "$F14/tools/prism/agents.toml" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["runner"] = m
+spec.loader.exec_module(m)
+table = m.parse_table(open(sys.argv[2], "rb").read())
+assert (table.judge.agent, table.judge.model, table.judge.effort, table.judge.max_budget_usd) == ("codex", "gpt-fixture", "medium", 0.0)
+print("judge table accepted by real runner parser")
+PYEOF
+)"
+[ "$?" -eq 0 ] && has 'judge table accepted by real runner parser' \
+  && [ "$(outside "$F14/tools/prism/agents.toml" developer reviewer judge)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer reviewer judge)" ]
+check "14c the actual runner accepts that judge, and unrelated table values remain byte-for-byte intact" $?
+before="$(fx_state "$F14")"
+run_in "$F14" "$H_CODEX"
+[ "$RC" -eq 0 ] && has 'init: OK - nothing to change' && [ "$(fx_state "$F14")" = "$before" ]
+check "14d the chosen judge is stable on repeated initialization" $?
+# Explicit independent choice retains the judge's own timeout and native cap.
+"$PYTHON3" -I - "$F14/tools/prism/agents.toml" <<'PYEOF'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1]); text = p.read_text()
+head, sep, rest = text.partition("\n[judge]\n")
+body, nxt, tail = rest.partition("\n[")
+body = body.replace("timeout_s = 1800", "timeout_s = 1111").replace("max_budget_usd = 0.0", "max_budget_usd = 2.5")
+p.write_text(head + sep + body + nxt + tail)
+PYEOF
+cp "$F14/tools/prism/agents.toml" "$TMP/x/agents14-independent.toml"
+answers "$F14" "$(codex14)" 'judge_agent = "claude-code"' 'judge_model = "claude-sonnet-5-5"' 'judge_effort = "high"'
+run_in "$F14" "$FHOME"
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('claude-code', 'claude-sonnet-5-5', 'high', 1111, 2.5)" ] \
+  && [ "$(outside "$F14/tools/prism/agents.toml" judge)" = "$(outside "$TMP/x/agents14-independent.toml" judge)" ]
+check "14e an explicitly independent judge retains its own model, effort, timeout and native dollar cap" $?
+answers "$F14" "$(codex14)" 'judge_agent = "codex"' 'judge_model = "gpt-judge-fixture"' 'judge_effort = "high"'
+run_in "$F14" "$FHOME"
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-judge-fixture', 'high', 1111, 0.0)" ]
+check "14f explicit judge model/effort survive even when its backend matches the developer" $?
+refusal "$F14" "judge_agent 'nobody' is not in tools/prism/agents.toml" < <(variant x; printf '%s\n' 'judge_agent = "nobody"')
+check "14g an unknown judge is refused before any project writes" $?
+refusal "$F14" "judge_agent 'gemini' is disabled" < <(variant x; printf '%s\n' 'judge_agent = "gemini"')
+check "14h a disabled judge is refused before any project writes" $?
+refusal "$F14" "judge_model 'two words' must match" < <(variant x; printf '%s\n' 'judge_model = "two words"')
+check "14i an invalid judge model is refused before any project writes" $?
+answers "$F14" "$(codex14 | sed 's/^confirmed = true$/confirmed = false/')" 'judge_agent = "claude-code"'
+before="$(fx_state "$F14")"
+run_in "$F14" "$H_CODEX"
+[ "$RC" -ne 0 ] && has 'init: PREVIEW - nothing written' \
+  && has "judge_agent 'claude-code' is not installed here, so make agents-check fails" \
+  && [ "$(fx_state "$F14")" = "$before" ]
+check "14j an explicitly chosen unavailable judge warns honestly instead of claiming readiness" $?
+OUT="$(cat "$LOG/agent-ran" 2>/dev/null)"
+[ ! -e "$LOG/agent-ran" ]
+check "14k initialization only inspected executable paths and never invoked any agent" $?
+group_end 14
 # --- 11 a remote on another host: as given, url alone, and no CI to read (Session 1.45) ---
 other() { # other <remote> <confirmed>: A1 with that remote, and no fetch or push key
   variant remote "remote = \"$1\"" | sed -e 's/^fetch_key = true$/fetch_key = false/' -e 's/^push_key = true$/push_key = false/' \
@@ -1976,7 +2051,7 @@ rt_results() { # rt_results [edit [tree]]: the round trip's copy, or that tree, 
   { [ "$RC" -eq 0 ] && grep -qE '^init: OK - [0-9]+ changes$' <<<"$OUT"; } || echo 04a
   n="$(sed -nE 's/^superseded_by: "(([a-z][a-z0-9]{1,15}-)?[0-9]{4})"$/\1/p' "$fx"/docs/adr/0001-*.md)"
   { [ "$n" = "$NS1-0001" ] && [ -f "$fx/docs/adr/$n-$DIST1-module.md" ] && [ "$(ls "$fx"/docs/adr/[0-9][0-9][0-9][0-9]-*.md | wc -l)" = "$(ls "$t"/docs/adr/[0-9][0-9][0-9][0-9]-*.md | wc -l)" ]; } || echo 04m
-  [ "$(outside "$fx/tools/prism/agents.toml" developer)" = "$(outside "$t/tools/prism/agents.toml" developer)" ] || echo 04p
+  [ "$(outside "$fx/tools/prism/agents.toml" developer judge)" = "$(outside "$t/tools/prism/agents.toml" developer judge)" ] || echo 04p
   { [ "$(grep -v '^#' "$t/tools/prism/approvers" | grep -c .)" -ge 1 ] && [ "$(grep -v '^#' "$fx/tools/prism/approvers")" = "prism-approver namespaces=\"prism-approval\" $KEY" ]; } || echo 04q
   errors="$(bash "$fx/tools/prism/check-structure.sh" "$fx" 2>&1 | grep '^STRUCTURE ERROR')"
   { [ "$(wc -l <<<"$errors")" = 2 ] && grep -qF "uv.lock's root package is '$DIST2', not '$DIST1'" <<<"$errors" && grep -qE "^STRUCTURE ERROR: uv\.lock:[0-9]+ names '$DIST2'" <<<"$errors"; } || echo 04s

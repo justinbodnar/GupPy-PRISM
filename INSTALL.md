@@ -69,12 +69,17 @@ Ask a short group of questions with defaults; do not require a tutorial:
    for `maintainer`/Git name and email only if Git has none. Set the chosen
    identity with `git config --local user.name` and `git config --local
    user.email`; no GitHub account is needed.
-2. **Agents and costs:** confirm the installed Claude Code or Codex for both
-   `developer_agent` and `reviewer_agent`. Read its supported `developer_model`,
+2. **Agents and costs:** confirm the installed Claude Code or Codex for
+   `developer_agent`, `reviewer_agent`, and plan judge. The judge defaults to the
+   chosen developer, so a Codex-only install needs no Claude. Read its supported
+   `developer_model`,
    `developer_effort`, `reviewer_model` and `reviewer_effort` from agents.toml;
    let the human choose alternatives. Review remains enabled. Explain the
    configured per-run and aggregate limits briefly, and offer lower limits.
-   A Codex backend may provide only time limits, not dollar caps.
+   A Codex backend may provide only time limits, not dollar caps. If the human
+   wants a different judge, optional `judge_agent`, `judge_model`, and
+   `judge_effort` answers preserve that independent choice; confirm it in this
+   same question, without another setup step.
 3. **Optional choices:** default `remote = "local"`, `roadmap = []`,
    `approval_key = ""`, `fetch_key = false`, `push_key = false`. Ask whether
    they want hosting, a ROADMAP, or signing instead. Ask URLs, `visibility`,

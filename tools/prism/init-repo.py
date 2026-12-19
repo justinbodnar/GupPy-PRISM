@@ -24,15 +24,15 @@ steps 2-8, which stay the by-hand list):
      uncommitted draft. Any other text is the human's (ADR-0030): init prints
      "docs/ROADMAP.md: kept - <reason>" and never touches it, and never uses git rm -f.
   9. tools/prism/agents.toml [developer]: agent, model, effort; and [reviewer]: agent,
-     model, effort, timeout_s 1800 and max_budget_usd (ADR-0036).
+     model, effort, timeout_s 1800 and max_budget_usd (ADR-0036). [judge] defaults to
+     the chosen developer; optional judge answers select an independent judge.
  10. tools/prism/approvers: its header and the human's line, if any. The template's key
      is always removed, so the base repo's maintainer cannot sign this copy's accepts.
  11. The origin remote: remote.origin.pushurl first, then url. No network call. A
      remote on another host than GitHub (ROADMAP Session 1.45) is set as given, as
      url alone: init removes any pushurl, and writes no alias, so push_key and
-     fetch_key = true are refused for it. remote = "local" is such a remote: the bare
-     repository <HOME>/git/<repo>.git, which the human creates before the first push,
-     and visibility, fetch_key and push_key may then be left out (ADR-0058).
+     fetch_key = true are refused for it. Local work uses a managed checkpoint inside
+     .git, without hosting, signing keys or a human initial push.
 
 It never runs `uv lock` (that needs the network), never reads, lists or writes ~/.ssh,
 and never fetches, pushes or runs ssh or any other OpenSSH program: it checks a pasted
@@ -194,6 +194,9 @@ KEYS_STR = (
     "reviewer_agent",
     "reviewer_model",
     "reviewer_effort",
+    "judge_agent",
+    "judge_model",
+    "judge_effort",
     "approval_key",
     "module",
     "description",
@@ -254,6 +257,10 @@ developer_effort = "{effort}"
 reviewer_agent = "{reviewer}"
 # reviewer_model = ""      # the agent's first models entry in tools/prism/agents.toml
 # reviewer_effort = ""     # the agent's first efforts entry
+#    The plan judge uses the chosen developer unless the human chooses another.
+# judge_agent = ""         # optional independent judge backend
+# judge_model = ""         # chosen developer model, or independent agent's first
+# judge_effort = ""        # chosen developer effort, or independent agent's first
 
 # 4. The ROADMAP: one line per session, in order, without "Session <n> - ", which
 #    make init writes. [] means no ROADMAP.
@@ -303,6 +310,11 @@ class Values:
     reviewer_effort: str
     reviewer_budget: float
     reviewer_warning: str | None
+    judge: str
+    judge_model: str
+    judge_effort: str
+    judge_budget: float
+    judge_warning: str | None
     roadmap: tuple[str, ...]
     approver_line: str | None
     fetch_url: str
@@ -845,6 +857,52 @@ def reviewer_of(
     return name, model, effort, budget, warning
 
 
+def judge_of(
+    repo: Repo, answers: dict[str, Any], developer: tuple[str, str, str]
+) -> tuple[str, str, str, float, str | None]:
+    """Use the chosen developer by default, or an explicitly independent judge.
+
+    Keep the judge's timeout and native dollar cap; a backend without a native
+    cap must have 0.0, exactly as agent-run.py's load_developer requires.
+    """
+    table = agents_of(repo)
+    agents = table.get("agents", {})
+    name = text_of(answers, "judge_agent") or developer[0]
+    agent = agents.get(name) if isinstance(agents, dict) else None
+    if not isinstance(agent, dict):
+        raise Refused(f"judge_agent '{name}' is not in {AGENTS_TOML}")
+    if agent.get("enabled") is not True:
+        raise Refused(f"judge_agent '{name}' is disabled in {AGENTS_TOML}")
+    for key in ("model_flag", "effort_flag", "transcript_paths"):
+        if not agent.get(key):
+            raise Refused(f"judge_agent '{name}' has no {key}")
+    if agent.get("output_parser") not in PARSERS:
+        raise Refused(f"judge_agent '{name}' has no output parser")
+    same = name == developer[0]
+    models, efforts = agent.get("models") or [], agent.get("efforts") or []
+    model = text_of(answers, "judge_model") or (
+        developer[1] if same else str(models[0]) if models else ""
+    )
+    effort = text_of(answers, "judge_effort") or (
+        developer[2] if same else str(efforts[0]) if efforts else ""
+    )
+    for key, value in (("judge_model", model), ("judge_effort", effort)):
+        if not VALUE_RE.fullmatch(value):
+            raise Refused(f"{key} '{value}' must match {VALUE_RE.pattern}")
+    current = table.get("judge", {})
+    kept = current.get("max_budget_usd") if isinstance(current, dict) else None
+    budget = kept if isinstance(kept, float) and kept > 0 else 5.0
+    if not agent.get("budget_flag"):
+        budget = 0.0
+    warning = None
+    if not installed(agent, table, repo.home):
+        warning = (
+            f"judge_agent '{name}' is not installed here, so make agents-check fails "
+            'and plan judging refuses until it is (INSTALL.md "The agent")'
+        )
+    return name, model, effort, budget, warning
+
+
 def ssh_strings(blob: bytes) -> list[bytes] | None:
     """The blob as SSH strings, each a uint32 length and then that many bytes (RFC
     4251 section 5), or None when a length or a stray byte runs past the end."""
@@ -1118,6 +1176,16 @@ def values_of(
             "fixed; no dollar cap for an agent with no cost cap",
         )
     )
+    judge, j_model, j_effort, j_budget, j_warning = judge_of(
+        repo, answers, (agent, model, effort)
+    )
+    given = any(
+        text_of(answers, key) for key in ("judge_agent", "judge_model", "judge_effort")
+    )
+    source = "answers" if given else "chosen developer"
+    shown.append(("judge", f"{judge} {j_model} {j_effort}", source))
+    caps = f"${j_budget}" if j_budget > 0 else "no dollar cap"
+    shown.append(("judge budget", caps, "kept for capped agents; otherwise none"))
     given_items = tuple(" ".join(str(item).split()) for item in answers["roadmap"])
     if any(not item or not item.isprintable() for item in given_items):
         raise Refused("each roadmap item must be one printable line")
@@ -1182,6 +1250,11 @@ def values_of(
         reviewer_effort=r_effort,
         reviewer_budget=r_budget,
         reviewer_warning=r_warning,
+        judge=judge,
+        judge_model=j_model,
+        judge_effort=j_effort,
+        judge_budget=j_budget,
+        judge_warning=j_warning,
         roadmap=roadmap,
         approver_line=approver,
         fetch_url=fetch_url,
@@ -1533,7 +1606,7 @@ def preflight(repo: Repo, v: Values, old: Old) -> ModulePlan:
         raise Refused(f"cannot move {move[0]} to {move[1]}: it exists")
     readme_change(v, False)(repo.read("README.md"))
     pyproject_change(v)(repo.read("pyproject.toml"))
-    reviewer_change(v)(developer_change(v)(repo.read(AGENTS_TOML)))
+    judge_change(v)(reviewer_change(v)(developer_change(v)(repo.read(AGENTS_TOML))))
     approvers_change(v)(repo.read(APPROVERS))
     return module_plan(repo, v, old)
 
@@ -1815,6 +1888,34 @@ def step_reviewer(repo: Repo, v: Values) -> None:
     repo.edit(AGENTS_TOML, reviewer_change(v))
 
 
+def judge_change(v: Values) -> Callable[[str], str]:
+    """Change only the judge identity and compatible budget, retaining its timeout."""
+
+    def change(text: str) -> str:
+        head, body, tail = table_part(text, "judge", AGENTS_TOML)
+        for key, value in (
+            ("agent", v.judge),
+            ("model", v.judge_model),
+            ("effort", v.judge_effort),
+        ):
+            body = set_lines(
+                body, rf'^{key} = "[^"]*"$', f'{key} = "{value}"', AGENTS_TOML
+            )
+        body = set_lines(
+            body,
+            r"^max_budget_usd = .*$",
+            f"max_budget_usd = {v.judge_budget}",
+            AGENTS_TOML,
+        )
+        return head + body + tail
+
+    return change
+
+
+def step_judge(repo: Repo, v: Values) -> None:
+    repo.edit(AGENTS_TOML, judge_change(v))
+
+
 def approvers_change(v: Values) -> Callable[[str], str]:
     def change(text: str) -> str:
         header = []
@@ -1936,6 +2037,8 @@ def run(repo: Repo, answers_rel: str) -> int:
         print(f"  {key:<15} {value:<44} {source}")
     if values.reviewer_warning:
         print(f"{NAME}: WARN {values.reviewer_warning}")
+    if values.judge_warning:
+        print(f"{NAME}: WARN {values.judge_warning}")
     if answers["confirmed"] is not True:
         print(
             f"{NAME}: PREVIEW - nothing written. Show the human these values; once they "
@@ -1953,6 +2056,7 @@ def run(repo: Repo, answers_rel: str) -> int:
         step_roadmap(repo, values, old)
         step_developer(repo, values)
         step_reviewer(repo, values)
+        step_judge(repo, values)
         step_approvers(repo, values)
         step_remote(repo, values)
     finally:

@@ -49,9 +49,33 @@ the checkpoint. In an explicitly requested autonomous run,
 `close --auto` commits each item without advancing that checkpoint; the
 human reviews and confirms the run with `finish-local` on its last session.
 
-The hosted `close`, `accept`, `bookkeep`, `push` and CI details below apply
-only when hosting/signed acceptance was selected. They are not default local
-installation steps and their signature checks are unchanged.
+The hosted `close`, `accept`, `bookkeep` and `push` details below apply only
+to signed hosting. Hosted CI can also report a manual push as described below.
+These are optional, and their signature checks are unchanged.
+
+## Optional unsigned hosted completion
+
+Use this existing manual Git route only when the human explicitly chose
+hosting without signing. Do not run or retry the close draft's printed
+`close` command. A missing or failing credential in signed mode is a stop,
+never a reason to switch to this route.
+
+The human reviews `report.md`, the gate/review results and the close draft.
+They append `.prism/sessions/<id>/close/ledger-line.json` exactly once to
+`ledger/<repo>.jsonl`, apply the requested edits listed in
+`close/roadmap-change.txt`, and commit through the enabled pre-commit hook.
+Any ADR acceptance needs its own explicit human decision and status-only
+commit. Use an ordinary commit subject such as `Record manual completion`;
+never use the reserved `Bookkeeping for session <id>` subject, which claims
+the runner's verified close shape. After bookkeeping, run `make verify`,
+`make secrets-history` and `make deploy` without overrides. The human then
+pushes from their own terminal. The agent never makes that commit or push,
+edits session receipts, or writes a signed accept.
+
+Confirm the published tip contains the implementation and human bookkeeping,
+then use the existing `ci` hand-push checks (ORCHESTRATOR.md Step 18).
+`hand_push` can report CI, but does not mark the session signed, accepted or
+closed. Report manual completion honestly; no gate or signature is bypassed.
 
 ## Agent runner
 

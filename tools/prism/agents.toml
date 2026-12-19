@@ -617,7 +617,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1854
+baseline = 1862
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
@@ -646,10 +646,10 @@ stage_reads = ["src/"]
 [[self_tests]]
 name = "orchestrator"
 argv = ["tools/prism/orchestrator-gate-test.sh"]
-baseline = 459
+baseline = 462
 timeout_s = 1800
 # It pins ORCHESTRATOR.md's text and parses the real ledger.
-covers = ["ORCHESTRATOR.md", "ledger/"]
+covers = ["ORCHESTRATOR.md", "docs/AGENT-REFERENCE.md", "ledger/"]
 
 [[self_tests]]
 name = "guard"
@@ -667,7 +667,7 @@ name = "init"
 argv = ["tools/prism/init-gate-test.sh"]
 # Case 02w runs ssh-keygen -l on synthetic public halves, as an oracle for init's check.
 requires = "/usr/bin/ssh-keygen"
-baseline = 228
+baseline = 239
 timeout_s = 1800
 # Its fixture is HEAD's tree through git archive, with only what differs from HEAD laid
 # over it, so it reads every tools/prism/ file through git (the map), and the rest of the
