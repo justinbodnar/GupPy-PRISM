@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:27 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1208,6 +1208,54 @@ check "04v the copy's make readme-sections, sealed, with .venv read-only: OK" $?
 sealed "$FX1" 1 "$MAKE" -f Makefile markdown
 [ "$RC" -eq 0 ] && has "markdown: OK"
 check "04w the copy's make markdown, sealed: OK" $?
+# The public starter keeps its branding; a renamed project describes the paradigm.
+F04WHY="$(fixture four-why "$REPO1")"
+"$PYTHON3" -I - "$F04WHY/README.md" <<'PYEOF'
+from pathlib import Path
+import re
+import sys
+path = Path(sys.argv[1])
+text = path.read_text()
+brand = "Gup" "Py"
+text = re.sub(
+    r"(?ms)^## Why (?:" + re.escape(brand) + r"|PRISM)\?\n.*?(?=^## |\Z)",
+    "", text,
+)
+section = (
+    f"## Why {brand}?\n\n"
+    "![PRISM workflow](docs/PRISM-Workflow.png)\n\n"
+    f"Give your next project a team. {brand} coordinates independent planners.\n\n"
+)
+assert text.count("\n## Quick start\n") == 1
+path.write_text(text.replace("\n## Quick start\n", "\n" + section + "## Quick start\n", 1))
+PYEOF
+answers "$F04WHY" "${A1[@]}"
+run_init "$F04WHY"
+WHY_FIRST_RC=$RC
+WHY_FIRST_OUT="$OUT"
+# As in 04t, stand in only for the root-name part of the separate real uv lock.
+sed -i "s/^name = \"$OLD_DIST\"\$/name = \"$DIST1\"/" "$F04WHY/uv.lock"
+WHY_STRUCTURE_OUT="$(bash "$F04WHY/tools/prism/check-structure.sh" "$F04WHY" 2>&1)"
+WHY_STRUCTURE_RC=$?
+WHY_BEFORE="$(fx_state "$F04WHY")"
+run_init "$F04WHY"
+WHY_REPEAT_RC=$RC
+WHY_REPEAT_OUT="$OUT"
+WHY_BRAND="$(join Gup Py)"
+WHY_CLONE="$(join 'git clone https://github.com/justinbodnar/' Gup Py '-PRISM.git my-' project)"
+OUT="first=$WHY_FIRST_RC structure=$WHY_STRUCTURE_RC repeat=$WHY_REPEAT_RC"$'\n'"$WHY_STRUCTURE_OUT"$'\n'"$WHY_FIRST_OUT"$'\n'"$WHY_REPEAT_OUT"
+[ "$WHY_FIRST_RC" -eq 0 ] && [ "$WHY_STRUCTURE_RC" -eq 0 ] && [ "$WHY_REPEAT_RC" -eq 0 ] \
+  && grep -qx 'structure: OK - all structure checks passed (1 module(s))' <<<"$WHY_STRUCTURE_OUT" \
+  && grep -qxF '## Why PRISM?' "$F04WHY/README.md" \
+  && grep -qxF 'Give your next project a team. PRISM coordinates independent planners.' "$F04WHY/README.md" \
+  && ! grep -qF "## Why $WHY_BRAND?" "$F04WHY/README.md" \
+  && ! grep -qF "$WHY_BRAND coordinates" "$F04WHY/README.md" \
+  && [ "$(grep -xcF '![PRISM workflow](docs/PRISM-Workflow.png)' "$F04WHY/README.md")" -eq 1 ] \
+  && "$PYTHON3" -I -c 'import pathlib, sys; t = pathlib.Path(sys.argv[1]).read_text(); sys.exit(0 if "## Why PRISM?\n\n![PRISM workflow](docs/PRISM-Workflow.png)" in t else 1)' "$F04WHY/README.md" \
+  && grep -qxF "$WHY_CLONE" "$F04WHY/README.md" \
+  && grep -qxF 'init: OK - nothing to change' <<<"$WHY_REPEAT_OUT" \
+  && [ "$(fx_state "$F04WHY")" = "$WHY_BEFORE" ]
+check "04aa starter benefit branding becomes PRISM after rename; image-first link and public clone URL survive, structure passes and repeated init is unchanged" $?
 group_end 04
 
 # --- 05 a second init with the same answers is a no-op -------------------------------

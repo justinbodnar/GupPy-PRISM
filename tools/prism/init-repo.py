@@ -1362,6 +1362,17 @@ def readme_change(v: Values, logo: bool) -> Callable[[str], str]:
         text = f"# {v.repo}{sep}{rest}"
         if logo:
             text = LOGO_RE.sub(lambda _: f"![{v.repo}](docs/{v.dist}-logo.png)", text)
+        # Starter promotion describes the paradigm, not the renamed application.
+        starter_brand = "".join(("Gup", "Py"))
+        starter_heading = f"\n## Why {starter_brand}?\n"
+        if v.repo != f"{starter_brand}-PRISM" and starter_heading in text:
+            before, _, after = text.partition(starter_heading)
+            following = re.search(r"(?m)^## ", after)
+            end = following.start() if following else len(after)
+            pitch = after[:end].replace(
+                f"{starter_brand} coordinates", "PRISM coordinates", 1
+            )
+            text = before + "\n## Why PRISM?\n" + pitch + after[end:]
         credit = f"Created by {v.maintainer}."
         return set_lines(text, r"^Created by .+\.$", credit, "README.md")
 

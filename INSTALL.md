@@ -1,6 +1,6 @@
 # Install
 
-This is the complete guided installation after the prerequisites in README.md
+This is the complete guided installation after the system packages in README.md
 are installed, the repository is cloned into its project folder, and an
 installed, signed-in Claude Code or Codex session is open there. The human
 says **Run INSTALL.md**, answers questions, and stays in that session until
@@ -16,12 +16,13 @@ below are conditional reference for the agent, not extra default setup steps.
 - Read AGENTS.md and work from the checkout root. Follow these steps in order.
 - Keep human-facing messages short and plain. Ask only missing inputs, show
   detected defaults, and obtain one concise configuration confirmation.
-  Do not print large derived-value tables or add a tool-install permission question.
+  Do not print large derived-value tables or dump installation commands when
+  you can perform the approved user-level installs yourself.
 - Nothing here starts a paid planner, developer, reviewer or judge. Those
   start in the fresh ORCHESTRATOR.md session, after installation.
-- Shared programs and pinned uv, gitleaks and markdownlint-cli2 are installed by
-  the human's upfront README.md command. Verify them; do not offer or perform
-  their installation during this guided procedure.
+- Name missing or wrong pinned tools and their home-folder destinations. Ask
+  permission once, then install only those tools using the exact pinned blocks
+  in "Pinned user tools" below. Never change a pin or skip a checksum.
 - **You never run anything as root or with sudo.** Only a genuinely missing
   system package needs a human-run apt command. Do not introduce another host
   or development environment as an installation step.
@@ -40,25 +41,28 @@ below are conditional reference for the agent, not extra default setup steps.
 
 Run `id -u` and `make doctor`. A uid of 0 means ask the human to continue as
 their regular account; project installation and coding do not run as root.
-The human should already have run the complete prerequisites block in README.md,
-including the three pinned tools and its PATH export. Start each shell call with
+The human should already have run the system-package commands in README.md.
+Start each shell call with
 `export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"`.
 
-The system-package portion is repeated here only as a human repair reference:
+The system-package commands are repeated here only as a human repair reference:
 
 ```sh
 sudo apt-get update
 sudo apt-get install -y git make python3 nodejs npm curl ca-certificates ripgrep strace bubblewrap openssh-client
 ```
 
-Report an exact missing prerequisite only if this check finds one. If a shared
-program or pinned uv, gitleaks or markdownlint-cli2 is missing or wrong, stop
-and point the human to README.md's prerequisites block. Do not ask to install
-them or run the repair-reference blocks below.
+Report an exact missing system package only if this check finds one; the human
+installs system packages. Missing or wrong uv, gitleaks and markdownlint-cli2
+are handled here instead: name the tools and destinations, ask permission once,
+and run only their approved blocks under "Pinned user tools" below. These
+install under the regular user's home and never use sudo. If permission is
+refused or an install fails, stop and report the cause.
 
 A missing hook, virtual environment, project Python dependency, graph tool or
 graph index is expected before the later project setup steps; those items alone
-are not a prerequisite failure. `make doctor` installs nothing itself.
+are not a prerequisite failure. Missing Git identity is collected in step 1.
+`make doctor` installs nothing itself.
 
 The installed Claude Code or Codex that the human opened is the agent
 prerequisite; do not require Claude when they use Codex. Installing and signing
@@ -283,10 +287,15 @@ has a dollar cap when it supports only time limits.
 
 ## Pinned user tools
 
-These blocks are human repair references and the checksum source read by
-`make doctor`. The guided procedure does not execute them or ask permission
-to install these tools. README.md installs these same pins upfront. Keep the
-current shell PATH explicit as step 4 shows; no mid-install logout is needed.
+Install only missing or wrong tools, after the single permission question in
+step 0. Each block verifies pinned checksums before installing under the
+regular user's home. The same blocks are the checksum source read by
+`make doctor`; preserve the markers and fences.
+
+Run each approved block separately as a standalone Bash command and stop on
+any nonzero exit. Do not place a block inside an `if`, `&&` or `||` condition,
+which can suppress its error handling. Keep PATH explicit as step 4 shows;
+no mid-install logout or restart is needed.
 
 **gitleaks.** The tarball's hash is the one in the release's `checksums.txt`; the second is the binary inside it (ADR-0009).
 
