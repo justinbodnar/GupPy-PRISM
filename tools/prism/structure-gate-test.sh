@@ -42,7 +42,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="base:27 rule8:66 rule9:57 rule8k:21 rule8l:11 rule8m:14 rule10:73 guard:12 real:13"
+PLAN="base:27 rule8:66 rule9:65 rule8k:21 rule8l:11 rule8m:14 rule10:73 guard:12 real:13"
 SELF_NAME="structure-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -774,7 +774,9 @@ expect "111 rule 9: docs/adr/template.md is scanned" 1 "docs/adr/template.md:1 n
 # The public bootstrap command stays literal in README, including in a copy.
 # Build its inherited name from parts so this test's own source is not a hit.
 PUBLIC_TEMPLATE_REPO='Gup''Py-PRISM'
-PUBLIC_BOOTSTRAP="git clone https://github.com/justinbodnar/${PUBLIC_TEMPLATE_REPO}.git my-project"
+PUBLIC_DEST='my-''project'
+PUBLIC_BOOTSTRAP="git clone https://github.com/justinbodnar/${PUBLIC_TEMPLATE_REPO}.git ${PUBLIC_DEST}"
+PUBLIC_CD="cd ${PUBLIC_DEST}"
 bootstrap_fixture() {
   local t
   t="$(fixture "$1")"
@@ -787,7 +789,7 @@ printf '%s\n' "$PUBLIC_BOOTSTRAP" >>"$d/README.md"
 expect "111a rule 9: the exact public bootstrap command in a copy's README passes" 0 "structure: OK" "$d"
 
 d="$(bootstrap_fixture nine-bootstrap-private)"
-printf 'git clone https://github.com/private-owner/%s.git my-project\n' "$PUBLIC_TEMPLATE_REPO" >>"$d/README.md"
+printf 'git clone https://github.com/private-owner/%s.git %s\n' "$PUBLIC_TEMPLATE_REPO" "$PUBLIC_DEST" >>"$d/README.md"
 expect "111b rule 9: a different owner URL is not a public-bootstrap allowance" 1 "README.md:6 names '$PUBLIC_TEMPLATE_REPO'" "$d"
 
 d="$(bootstrap_fixture nine-bootstrap-extra)"
@@ -801,6 +803,34 @@ expect "111d rule 9: the bootstrap allowance applies only to README" 1 "PRISM.md
 d="$(bootstrap_fixture nine-bootstrap-near)"
 printf '%s-extra\n' "$PUBLIC_BOOTSTRAP" >>"$d/README.md"
 expect "111e rule 9: a near-match command is still scanned" 1 "README.md:6 names '$PUBLIC_TEMPLATE_REPO'" "$d"
+
+d="$(bootstrap_fixture "$PUBLIC_DEST")"
+BOOTSTRAP_README="$(cat "$d/README.md")"
+printf '%s\n%s\n%s\n' "$BOOTSTRAP_README" "$PUBLIC_BOOTSTRAP" "$PUBLIC_CD" >"$d/README.md"
+expect "111f rule 9: the exact bootstrap pair passes for its advertised destination" 0 "structure: OK" "$d"
+
+printf '%s\n%s\n' "$BOOTSTRAP_README" "$PUBLIC_CD" >"$d/README.md"
+expect "111g rule 9: a standalone change-directory command is still scanned" 1 "README.md:6 names '$PUBLIC_DEST'" "$d"
+
+printf '%s\n%s\n%s extra\n' "$BOOTSTRAP_README" "$PUBLIC_BOOTSTRAP" "$PUBLIC_CD" >"$d/README.md"
+expect "111h rule 9: extra text on the change-directory line blocks" 1 "README.md:7 names '$PUBLIC_DEST'" "$d"
+
+printf '%s\ngit clone https://github.com/private-owner/%s.git %s\n%s\n' "$BOOTSTRAP_README" "$PUBLIC_TEMPLATE_REPO" "$PUBLIC_DEST" "$PUBLIC_CD" >"$d/README.md"
+expect "111i rule 9: a private URL cannot authorize the following directory line" 1 "README.md:7 names '$PUBLIC_DEST'" "$d"
+
+printf '%s\n%s\n\n%s\n' "$BOOTSTRAP_README" "$PUBLIC_BOOTSTRAP" "$PUBLIC_CD" >"$d/README.md"
+expect "111j rule 9: the directory line must immediately follow the clone" 1 "README.md:8 names '$PUBLIC_DEST'" "$d"
+
+printf '%s\n' "$BOOTSTRAP_README" >"$d/README.md"
+printf '%s\n%s\n' "$PUBLIC_BOOTSTRAP" "$PUBLIC_CD" >"$d/PRISM.md"
+expect "111k rule 9: the exact pair in another document is still scanned" 1 "PRISM.md:2 names '$PUBLIC_DEST'" "$d"
+printf 'General workflow.\n' >"$d/PRISM.md"
+
+printf '%s\n%s\n%s\nProject: %s.\n' "$BOOTSTRAP_README" "$PUBLIC_BOOTSTRAP" "$PUBLIC_CD" "$PUBLIC_DEST" >"$d/README.md"
+expect "111l rule 9: unrelated project prose after the pair is still scanned" 1 "README.md:8 names '$PUBLIC_DEST'" "$d"
+
+printf '%s\n%s-extra\n%s\n' "$BOOTSTRAP_README" "$PUBLIC_BOOTSTRAP" "$PUBLIC_CD" >"$d/README.md"
+expect "111m rule 9: a near-match clone cannot authorize the directory line" 1 "README.md:7 names '$PUBLIC_DEST'" "$d"
 
 d="$(fixture nine-ignored)"
 printf '*.ignored\n' >>"$d/.gitignore"

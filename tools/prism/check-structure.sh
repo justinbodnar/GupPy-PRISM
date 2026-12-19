@@ -508,6 +508,8 @@ if [ "$ID_OK" -eq 1 ]; then
 
     # The allowed positions, for current names only: rule 7 or 8 verifies each.
     # Prints the line with whatever is allowed in it removed.
+    public_bootstrap='git clone https://github.com/justinbodnar/Gup''Py-PRISM.git my-''project'
+    public_bootstrap_cd='cd my-''project'
     allowed_removed() {
       local f="$1" n="$2" t="$3"
       case "$f" in
@@ -518,9 +520,13 @@ if [ "$ID_OK" -eq 1 ]; then
             t=""
           elif [ "$t" = "Created by ${ID[maintainer]}." ]; then
             t=""
-          elif [ "$t" = 'git clone https://github.com/justinbodnar/Gup''Py-PRISM.git my-project' ]; then
+          elif [ "$t" = "$public_bootstrap" ]; then
             # Only the exact public template bootstrap command, also in copies.
             # Adjacent literals keep this rule's own source out of the name scan.
+            t=""
+          elif [ "$t" = "$public_bootstrap_cd" ] && [ "$n" -gt 1 ] \
+            && [ "$(sed -n "$((n - 1))p" "$f")" = "$public_bootstrap" ]; then
+            # Its exact next command is part of the same public README example.
             t=""
           fi
           ;;

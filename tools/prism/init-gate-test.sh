@@ -194,7 +194,7 @@ chmod 755 "$BIN/ssh" "$BIN/git"
 # The fixture's new names, joined at run time: rule 9 scans this file in the renamed
 # copy, where each is a current name, so none may appear here whole.
 join() { local IFS=""; printf '%s' "$*"; }
-REPO1="$(join Acme - Widgets)"
+REPO1="$(join my - project)"
 DIST1="$(pep503 "$REPO1")"
 MOD1="$(tr '[:upper:]-' '[:lower:]_' <<<"$REPO1")"
 MAINT1="$(join Mi ra ' ' Van tol)"
@@ -1293,7 +1293,7 @@ OUT="$(cat "$TMP/x/step7")"
 check "07e credentials stay human-only: hosted first push precedes fetch and the optional fetch key requires a refused dry-run push" $?
 awk '/^## Quick start$/ { q = 1; next } /^## / { q = 0 } q' "$ROOT/README.md" >"$TMP/x/quick"
 grep -qF 'Run INSTALL.md' "$TMP/x/quick" && grep -qF 'git clone https://github.com/' "$TMP/x/quick" \
-  && grep -qF 'my-project' "$TMP/x/quick" && grep -qF 'codex' "$TMP/x/quick" && grep -qF 'Read ORCHESTRATOR.md and do X' "$TMP/x/quick"
+  && grep -qF 'my-''project' "$TMP/x/quick" && grep -qF 'codex' "$TMP/x/quick" && grep -qF 'Read ORCHESTRATOR.md and do X' "$TMP/x/quick"
 check "07f README quickstart clones into the project folder, supports either installed CLI and gives the install/fresh-session task prompts" $?
 awk '/^## Rename a copy$/ { q = 1; next } /^## / { q = 0 } q' "$ROOT/docs/DOWNSTREAM.md" >"$TMP/x/rename"
 grep -qF 'make init' "$TMP/x/rename" && grep -qF 'INSTALL.md' "$TMP/x/rename"

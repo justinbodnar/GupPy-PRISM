@@ -94,10 +94,11 @@ one, the human can tell ORCHESTRATOR.md what to build in plain chat.
 
 Run `make init` without an answers file to read its template. Write the
 human's choices to gitignored `.prism/init-answers.toml` with
-`confirmed = false`. For example, for a human who chose installed Claude:
+`confirmed = false`. Replace `<repo>` with the confirmed folder name. For
+example, for a human who chose installed Claude:
 
 ```toml
-repo = "my-project"
+repo = "<repo>"
 remote = "local"
 developer_agent = "claude-code"
 developer_model = "claude-opus-5-5"
@@ -183,7 +184,9 @@ token is read, written or pasted into chat by the agent.
 
 ## 6. Verify and commit setup
 
-With the tool PATH above, and no make flags or overrides, run:
+With the tool PATH above, and no make flags or overrides, run each command
+directly and stop on any nonzero exit. Do not pipe checks through `tail` or
+another command that can hide their exit status.
 
 ```sh
 make doctor
@@ -199,7 +202,7 @@ Require `doctor: OK`, all 11 verify stages green, `deploy: OK`, a clean
 history scan, and a current code-graph query that exits 0:
 
 ```sh
-.venv/bin/python -I -B tools/prism/graph-query.py query greeting --repo my-project
+.venv/bin/python -I -B tools/prism/graph-query.py query greeting --repo '<repo>'
 ```
 
 Substitute the actual `repo`. The base has no deployment target and deploy
