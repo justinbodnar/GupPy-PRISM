@@ -610,7 +610,7 @@ covers = [
   ".github/workflows/verify.yml",
   "AGENTS.md",
   "PRISM.md",
-  "INSTALL.md",
+  "docs/AGENT-REFERENCE.md",
   "docs/adr/README.md",
 ]
 
@@ -684,7 +684,7 @@ covers = [
 [[self_tests]]
 name = "canary"
 argv = ["tools/prism/canary-gate-test.sh"]
-baseline = 133
+baseline = 139
 timeout_s = 7200
 # What it proves changes only when a self-test or a tool does: its own file is one of the four
 # that run everything, and any other tools/prism/ change runs it scoped, --only (ADR-0029).

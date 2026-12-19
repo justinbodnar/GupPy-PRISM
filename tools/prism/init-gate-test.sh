@@ -1270,7 +1270,8 @@ check "07b INSTALL.md names every answers key${missing:+ (missing:$missing)}, wi
 awk '/^## Hosted Git access$/ { q = 1; next } /^## / { q = 0 } q' "$INSTALL" >"$TMP/x/step3"
 credential_docs=1
 for heading in 'The approval key' 'The read-only fetch key' 'The push credential' 'The read-only CI token'; do
-  awk -v h="## $heading" '$0 == h { q = 1; next } /^## / { q = 0 } q' "$INSTALL" | grep -qF '**Without it,**' || credential_docs=0
+  awk -v h="## $heading" '$0 == h { q = 1; next } /^## / { q = 0 } q' "$INSTALL" >"$TMP/x/credential-doc"
+  grep -qF '**Without it,**' "$TMP/x/credential-doc" || credential_docs=0
 done
 [ "$credential_docs" = 1 ] && grep -qF 'Give it a passphrase when `ssh-keygen` asks' "$TMP/x/step3"
 check "07c all four conditional credentials explain their absence, and the hosted write key requires a passphrase" $?
