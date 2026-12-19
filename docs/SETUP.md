@@ -48,26 +48,38 @@ sudo apt-get install -y git make python3 nodejs npm curl ca-certificates ripgrep
 
 Optional: `tmux` for sessions that survive a dropped connection, and `openssh-server` if the host does not already accept SSH.
 
-**Starting a container.** The maintainers' Docker Desktop trial of the previous release reached the runner's `overlay` level with the two settings below. They are still to be verified with this release, so treat them as a starting point and let `make agents-check` decide. Docker cannot add either one to a running container, so a container started without them must be started again. From the machine that runs Docker:
+### In a container
 
-```sh
-docker volume create <container>-tmp
-docker run -it --name <container> --security-opt seccomp=unconfined -v <container>-tmp:/tmp <image> bash
-```
+The maintainers' Docker Desktop trial of the previous release reached the runner's `overlay` level with two `docker run` settings. They are still to be verified with this release, so treat them as a starting point and let `make agents-check` decide. The commands below come in three numbered blocks, one for each place they run, and name the container `devbox` and the regular user `dev`; any names work if you change them everywhere.
 
 - **`--security-opt seccomp=unconfined`:** Docker Desktop required it. It turns off Docker's system-call filter for this container, so the container is less isolated from the machine that runs it.
-- **A named volume at `/tmp`:** it keeps `/tmp` on disk. The runner's overlays and the gates' temp folders live there, and an overlay has no size cap. In that trial, writable overlays worked on the volume, while a 2 GB `--tmpfs /tmp` filled up and caused cascading failures.
+- **A named volume at `/tmp`:** the runner's overlays and the gates' temp folders live in `/tmp`, and an overlay has no size cap of its own. In that trial, writable overlays worked on a named volume, while a 2 GB `--tmpfs /tmp` filled up and caused cascading failures. A named volume is not unlimited either: it uses the disk space Docker has available, which on Docker Desktop is its virtual disk.
+- **Both are fixed when the container is created.** Restarting it, with `docker restart` or a stop and a start, keeps the settings it was created with and applies no new one. To change either, remove the container with `docker rm -f devbox` in PowerShell, then run block 1's `docker run` line again with the new settings. That discards everything in the container outside the volume: the regular user, the clone and the per-user tools.
 
-`<image>` is an Ubuntu 26.04 x86_64 image. These are the only container settings this file records.
+**1. In Windows PowerShell, on your machine,** with Docker Desktop running. Use a PowerShell window, not the PowerShell ISE, which cannot run an interactive shell. Each command is one line with nothing PowerShell 5.1 treats as special, so it pastes as is, and the same lines work in a Linux or macOS shell. `ubuntu:26.04` is the platform `README.md` names, on an x86_64 machine:
 
-**In a fresh container** you are root, and `sudo` is usually not installed: run the two lines above without `sudo`. Then make the regular user who does everything else, and switch to it with a login shell, which reads `~/.profile`:
-
-```sh
-useradd --create-home --shell /bin/bash <user>
-su - <user>
+```powershell
+docker volume create devbox-tmp
+docker run -it --name devbox --security-opt seccomp=unconfined -v devbox-tmp:/tmp ubuntu:26.04 bash
 ```
 
-`<user>` is any name you choose. From outside, `docker exec -it -u <user> -w /home/<user> <container> bash -l` opens the same login shell. The user needs no sudo: a later root step, such as the browser's system libraries, runs in a root shell of its own. Clone the repository as that user, under its home directory.
+**2. As root, inside the new container.** `docker run` leaves you in a root shell, where `sudo` is usually not installed, so the system packages go in without it. Then make the regular user and switch to it with a login shell, which reads `~/.profile`:
+
+```sh
+apt-get update
+apt-get install -y git make python3 nodejs npm curl ca-certificates ripgrep strace bubblewrap openssh-client
+useradd --create-home --shell /bin/bash dev
+su - dev
+```
+
+**3. As the regular user, `dev`.** Everything after this step runs as `dev`, never as root, and the repository is cloned under `/home/dev`. To open this shell again later, run these in PowerShell:
+
+```powershell
+docker start devbox
+docker exec -it -u dev -w /home/dev devbox bash -l
+```
+
+`docker start` brings back a stopped container, for example after you leave its first shell, and does nothing to a running one. The user needs no sudo: a later root step, such as the browser's system libraries, runs in a root shell of its own, which `docker exec -it -u root devbox bash` opens from PowerShell.
 
 ## Step 2: per-user tools
 
@@ -331,14 +343,14 @@ make agents-check
 
 - **Bubblewrap.** Step 1 installs it. The runner finds out what it can do by trying, so the level it prints is the one you have: `overlay` with an overlay-capable bubblewrap (0.11.0 or newer; 0.11.1 was measured here), `read-only` without one, and `detect-only` with none or inside another sandbox.
 - **`read-only`** cannot implement, because a developer needs an overlay to write to. So `make agents-check` calls it a FAIL, and `start` refuses before any planner runs, unless given `--plan-only` to plan anyway (ADR-0058).
-- **In a container,** bubblewrap needs user namespaces, and the overlay level needs an overlay mount inside one. A container's default seccomp and AppArmor profiles can refuse either, and on an Ubuntu host, `kernel.apparmor_restrict_unprivileged_userns = 1` limits user namespaces as well. [Step 1](#step-1-system-packages) gives the `docker run` settings that reached `overlay` in the trial of the previous release, still to be verified with this one. Run `make agents-check` after each change to the container: only `enforcement overlay` lets a cycle run.
+- **In a container,** bubblewrap needs user namespaces, and the overlay level needs an overlay mount inside one. A container's default seccomp and AppArmor profiles can refuse either, and on an Ubuntu host, `kernel.apparmor_restrict_unprivileged_userns = 1` limits user namespaces as well. [In a container](#in-a-container) gives the `docker run` settings that reached `overlay` in the trial of the previous release, still to be verified with this one, and why changing one takes a new container. Run `make agents-check` in each new container: only `enforcement overlay` lets a cycle run.
 - **Each self-test's `requires`** gets a line. A missing one that is checked upfront, such as `/usr/bin/ssh-keygen`, is a FAIL, and `start`, approve and implement refuse. The e2e self-test's `~/pw-e2e` is checked only when a change selects that self-test, so it is a WARN ([The e2e browser build](#optional-the-e2e-browser-build)).
 - **`detect-only`** refuses every start, unless bubblewrap is truly absent and you sign a waiver with [the approval key](#the-approval-key). A bubblewrap that is present but cannot start gets no waiver. Under one, the developer's writes are detected, not prevented, and its tests and the hook run unsandboxed.
 - **An open agent server blocks every start,** because a sandboxed planner can reach loopback and such a server runs tools outside the sandbox. If the check names one, set its password (for OpenCode, `OPENCODE_SERVER_PASSWORD`) or stop it. The runner does neither for you.
 - **An agent installed somewhere else** shows as a FAIL. Add its paths to `install_paths` in `tools/prism/agents.toml`.
 - **The reviewer** gets its own line: its agent, model and effort, review mode, fallback, level, caps and login. A reviewer that is not installed is a FAIL, because the review is on by default in every cycle ([The agent](#the-agent)).
 - **A `.venv` interpreter outside `/usr`,** such as one uv manages, shows as a WARN, because a planner could not run the graph wrapper. Add it to `toolchain` in the same table.
-- **Overlays** live under `$TMPDIR/prism-overlay-<uid>/`, or the system temp directory, and each run removes its own. The upper layer has no size cap, so give that directory room. Overlays were measured on tmpfs on the dev host. In the previous release's container trial they worked on a disk-backed named volume at `/tmp`, and a 2 GB tmpfs there filled up ([Step 1](#step-1-system-packages)). If another filesystem refuses the overlay, the runner falls back to `read-only` by itself.
+- **Overlays** live under `$TMPDIR/prism-overlay-<uid>/`, or the system temp directory, and each run removes its own. The upper layer has no size cap, so give that directory room. Overlays were measured on tmpfs on the dev host. In the previous release's container trial they worked on a disk-backed named volume at `/tmp`, and a 2 GB tmpfs there filled up ([In a container](#in-a-container)). If another filesystem refuses the overlay, the runner falls back to `read-only` by itself.
 - **A login that needs refreshing** can fail inside the sandbox, because each agent's credential file is read-only there, and the run ends `auth_failed`. Refresh it by running the agent outside the sandbox. This was not provoked, so treat it as expected rather than measured.
 
 - **Keep the checkout quiet during a real run.** That includes an editor's swap file: a file appearing or vanishing stops a session, and fails a self-test.
@@ -638,9 +650,9 @@ An offline host cannot commit, because `audit` fails closed.
 
 **An SSH login lands you as root.** The fix is in the client's `~/.ssh/config`: add a `User` line to that host's block.
 
-**`make doctor` says `running as root`.** Make the regular user, as [Step 1](#step-1-system-packages) says for a container, log in as it, and run everything from there.
+**`make doctor` says `running as root`.** Make the regular user, as [In a container](#in-a-container) says, log in as it, and run everything from there.
 
-**In a container, `/tmp` fills up and unrelated steps start failing.** The runner's overlays and the gates' temp folders live there. In the trial of the previous release, a 2 GB `--tmpfs /tmp` filled up and caused cascading failures, and a disk-backed named volume at `/tmp` worked. `df -h /tmp` shows the space left. Start the container again as [Step 1](#step-1-system-packages) says.
+**In a container, `/tmp` fills up and unrelated steps start failing.** The runner's overlays and the gates' temp folders live there. In the trial of the previous release, a 2 GB `--tmpfs /tmp` filled up and caused cascading failures, and a disk-backed named volume at `/tmp` worked. `df -h /tmp` shows the space left. A named volume uses the disk space Docker has available, so it can fill as well. To put `/tmp` on a volume, recreate the container as [In a container](#in-a-container) says: restarting it keeps the old mounts.
 
 **`uv: command not found`, or an agent that is not found by name.** `~/.local/bin` or `~/.npm-global/bin` is not on `PATH` in this shell. Run Step 2's `PATH` block, log in again, and start the agent from that shell.
 
