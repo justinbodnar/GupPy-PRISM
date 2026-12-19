@@ -728,7 +728,7 @@ graph-refresh:
 	if [ ! -f "$(GRAPH_QUERY)" ]; then echo "$@: FAIL - $(GRAPH_QUERY) not found" >&2; exit 1; fi; \
 	env -i PATH=/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 TMPDIR="$${TMPDIR:-/tmp}" "$(GRAPH_PYTHON)" -I -B "$(GRAPH_QUERY)" refresh
 
-# Session 1.18: the dev-host prerequisite check (ADR-0017; docs/SETUP.md is the
+# Session 1.18: the dev-host prerequisite check (ADR-0017; INSTALL.md is the
 # bootstrap). On demand: not a verify stage, not a gate goal, not in CI, and it has
 # no VERIFY_MARK, because each stage still fails closed on its own tool and nothing
 # trusts this verdict. tools/prism/doctor-check.py (stdlib-only) prints one line per

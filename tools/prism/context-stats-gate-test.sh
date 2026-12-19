@@ -597,8 +597,8 @@ for function in ast.walk(tree):
   check "00m PRISM.md's deferred item points at the command and the ADR" $?
   grep -qE '^\| \[0022\]\(0022-[a-z0-9-]+\.md\) \|' "$ROOT/docs/adr/README.md"
   check "00n ADR-0022 has an Index row" $?
-  grep -qxF '## A self-hosted model' "$ROOT/docs/SETUP.md" && grep -qF 'A reader, measured on one session (ADR-0022)' "$ROOT/docs/SETUP.md" && ! grep -qF 'No reader, so' "$ROOT/docs/SETUP.md"
-  check "00o SETUP.md has the self-hosted section and names OpenCode's reader" $?
+  grep -qxF '## A self-hosted model' "$ROOT/docs/AGENT-REFERENCE.md" && grep -qF 'A reader, measured on one session (ADR-0022)' "$ROOT/docs/AGENT-REFERENCE.md" && ! grep -qF 'No reader, so' "$ROOT/docs/AGENT-REFERENCE.md"
+  check "00o AGENT-REFERENCE.md has the self-hosted section and names OpenCode's reader" $?
 }
 
 # --- 01 Claude golden --------------------------------------------------------

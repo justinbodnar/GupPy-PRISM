@@ -218,11 +218,12 @@ KEYS_REQUIRED = (
     "push_key",
     "confirmed",
 )
-# remote = "local" names a bare repository under the home init is given, which the
-# human creates before the first push. These answers may then be left out (ADR-0058).
+# Local mode uses a managed private checkpoint in Git's own directory. No hosting,
+# credential, bare-repository command or user push is needed.
 LOCAL_REMOTE = "local"
-LOCAL_REMOTE_DIR = "git"
+LOCAL_ALIAS = "prism-local"
 LOCAL_DEFAULTS: dict[str, str | bool] = {
+    "remote": LOCAL_REMOTE,
     "visibility": "private",
     "fetch_key": False,
     "push_key": False,
@@ -235,13 +236,13 @@ TEMPLATE = """\
 # 1. The project's name: the new repository's name. The folder must have it too.
 repo = ""
 
-# 2. Local-only or hosted. "local" is a bare repository on this host, ~/git/<repo>.git,
-#    which you create before the first push; visibility, fetch_key and push_key may go.
+# 2. Local-only by default. Omit this answer or use "local": GupPy manages its private
+#    checkpoint automatically; visibility, fetch_key and push_key may be omitted.
 #    Hosted, as GitHub shows it, and whether the repository is public:
 #    git@github.com:<owner>/<repo>.git or https://github.com/<owner>/<repo>
 #    Another host: [user@]host:path, ssh://, https://, file:// or an absolute path,
 #    ending in <repo>, with no password; then fetch_key and push_key stay false.
-remote = ""
+remote = "local"
 visibility = ""            # "public" or "private"
 
 # 3. The fixed developer: an enabled agent in tools/prism/agents.toml, a model, an effort.
@@ -554,7 +555,9 @@ def load_answers(path: Path) -> dict[str, Any]:
     for key in data:
         if key not in known:
             raise Refused(f"the answers have an unknown key '{key}'")
-    local = data.get("remote") == LOCAL_REMOTE
+    data.setdefault("roadmap", [])
+    data.setdefault("approval_key", "")
+    local = data.get("remote", LOCAL_REMOTE) == LOCAL_REMOTE
     for key in KEYS_REQUIRED:
         if key not in data and not (local and key in LOCAL_DEFAULTS):
             raise Refused(f"the answers have no '{key}': INSTALL.md asks for it")
@@ -772,7 +775,7 @@ def no_reviewer(able: Sequence[str]) -> Refused:
     names = " or ".join(able) or f"none in {AGENTS_TOML}"
     return Refused(
         f"no agent that can review is installed here ({names}), and the review is on "
-        f'by default in every cycle (ADR-0036): install one first (docs/SETUP.md "The '
+        f'by default in every cycle (ADR-0036): install one first (INSTALL.md "The '
         'agent")'
     )
 
@@ -824,7 +827,7 @@ def reviewer_of(
     if name not in present:
         warning = (
             f"reviewer_agent '{name}' is not installed here, so make agents-check fails "
-            f'and implement refuses until it is (docs/SETUP.md "The agent")'
+            f'and implement refuses until it is (INSTALL.md "The agent")'
         )
     models, efforts = agent.get("models") or [], agent.get("efforts") or []
     model = text_of(answers, "reviewer_model") or str(models[0])
@@ -1036,19 +1039,20 @@ def values_of(
             f"cd .. && mv {folder} {name} && cd {name}, then run make init again"
         )
     shown.append(("repo", name, "answers"))
-    remote = text_of(answers, "remote")
+    remote = text_of(answers, "remote") or LOCAL_REMOTE
     local = remote == LOCAL_REMOTE
     if local:
-        remote = str(Path(repo.home) / LOCAL_REMOTE_DIR / f"{name}.git")
+        _, git_dir = repo.git("rev-parse", "--absolute-git-dir")
+        remote = str(Path(git_dir.strip()) / "prism" / "checkpoint.git")
         shown.append(
-            ("remote", remote, "local-only: a bare repository you create, INSTALL.md 7")
+            ("checkpoint", remote, "local-only: managed internally, no user push")
         )
-    owner, github = remote_of(remote, name)
+    owner, github = ("", False) if local else remote_of(remote, name)
     if github:
         shown.append(("owner", owner, "answers (remote)"))
     else:
         shown.append(("owner", owner or "(none)", "answers (remote, not on GitHub)"))
-    given_visibility = "visibility" in answers
+    given_visibility = bool(text_of(answers, "visibility"))
     visibility = text_of(answers, "visibility")
     if local and not given_visibility:
         visibility = str(LOCAL_DEFAULTS["visibility"])
@@ -1225,7 +1229,8 @@ def project_change(v: Values) -> Callable[[str], str]:
         for key, value in pairs:
             pattern = rf"^{key} = (?:\"[^\"]*\"|'[^']*')$"
             text = set_lines(text, pattern, f'{key} = "{value}"', PROJECT)
-        return set_key(set_key(text, "adr_namespace", v.adr_namespace), "adr_migrated")
+        text = set_key(set_key(text, "adr_namespace", v.adr_namespace), "adr_migrated")
+        return set_key(text, "workflow_mode", "local" if v.local else "hosted")
 
     return change
 
@@ -1491,6 +1496,19 @@ def module_plan(repo: Repo, v: Values, old: Old) -> ModulePlan:
 def preflight(repo: Repo, v: Values, old: Old) -> ModulePlan:
     """Every refusal a step could make, before the first write, so a refusal leaves
     the checkout as it was. Each edit runs on the current text, and is thrown away."""
+    if (
+        not (repo.root / ".git").is_dir()
+        or (repo.root / ".git").is_symlink()
+        or (repo.root / ".git/commondir").exists()
+        or (repo.root / ".git/config").is_symlink()
+        or (
+            (repo.root / ".git/worktrees").is_dir()
+            and any((repo.root / ".git/worktrees").iterdir())
+        )
+    ):
+        raise Refused(
+            "setup requires an ordinary clone, not a linked or redirected Git directory"
+        )
     for rel in (
         PROJECT,
         *REPO_DOCS,
@@ -1820,6 +1838,29 @@ def step_approvers(repo: Repo, v: Values) -> None:
 
 
 def step_remote(repo: Repo, v: Values) -> None:
+    if (
+        not (repo.root / ".git").is_dir()
+        or (repo.root / ".git").is_symlink()
+        or (repo.root / ".git/commondir").exists()
+        or (repo.root / ".git/config").is_symlink()
+        or (
+            (repo.root / ".git/worktrees").is_dir()
+            and any((repo.root / ".git/worktrees").iterdir())
+        )
+    ):
+        raise Refused(
+            "setup requires an ordinary clone, not a linked or redirected Git directory"
+        )
+    if v.local:
+        if repo.config_all("remote.origin.url"):
+            repo.git("remote", "remove", "origin")
+            repo.changes.append("removed the template origin for local-only setup")
+        repo.set_config(f"remote.{LOCAL_ALIAS}.url", v.fetch_url)
+        repo.set_config(
+            f"remote.{LOCAL_ALIAS}.fetch",
+            f"+refs/heads/*:refs/remotes/{LOCAL_ALIAS}/*",
+        )
+        return
     if v.github:
         repo.set_config("remote.origin.pushurl", v.push_url)
     elif repo.config_all("remote.origin.pushurl"):
@@ -1842,16 +1883,16 @@ def your_terminal(v: Values) -> list[str]:
         f'"Credentials"), with <repo> = {v.repo}{owner}:'
     ]
     if not v.approver_line:
-        out.append('  approval key: none yet - docs/SETUP.md "The approval key"')
+        out.append('  approval key: none yet - INSTALL.md "The approval key"')
     if v.github and v.visibility == "private":
         state = "chosen" if v.fetch_key else "not chosen"
         out.append(
-            f'  read-only fetch key ({state}): docs/SETUP.md "The read-only fetch key"'
+            f'  read-only fetch key ({state}): INSTALL.md "The read-only fetch key"'
         )
     if v.push_key:
-        out.append('  push key (chosen): docs/SETUP.md "The push credential"')
+        out.append('  push key (chosen): INSTALL.md "The push credential"')
     if v.github:
-        out.append('  read-only CI token: docs/SETUP.md "The read-only CI token"')
+        out.append('  read-only CI token: INSTALL.md "The read-only CI token"')
     else:
         out.append(
             '  no CI token: the remote is not on GitHub, so agent-run ci reports "no '
@@ -1859,9 +1900,13 @@ def your_terminal(v: Values) -> list[str]:
         )
     if v.local:
         out.append(
-            f"  the local remote, before the first push: git init --bare {v.push_url}"
+            "  after the setup commit, the installer runs: tools/prism/agent-run init-local"
         )
-    out.append("  and the first push, after the first commit: git push -u origin HEAD")
+        out.append("  local-only setup needs no hosting, signing key or user push")
+    else:
+        out.append(
+            "  and the first push, after the first commit: git push -u origin HEAD"
+        )
     return out
 
 

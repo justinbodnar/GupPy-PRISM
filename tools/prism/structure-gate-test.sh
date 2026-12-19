@@ -42,7 +42,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="base:27 rule8:66 rule9:52 rule8k:21 rule8l:11 rule8m:14 rule10:73 guard:12 real:13"
+PLAN="base:27 rule8:66 rule9:57 rule8k:21 rule8l:11 rule8m:14 rule10:73 guard:12 real:13"
 SELF_NAME="structure-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -596,8 +596,8 @@ printf 'use <chrome_id> now\n' >"$d/docs/DOWNSTREAM.md"
 expect "83 rule 8j: docs/DOWNSTREAM.md too" 1 "docs/DOWNSTREAM.md uses the placeholder '<chrome_id>'" "$d"
 
 d="$(fixture ph-setup)"
-printf 'on <dev_machine> now\n' >"$d/docs/SETUP.md"
-expect "83a rule 8j: docs/SETUP.md too" 1 "docs/SETUP.md uses the placeholder '<dev_machine>'" "$d"
+printf 'on <dev_machine> now\n' >"$d/INSTALL.md"
+expect "83a rule 8j: INSTALL.md too" 1 "INSTALL.md uses the placeholder '<dev_machine>'" "$d"
 
 d="$(fixture ph-holder)"
 printf 'held by <copyright_owner> now\n' >"$d/docs/DOWNSTREAM.md"
@@ -770,6 +770,37 @@ expect "110 rule 9: an ADR Index row is history" 0 "structure: OK" "$d"
 d="$(fixture nine-template)"
 printf 'oldrepo\n' >"$d/docs/adr/template.md"
 expect "111 rule 9: docs/adr/template.md is scanned" 1 "docs/adr/template.md:1 names 'oldrepo'" "$d"
+
+# The public bootstrap command stays literal in README, including in a copy.
+# Build its inherited name from parts so this test's own source is not a hit.
+PUBLIC_TEMPLATE_REPO='Gup''Py-PRISM'
+PUBLIC_BOOTSTRAP="git clone https://github.com/justinbodnar/${PUBLIC_TEMPLATE_REPO}.git my-project"
+bootstrap_fixture() {
+  local t
+  t="$(fixture "$1")"
+  setkey "$t" inherited_names "oldrepo oldhost alpha $PUBLIC_TEMPLATE_REPO"
+  printf '%s' "$t"
+}
+
+d="$(bootstrap_fixture nine-bootstrap)"
+printf '%s\n' "$PUBLIC_BOOTSTRAP" >>"$d/README.md"
+expect "111a rule 9: the exact public bootstrap command in a copy's README passes" 0 "structure: OK" "$d"
+
+d="$(bootstrap_fixture nine-bootstrap-private)"
+printf 'git clone https://github.com/private-owner/%s.git my-project\n' "$PUBLIC_TEMPLATE_REPO" >>"$d/README.md"
+expect "111b rule 9: a different owner URL is not a public-bootstrap allowance" 1 "README.md:6 names '$PUBLIC_TEMPLATE_REPO'" "$d"
+
+d="$(bootstrap_fixture nine-bootstrap-extra)"
+printf '%s oldhost\n' "$PUBLIC_BOOTSTRAP" >>"$d/README.md"
+expect "111c rule 9: extra inherited data on the bootstrap line blocks" 1 "README.md:6 names" "$d"
+
+d="$(bootstrap_fixture nine-bootstrap-otherdoc)"
+printf '%s\n' "$PUBLIC_BOOTSTRAP" >"$d/PRISM.md"
+expect "111d rule 9: the bootstrap allowance applies only to README" 1 "PRISM.md:1 names '$PUBLIC_TEMPLATE_REPO'" "$d"
+
+d="$(bootstrap_fixture nine-bootstrap-near)"
+printf '%s-extra\n' "$PUBLIC_BOOTSTRAP" >>"$d/README.md"
+expect "111e rule 9: a near-match command is still scanned" 1 "README.md:6 names '$PUBLIC_TEMPLATE_REPO'" "$d"
 
 d="$(fixture nine-ignored)"
 printf '*.ignored\n' >>"$d/.gitignore"
@@ -1322,7 +1353,8 @@ real_copy() {
   t="$(fixture "$1")"
   cp "$REAL_ROOT/AGENTS.md" "$t/AGENTS.md"
   sed -i "s/--repo $(basename "$REAL_ROOT")/--repo $1/" "$t/AGENTS.md"
-  for f in GATES AGENT-REFERENCE DOWNSTREAM SETUP ROADMAP adr/README adr/template; do
+  cp "$REAL_ROOT/INSTALL.md" "$t/INSTALL.md"
+  for f in GATES AGENT-REFERENCE DOWNSTREAM ROADMAP adr/README adr/template; do
     cp "$REAL_ROOT/docs/$f.md" "$t/docs/$f.md"
   done
   printf '%s' "$t"

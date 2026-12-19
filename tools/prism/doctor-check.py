@@ -1,7 +1,7 @@
 """The dev-host prerequisite check, `make doctor` (ADR-0017).
 
 Names each missing or wrong-version tool a dev host needs and the exact command
-that fixes it. docs/SETUP.md is the bootstrap; this says where a host stands.
+that fixes it. INSTALL.md is the bootstrap; this says where a host stands.
 
 The Makefile runs it from the repository root, under an emptied environment, with
 the SYSTEM interpreter in isolated mode (-I: no cwd, PYTHONPATH or user site on
@@ -24,10 +24,10 @@ tools/prism/doctor-gate-test.sh fails if the two disagree. It never starts the
 graph tool, whose telemetry is on by default (ADR-0015): it reads the installed
 package.json instead.
 
-The three fixes that carry a checksum are read from docs/SETUP.md, each from the
+The three fixes that carry a checksum are read from INSTALL.md, each from the
 fenced block after a `<!-- doctor-fix: NAME -->` marker, and printed on one line. A
 block that is missing, or does not name its pin, fails, so a pin bump that forgets
-SETUP.md shows up here.
+INSTALL.md shows up here.
 
 Stdlib only. Exit status: 0 every item is OK; 1 an item needs a fix; 2 a usage
 error. Self-test: tools/prism/doctor-gate-test.sh
@@ -51,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
-SETUP = ROOT / "docs" / "SETUP.md"
+INSTALL_GUIDE = ROOT / "INSTALL.md"
 
 OK = "OK"
 MISSING = "MISSING"
@@ -304,9 +304,9 @@ def reported_version(tool: Pinned, stdout: str) -> str:
 
 
 def setup_block(name: str) -> str:
-    """The command docs/SETUP.md gives for a tool, on one line, or ""."""
+    """The command INSTALL.md gives for a tool, on one line, or ""."""
     try:
-        lines = SETUP.read_text(encoding="utf-8").splitlines()
+        lines = INSTALL_GUIDE.read_text(encoding="utf-8").splitlines()
         start = lines.index(f"<!-- doctor-fix: {name} -->")
     except (OSError, ValueError):
         return ""
@@ -330,15 +330,15 @@ def check_block(tool: Pinned, pin: str) -> list[Item]:
         return [
             Item(
                 STALE,
-                f"docs/SETUP.md has no <!-- doctor-fix: {tool.name} --> block",
-                "git restore docs/SETUP.md",
+                f"INSTALL.md has no <!-- doctor-fix: {tool.name} --> block",
+                "git restore INSTALL.md",
             )
         ]
     if pin not in block:
         return [
             Item(
                 STALE,
-                f"docs/SETUP.md's {tool.name} block does not name the pin {pin}",
+                f"INSTALL.md's {tool.name} block does not name the pin {pin}",
                 f"update that block to {pin} and its checksum (ADR-0017)",
             )
         ]
@@ -346,7 +346,7 @@ def check_block(tool: Pinned, pin: str) -> list[Item]:
 
 
 def host_tool_fix(tool: Pinned, path: str | None, install_path: Path) -> str:
-    block = setup_block(tool.name) or "see docs/SETUP.md"
+    block = setup_block(tool.name) or "see INSTALL.md"
     # A wrong copy found first would still be found first after the install.
     if path is not None and Path(path) != install_path and tool is not GITLEAKS:
         return f"remove {path}, which shadows {install_path}; then: {block}"
@@ -398,17 +398,17 @@ def check_markdownlint(args: Args) -> list[Item]:
 
 def check_user(_args: Args) -> list[Item]:
     # Root installs every per-user tool under /root, is not held by the sandbox's read-only
-    # binds, and voids the guard's root layer (ADR-0058). Only SETUP.md Step 1 is root's.
+    # binds, and voids the guard's root layer (ADR-0058). Installing system packages is
+    # an administrator's step; project setup uses the ordinary user's account.
     uid = os.geteuid()
     if uid != 0:
         return [Item(OK, f"user uid {uid}, not root")]
     return [
         Item(
             WRONG_VALUE,
-            "running as root: only docs/SETUP.md Step 1 runs as root, and everything "
-            "after it as a regular user",
-            "make a regular user as docs/SETUP.md Step 1 says, log in as that user, and "
-            "run make doctor again",
+            "running as root: system packages need administrator access, but project "
+            "setup runs as a regular user",
+            "run make doctor again from your regular user account (INSTALL.md)",
         )
     ]
 
@@ -421,9 +421,9 @@ def check_platform(args: Args) -> list[Item]:
     return [
         Item(
             WRONG_VALUE,
-            f"platform {machine or 'unknown'}: docs/SETUP.md's install blocks and "
+            f"platform {machine or 'unknown'}: INSTALL.md's install blocks and "
             f"the graph bundle are linux-{PLATFORM} only (ADR-0015); no fix command "
-            "exists, see docs/SETUP.md",
+            "exists, see INSTALL.md",
         )
     ]
 
@@ -949,7 +949,7 @@ def parse_args(argv: Sequence[str]) -> Args:
 
 
 def run_checks(args: Args) -> list[Item]:
-    """In the order docs/SETUP.md installs things, so the fixes run top to bottom."""
+    """In the order INSTALL.md installs things, so the fixes run top to bottom."""
     return [
         *check_user(args),
         *check_platform(args),

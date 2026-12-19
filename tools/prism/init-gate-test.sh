@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 11:13 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:26 05:4 06:13 07:25 08:9 10:15 11:17 12:24 13:21 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1852,7 +1852,7 @@ sed -i "s/^name = \"$OLD_DIST\"\$/name = \"$DIST1\"/" "$STAND11/uv.lock"
 OUT="$(bash "$STAND11/tools/prism/check-structure.sh" "$STAND11" 2>&1)"
 grep -qx 'structure: OK - all structure checks passed (1 module(s))' <<<"$OUT"
 check "11i with uv.lock as uv lock writes it, the copy's structure check is OK: rule 8c reads the file:// remote's name" $?
-# A local-only project: remote = "local" names a bare repository under HOME, which the
+# A local-only project uses a managed checkpoint inside Git, without user push.
 # human creates, and visibility, fetch_key and push_key may be left out (ADR-0058).
 local_answers() { # local_answers <confirmed>: A1 with remote "local", and no visibility, fetch_key or push_key
   variant remote 'remote = "local"' | grep -vE '^(visibility|fetch_key|push_key) = ' | sed "s/^confirmed = true\$/confirmed = $1/"
@@ -1860,22 +1860,46 @@ local_answers() { # local_answers <confirmed>: A1 with remote "local", and no vi
 F11L="$(fixture eleven-local "$REPO1")"
 mkdir -p "$F11L/.prism"
 F11L_BEFORE="$(fx_state "$F11L")"
-RL="$FHOME/git/$REPO1.git"
+RL="$F11L/.git/prism/checkpoint.git"
 answers "$F11L" "$(local_answers false)"
 run_init "$F11L"
 rm -f -- "${F11L:?}/.prism/init-answers.toml"
-[ "$RC" -ne 0 ] && has "init: PREVIEW - nothing written" && grep -qxF "$(row remote "$RL" 'local-only: a bare repository you create, INSTALL.md 7')" <<<"$OUT" \
+[ "$RC" -ne 0 ] && has "init: PREVIEW - nothing written" && grep -qxF "$(row checkpoint "$RL" 'local-only: managed internally, no user push')" <<<"$OUT" \
   && grep -qxF "$(row visibility private 'local-only')" <<<"$OUT" && grep -qxF "$(row 'push url' "$RL" 'the remote as given, not on GitHub')" <<<"$OUT" \
   && [ "$(fx_state "$F11L")" = "$F11L_BEFORE" ]
-check "11k remote = \"local\": with no visibility, fetch_key or push_key, the preview shows ~/git/<repo>.git and private, and writes nothing" $?
+check "11k local preview shows the managed checkpoint and private, and writes nothing" $?
 answers "$F11L" "$(local_answers true)"
 run_init "$F11L"
 rm -f -- "${F11L:?}/.prism/init-answers.toml"
-[ "$RC" -eq 0 ] && [ "$("$GIT" -C "$F11L" config --get-all remote.origin.url)" = "$RL" ] && ! "$GIT" -C "$F11L" config --get-all remote.origin.pushurl >/dev/null \
-  && [ ! -e "$RL" ] && [ ! -e "$FHOME/git" ] && has "  the local remote, before the first push: git init --bare $RL" && has '  no CI token: the remote is not on GitHub'
-check "11l init sets that path as the url alone, creates nothing outside the checkout, and gives the human the bare repository's command" $?
+[ "$RC" -eq 0 ] && [ "$("$GIT" -C "$F11L" config --get-all remote.prism-local.url)" = "$RL" ] && ! "$GIT" -C "$F11L" config --get-all remote.origin.url >/dev/null \
+  && [ ! -e "$RL" ] && [ ! -e "$FHOME/git" ] && has 'tools/prism/agent-run init-local' && has '  no CI token: the remote is not on GitHub'
+check "11l local init removes origin and prepares a managed checkpoint with no user bare-init or push" $?
 refusal "$F11L" "so set push_key = false" < <(variant remote 'remote = "local"' | grep -vE '^(visibility|fetch_key) = ')
 check "11m a local-only project still refuses push_key = true, which needs GitHub" $?
+F11N="$(fixture eleven-default-local "$REPO1")"
+answers "$F11N" "$(local_answers true | grep -vE '^(remote|roadmap|approval_key) = ')"
+run_init "$F11N"
+[ "$RC" -eq 0 ] && grep -qx 'workflow_mode = "local"' "$F11N/tools/prism/project.toml" \
+  && ! "$GIT" -C "$F11N" remote get-url origin >/dev/null 2>&1
+check "11n omitting hosting, roadmap and signing answers creates an explicit local project without origin" $?
+[ ! -e "$F11N/.git/prism/checkpoint.git" ] && ! grep -qF 'git init --bare' <<<"$OUT" && ! grep -qF 'git push -u' <<<"$OUT"
+check "11o local setup prints no user bare repository or push step, and leaves checkpoint seeding to init-local" $?
+F11W="$(fixture eleven-shared "$REPO1")"
+F11WT="$TMP/fx/eleven-linked/$REPO1"
+mkdir -p "$(dirname "$F11WT")"
+"$GIT" -C "$F11W" worktree add -qb shared-check "$F11WT" HEAD >/dev/null 2>&1
+F11_CONFIG="$("$GIT" -C "$F11W" config --local --list)"
+answers "$F11WT" "$(local_answers true)"
+run_init "$F11WT"
+[ "$RC" -ne 0 ] && has 'ordinary clone' && [ "$("$GIT" -C "$F11W" config --local --list)" = "$F11_CONFIG" ]
+check "11p local init refuses a linked worktree before changing the shared Git configuration" $?
+F11_PRIMARY_BEFORE="$(fx_state "$F11W")"
+answers "$F11W" "$(local_answers true)"
+run_init "$F11W"
+rm -f -- "$F11W/.prism/init-answers.toml"
+[ "$RC" -ne 0 ] && has 'ordinary clone' && [ "$(fx_state "$F11W")" = "$F11_PRIMARY_BEFORE" ] \
+  && [ "$("$GIT" -C "$F11W" config --local --list)" = "$F11_CONFIG" ]
+check "11q local init refuses the primary shared repository before changing any project files or Git settings" $?
 group_end 11
 
 # --- 12 the template's shape, from a copy (ROADMAP Session 1.48, ADR-0043) --------------

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Orientation for AI assistants (Claude Code, Codex, OpenCode or any agent with a shell) and human contributors editing this repository. Its names and hosts live in `tools/prism/project.toml`; a downstream copy or a new dev machine follows `docs/DOWNSTREAM.md`. `docs/SETUP.md` bootstraps a dev host, and `make doctor` reports what one still lacks.
+Orientation for AI assistants (Claude Code, Codex, OpenCode or any agent with a shell) and human contributors editing this repository. Its names and hosts live in `tools/prism/project.toml`; `INSTALL.md` guides a new project and its prerequisites, and `make doctor` reports what one still lacks.
 
 **Goal:** make changes to a narrow part of the system without breaking unrelated parts. When in doubt about scope, stop and ask.
 
@@ -27,7 +27,7 @@ Module-boundary rules are encoded in `tools/prism/importlinter.ini` and enforced
 
 The pre-commit gate catches incorrect code post-hoc. These rules keep per-task context small enough that the gate rarely fires and the agent stays coherent across long sessions.
 
-1. **Use a read-only sub-agent for the locate phase.** Any "where is X / what calls X / what depends on Y / which files implement Z" question goes to a read-only sub-agent (Claude Code, measured in ADR-0021: Agent tool with `subagent_type: Explore`; other agents: `docs/SETUP.md` "The agent"). Its context is throwaway; you receive only a focused summary. An agent with no such sub-agent uses the code-graph tool and reads only the files the task names. Do not grep, read, or list directories in the main session for navigation purposes.
+1. **Use a read-only sub-agent for the locate phase.** Any "where is X / what calls X / what depends on Y / which files implement Z" question goes to a read-only sub-agent (Claude Code, measured in ADR-0021: Agent tool with `subagent_type: Explore`; other agents: `docs/AGENT-REFERENCE.md` "Agent capabilities"). Its context is throwaway; you receive only a focused summary. An agent with no such sub-agent uses the code-graph tool and reads only the files the task names. Do not grep, read, or list directories in the main session for navigation purposes.
 2. **Single-turn locate rule.** All navigation queries, ADR front-matter parsing, and source-file inventory happen in your first response turn. After that, the only file reads allowed are the specific target source file(s) you will edit.
 3. **File-read budget.** In the main session, read no more than 3 source files (excluding the target file being edited). For anything beyond that, use that sub-agent or the code-graph tool.
 4. **One feature = one session.** After a commit lands, exit and start a new session for the next feature. Do not pile multiple features into one conversation. An autonomous ROADMAP run is the one exception to this rule and rule 5: it runs its items in one session (ORCHESTRATOR.md, ADR-0055).

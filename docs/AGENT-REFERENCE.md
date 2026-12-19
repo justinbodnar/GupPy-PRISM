@@ -23,13 +23,35 @@ These are not hard rules — they are observed cost patterns from ForgeKit. This
 
 - **One feature = one session.** Restated from Context discipline because cost evidence confirms it: a focused single-feature session is far cheaper than a multi-feature marathon that crosses the long-prompt-premium threshold.
 - **Hygiene sweeps split across sessions.** If multiple unrelated drift items need fixing, each goes in its own focused session rather than being bundled.
-- **Use a cheaper model for the locate phase if possible.** A read-only sub-agent (`docs/SETUP.md` "The agent") and read-heavy reconnaissance do not need the top model; configure a cheaper model for those sub-agents if your agent supports choosing one per sub-agent.
+- **Use a cheaper model for the locate phase if possible.** A read-only sub-agent ("Agent capabilities" below) and read-heavy reconnaissance do not need the top model; configure a cheaper model for those sub-agents if your agent supports choosing one per sub-agent.
 
 The orient-phase floor stays in `AGENTS.md` "Session economics".
 
 ## Code-graph refresh notes
 
 ForgeKit's tool (gitnexus) appended a governance-doc H1 block to `AGENTS.md` / `CLAUDE.md` on every run, so its refresh was routed through a wrapper with a skip flag to leave docs untouched. This tool's `init`, `sync` and `status` leave tracked files alone, and only its `install` command, which nothing here runs, writes to those docs, so no flag is needed. Self-test, run on demand: `tools/prism/graph-gate-test.sh` (needs the installed tool, strace and bwrap; never reaches the network).
+
+## Local project completion
+
+Default local mode uses a private Git checkpoint inside `.git`, created by
+`tools/prism/agent-run init-local` after installation's commits. No external
+repository, hosting account, keys or user push is needed. Scope receipts,
+reviews, commit history and security/quality gates still apply.
+
+The human approves a manual plan in their terminal. After a green report
+and close draft, they run `tools/prism/agent-run finish-local <id>` to
+validate the session, commit only generated bookkeeping through the hook,
+and advance the checkpoint. It does not sign or push, and agents never run
+this human-only command. It refuses a close draft containing ADR acceptance;
+redraft without ADR flips and handle human ADR decisions/status-only commits
+separately. The initial module decision is accepted during installation before
+the checkpoint. In an explicitly requested autonomous run,
+`close --auto` commits each item without advancing that checkpoint; the
+human reviews and confirms the run with `finish-local` on its last session.
+
+The hosted `close`, `accept`, `bookkeep`, `push` and CI details below apply
+only when hosting/signed acceptance was selected. They are not default local
+installation steps and their signature checks are unchanged.
 
 ## Agent runner
 
@@ -75,7 +97,7 @@ make agents-check
 - **`approve SESSION prompt2`** is the one approval. It shows at most 15 lines of at most 80 printable ASCII columns: the session and repo, HEAD and branch with the sandbox or `NO SANDBOX` and the waiver's hash, which planners ran and how each ended, the chosen plan with `OVERRIDE` first when it is one, the Orchestrator's 1-to-3-line summary, the files with gate paths first, the self-tests, the developer and its caps, and the full Prompt #2 by path and sha256, then asks for a random code on `/dev/tty`. A list too long folds into `+k more` naming where the rest is. A screen over the limits is refused with no receipt. The receipt (`prism-receipt 4`) binds the screen's own sha256, the comparison and Prompt #1's binding, whether the review is on (ADR-0041) and who approved, `approved_by human` or `auto` (ADR-0050); an older receipt reads as the human's. It has no `--yes` flag. With `--auto` it prints the same screen and writes the same receipt with no terminal and no code, the review on, after the same checks; no argv can switch the review off. `approve SESSION prompt1` exits 2, writes nothing and takes no lock: there is no such gate.
 - **`screen SESSION prompt2`** prints exactly that screen with `XXXXXX` for the code, so the Orchestrator can check it first. It needs no terminal, takes no lock, writes nothing to the session or the checkout, and cannot approve. It exits 0 with the screen, 2 on a bad flag (`prompt1` included) and 3 when `approve` would refuse.
 - **`start`** checks the binding, then refuses, with exit 3 and nothing run or used, a host where `implement` must refuse: the `read-only` level, or a self-test requirement checked upfront that is missing. `start SESSION --plan-only` plans there anyway and records a `plan_only` event (ADR-0058). Then it returns at once with a detached supervisor running, so an agent's shell-tool limit cannot kill a run. `wait` is capped at 540 s for the same reason. Call it again on exit 4. Just before it returns, it warns about any agent process of this user that it did not start and whose working directory is in the checkout, then goes on (ADR-0028).
-- **`fetch`** is `ORCHESTRATOR.md` Step 2's `git fetch origin` with every prompt off and a 120 s limit, in a new session with no terminal. It prints how far behind and ahead the branch is, and notes when origin fetches and pushes through one URL, which means no read-only key is in use (`docs/SETUP.md` "The read-only fetch key"). It takes the session lock, so it refuses while a session runs. It ignores `core.sshCommand`, so a custom command belongs in `~/.ssh/config`.
+- **`fetch`** is `ORCHESTRATOR.md` Step 2's `git fetch origin` with every prompt off and a 120 s limit, in a new session with no terminal. It prints how far behind and ahead the branch is, and notes when origin fetches and pushes through one URL, which means no read-only key is in use (`INSTALL.md` "The read-only fetch key"). It takes the session lock, so it refuses while a session runs. It ignores `core.sshCommand`, so a custom command belongs in `~/.ssh/config`.
 - **The prompt goes on stdin only,** because argv is visible in `/proc/<pid>/cmdline`. No table key can name it.
 - **A timeout or budget may only lower** an entry's `timeout_s` or `max_budget_usd`, never raise it. An agent with no native cost cap takes no budget and runs with "no cost cap".
 - **One session at a time,** by a lock the kernel frees when its holder dies. Planners over an agent's or an endpoint's `max_parallel` wait as `queued`, in ascending order, and each timeout counts from that planner's start.
@@ -137,11 +159,11 @@ Before a planner ends it is `drafted`, `queued` or `running`. One planner's fail
 - **A `[[self_tests]]` entry the commit adds is run by the gate stage and recorded** (ADR-0033). Both tables are read from git, the one approved at `head_start` and the committed one. Each added entry runs, with the reason `added by the commit`, after the approved ones, each of which runs as approved at the higher of its two baselines. `gates.table` holds `status`, `added`, `raised`, `changed` and `problems`; a removed or renamed entry, a lowered baseline, another `argv`, `profile`, `env`, `requires` or `requires_upfront`, or a committed table that does not parse is a problem, and makes it red. A selected entry whose requirement is missing is recorded `not_run`, which blocks the accept and goes back to no developer: only an added one, or one with `requires_upfront = false`, gets that far (ADR-0058). `report.md`'s "Self-test selection" and `status` list what was added, raised and edited, and each problem. A session with no `gates.table`, which an older supervisor wrote, is not red for it. An added `profile = "host"` entry is code the developer wrote, running on the host before the human signs, as ADR-0026 accepts for the approved ones.
 - **`judge`** is the Orchestrator's, after `reported` with every gate green (ADR-0030). It runs `[judge]` in `agents.toml` on the detached supervisor, so `wait` and `status` work, in the planner profile with no checkout at all: its working directory is `git archive` of the planners' HEAD, read-only, with `.judge/` holding `request.md`, `prompt1.md`, the plans as `plans/A.md`, `B.md`... in a random order, and `prompt2.md`, each line naming an agent or a model removed. The letter map stays in the session. Each agent's `transcript_paths` gets a private empty directory, so no planner's transcript is visible. Its answer is counted, never voted: an error counts only with a plan quote, a path and line at the planners' HEAD and the text on that line; a unique finding only if no other plan has its quote; an adopted item only if its quote is in Prompt #2. The rest are `dropped`. A failed run (`malformed`, `timeout`, `over_budget`, `failed`, `crashed`, `sandbox_failed`) may run once more; with no scored run the ledger line says why and carries no scores, and the close goes on. With no bubblewrap it runs only with the session's signed waiver, and says `detect-only`.
 - **`close-draft`** writes `close/ledger-line.json`, `close/roadmap-change.txt`, `close/adr-accept.txt` (one ADR per `--adr-accept`) and `close/end-block.md`, and prints the block: the one `close` command, the ADRs it accepts and any other ADR the commit proposes, which stays proposed. It needs a judge record. `--roadmap-stamp ITEM` stamps the one line that starts "Session ITEM - " with "Completed M/D/YYYY - ", and refuses an item with no line or two, a stamped line, or one that is not printable ASCII; `--roadmap-change FILE` takes a `prism-roadmap-change 1` file of `replace N <sha256>` and `insert-after N <sha256>` operations, each `+text` lines then `end`; `--no-roadmap` is for a session with no ROADMAP item. It refuses a ledger key holding a secret scanner's keyword, and any gitleaks finding in the line.
-- **`close`** is the human's one command at the end, in their own terminal (ADR-0032): accept, sign, bookkeep and push under one lock, each skipped once done, so a rerun goes on where the last one stopped. It refuses with no terminal on stdin. Accept is skipped while the accept on record still binds the close draft, `close/adr-accept.txt`'s ADRs and what push checks. Sign is skipped while its signature verifies; otherwise it runs `/bin/cat` on the accept, then `ssh-keygen -Y sign` at its fixed path with `~/.ssh/prism_approval`, both on the terminal, with the default `PATH` and no `SSH_AUTH_SOCK` or askpass. A stop prints `close stopped at <step>: <reason>. Nothing after it ran.` and then the same command on a line of its own. It never reads, loads or tests a private key, so it cannot tell whether one has a passphrase (docs/SETUP.md "The push credential").
+- **`close`** is the human's one command at the end, in their own terminal (ADR-0032): accept, sign, bookkeep and push under one lock, each skipped once done, so a rerun goes on where the last one stopped. It refuses with no terminal on stdin. Accept is skipped while the accept on record still binds the close draft, `close/adr-accept.txt`'s ADRs and what push checks. Sign is skipped while its signature verifies; otherwise it runs `/bin/cat` on the accept, then `ssh-keygen -Y sign` at its fixed path with `~/.ssh/prism_approval`, both on the terminal, with the default `PATH` and no `SSH_AUTH_SOCK` or askpass. A stop prints `close stopped at <step>: <reason>. Nothing after it ran.` and then the same command on a line of its own. It never reads, loads or tests a private key, so it cannot tell whether one has a passphrase (INSTALL.md "The push credential").
 - **`accept`** is the human's, and `close` runs it. It needs every gate green, a judge record and a close draft. It needs a green review whose `reviewed_commit` is the commit and whose `review/review.json` is the one recorded, and a table approved at `head_start` that cannot be read needs one too (ADR-0036). The one exception is the cycle that moved its table from schema 5 to 6: approved at a schema-5 `head_start`, read from git with schema 5's closed key sets and holding no `[reviewer]` and no review table, recorded `not_declared` by the supervisor before the drop, and committing a schema-6 table with a `[reviewer]`. It reads the table approved at `head_start` from git again and refuses, naming each problem, when the worktree's `[[self_tests]]` removes or weakens an approved entry, and refuses with `[[self_tests]] changed since the gates ran: added X; removed Y` when it names other entries than the gates ran (ADR-0033). It checks offline first that the push URL holds no password, the tracking ref exists, the push is a fast-forward of it, and `core.sshCommand` sets none of the push's own ssh options, so nothing is written to sign when the push could not go through. It writes `approvals/accept.txt`, `prism-accept 2`: the commit, remote, push URL, branch, upstream, report, gate, judge and ROADMAP-change hashes, changed gate paths, `adr_accept`, the ROADMAP change's lines and the exact ledger line. A wrong approval passphrase stops `close` at sign with nothing committed or pushed.
 - **`bookkeep`** is the human's, and `close` runs it. It verifies the signature as `push` does, needs HEAD on the accepted commit, a clean tree and an upstream that has not moved, and commits exactly the signed ledger line, ROADMAP change and ADR flips (front matter, body Status line and index row, each matched exactly once) as `Bookkeeping for session <id>`, through the same hook wrapper as the runner's commit. A red hook restores every file and exits 5. On HEAD already that exact commit it does nothing and exits 0, so `close` can run again after a failure.
 - **`push`** reads `tools/prism/approvers` at the upstream the accept signed, verifies the signature, checks that nothing changed, refuses a range that edits `approvers`, runs `make secrets-history`, and pushes with `--force-with-lease` on that upstream and no other force. It does not fetch: the lease makes the remote refuse unless its branch is still exactly the signed upstream, and a lease refusal voids the signature. HEAD must be the commit plus the one bookkeeping commit, whose tree is rebuilt from the signed content and must match exactly. The push runs in the caller's own session with `SSH_AUTH_SOCK` removed, every askpass off and ssh given `-o IdentityAgent=none -o BatchMode=no -o AddKeysToAgent=no`, so the push key may ask for its passphrase on the human's terminal and cannot ask without one. It exits 5 if the push itself fails, and the signature stands. A push that already landed is up to date, so it is recorded with no second update.
-- **`ci`** is the Orchestrator's, after `pushed`, or after the human closes and pushes a `reported` or `accepted` session by hand, when it takes from git the one `Bookkeeping for session <id>` commit on the accepted commit at the upstream's remote-tracking ref, with no fetch (ADR-0031). A commit past the session's own that carries that subject claims a close, so it must pass push's shape check and the ledger check, or ci refuses. With no such commit, a session whose commit is an ancestor of that ref was pushed by hand without a close (ADR-0040): ci asks for the session's commit, then each commit past it on `git rev-list --reverse --ancestry-path`, at most 50, and reads the first that has a `verify.yml` run, or the tip as pending. It prints `(pushed by hand, contains <commit>)`, records `"mode": "hand_push"` in `state.json`'s `ci`, and never sets `pushed`, writes `push` or says closed. It asks GitHub's API for the runs of `.github/workflows/verify.yml` on exactly the pushed SHA, with the read-only token in `~/.config/prism/<repo>-ci-read` (docs/SETUP.md "The read-only CI token"), only in a request header. A missing run is pending, never green. The push URL names the repository: a `github.com` form, or exactly the push alias `make init` writes, `git@prism-push-<repo>:<owner>/<repo>.git`, with both `<repo>` this checkout's name. The alias passes only when the fetch URL names the same owner and repository, compared without case as GitHub does, in one of the three forms init writes: `https://github.com/<owner>/<repo>.git`, `git@prism-fetch-<repo>:<owner>/<repo>.git`, or the push alias itself. Any other push URL, or none, is no CI to read, exit 6, `no CI to read: a local path` (or `another host`, or `no push URL`), which names the kind and never the URL, before the token is read or any request made. An alias the fetch URL does not bear out is exit 7. Nothing resolves the alias: no ssh runs, no ssh config is read, and the API host stays `api.github.com`. Its exits, which ORCHESTRATOR.md step 18 reads one by one (ADR-0040): 0 green, 4 pending, 5 red, 3 no read-only CI token or a token file it cannot use, 6 no CI to read, 7 not tied to a pushed commit, 8 the CI API cannot be read or answered unreadably (a `PRISM_CI_API` that is not loopback included), 9 the session cannot be opened.
+- **`ci`** is the Orchestrator's, after `pushed`, or after the human closes and pushes a `reported` or `accepted` session by hand, when it takes from git the one `Bookkeeping for session <id>` commit on the accepted commit at the upstream's remote-tracking ref, with no fetch (ADR-0031). A commit past the session's own that carries that subject claims a close, so it must pass push's shape check and the ledger check, or ci refuses. With no such commit, a session whose commit is an ancestor of that ref was pushed by hand without a close (ADR-0040): ci asks for the session's commit, then each commit past it on `git rev-list --reverse --ancestry-path`, at most 50, and reads the first that has a `verify.yml` run, or the tip as pending. It prints `(pushed by hand, contains <commit>)`, records `"mode": "hand_push"` in `state.json`'s `ci`, and never sets `pushed`, writes `push` or says closed. It asks GitHub's API for the runs of `.github/workflows/verify.yml` on exactly the pushed SHA, with the read-only token in `~/.config/prism/<repo>-ci-read` (INSTALL.md "The read-only CI token"), only in a request header. A missing run is pending, never green. The push URL names the repository: a `github.com` form, or exactly the push alias `make init` writes, `git@prism-push-<repo>:<owner>/<repo>.git`, with both `<repo>` this checkout's name. The alias passes only when the fetch URL names the same owner and repository, compared without case as GitHub does, in one of the three forms init writes: `https://github.com/<owner>/<repo>.git`, `git@prism-fetch-<repo>:<owner>/<repo>.git`, or the push alias itself. Any other push URL, or none, is no CI to read, exit 6, `no CI to read: a local path` (or `another host`, or `no push URL`), which names the kind and never the URL, before the token is read or any request made. An alias the fetch URL does not bear out is exit 7. Nothing resolves the alias: no ssh runs, no ssh config is read, and the API host stays `api.github.com`. Its exits, which ORCHESTRATOR.md step 18 reads one by one (ADR-0040): 0 green, 4 pending, 5 red, 3 no read-only CI token or a token file it cannot use, 6 no CI to read, 7 not tied to a pushed commit, 8 the CI API cannot be read or answered unreadably (a `PRISM_CI_API` that is not loopback included), 9 the session cannot be opened.
 
 | Exit | `draft-prompt2` | `implement` | `judge` | `close-draft` | `accept` | `bookkeep` | `push` | `ci` | `waive` |
 |---|---|---|---|---|---|---|---|---|---|
@@ -204,7 +226,7 @@ A step that has run past a figure prints `exceeded`, never a past or zero time, 
 - The independent review's category is a model's judgement: grounding bounds what it can invent, not what it misclassifies, and a reviewer that misses a bug passes it. It replaces no gate. A reviewer of the developer's vendor shares that vendor's state roots, which are not scanned for its run, as for the judge's. A vendor review command run from `builtin_argv` reports no cost, so its run's cap cannot be checked.
 - The warning about other agents sees only this user's processes, at that moment, by working directory and by the names in `agents.toml`. A process whose main thread has exited, an agent that writes here from elsewhere, and an agent the table does not name are not seen. A helper the Orchestrator detached from itself is named.
 - The guard is tamper-evident, not tamper-proof: a process that skips or rewrites the runner, edits guard.py, forges the journal's chain or calls an agent CLI directly is detected at the next `--auto` verb or the human's close, not prevented. Deleting the journal and every guard-aware session together looks like a fresh host. The Orchestrator's own model spend is bounded only by its vendor (ADR-0056).
-- The Orchestrator has no sandbox, so it can read the read-only fetch key and copy it off this host. That gives read access to this one repository until the human deletes the key. `fetch` cannot tell whether a key can write: `docs/SETUP.md`'s dry run is what proves it.
+- The Orchestrator has no sandbox, so it can read the read-only fetch key and copy it off this host. That gives read access to this one repository until the human deletes the key. `fetch` cannot tell whether a key can write: `INSTALL.md`'s dry run is what proves it.
 
 ## Module README discipline
 
@@ -237,3 +259,67 @@ Constraints:
 
 Propose your plan first. Wait for my approval before editing.
 ```
+
+## Agent capabilities
+
+Use a read-only locate sub-agent for reconnaissance. Claude Code's measured
+name is `Explore`; it does not load AGENTS.md, so provide the narrow task and
+read-only restriction. Codex calls its read-heavy exploration agent
+`explorer`. OpenCode's corresponding agent is `explore`. A session without
+such a tool uses the code-graph wrapper and only the named source files.
+
+## A self-hosted model
+
+An agent that accepts an OpenAI-compatible endpoint can use a model server you run yourself, so no vendor hosts the model. It needs three values: a base URL ending in `/v1`, the model's name as the server knows it, and an API key if the server requires one. The model must support tool calls, because a dev session runs tools. No gate depends on which model an agent uses.
+
+The example below was measured on the dev host on 2026-11-05, with OpenCode 1.19.5 and llama.cpp's `llama-server` (build 11963), in one session (ADR-0022). No other agent has been run this way, so check its own docs for where the three values go.
+
+**OpenCode.** In `~/.config/opencode/opencode.json`, where `<provider>` is a provider id you choose and `<model>` is the server's name for the model:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "<provider>/<model>",
+  "provider": {
+    "<provider>": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "<display name>",
+      "options": { "baseURL": "http://127.0.0.1:8080/v1" },
+      "models": {
+        "<model>": {
+          "name": "<display name>",
+          "tool_call": true,
+          "limit": { "context": 32768, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+Set `limit.context` to the context size the server gives the model (`--ctx-size`). Then run a session from the checkout:
+
+```sh
+opencode run -m <provider>/<model> "Read README.md and reply in one sentence."
+```
+
+`make context-stats AGENT=opencode` then reports that session's first-turn load: 13,282 tokens when measured.
+
+**OpenCode's login.** `make agents-check` and `recommend` take it from the providers in that file, not from a CLI (ADR-0040). Every provider's `options.baseURL` must be plain `http` on `127.0.0.1`, `[::1]` or `localhost`, and none may be OpenCode's own server. Then one `GET <baseURL>/models`, with no credential, a 3 s timeout and no redirect followed, is `login ok` on a 200 with a non-empty `data` list, and `login no` when refused or answered 401 or 403. Anything else is `login unknown`, which never counts, including a provider off loopback, which is never asked. Only `baseURL` is read: never `apiKey` or an `{env:...}` value.
+
+**Who can reach the server.** A server bound to 127.0.0.1 serves only that host, and other machines on the LAN cannot reach it. To serve a LAN:
+
+1. Add access control first, because the endpoint otherwise answers anyone who can reach it. `--api-key` or `--api-key-file` requires a key, and a firewall rule limits it to known hosts.
+2. Bind an address the LAN can reach, with `llama-server --host <LAN address> --port <port>`.
+3. Point each agent's base URL at `http://<LAN address>:<port>/v1`.
+4. Protect the traffic, because prompts hold your code and they cross the network in clear over HTTP. Use `--ssl-key-file` and `--ssl-cert-file`, or an SSH tunnel to a server still bound to 127.0.0.1.
+
+Those flags come from `llama-server --help`. They were not run, and no LAN setup has been proven here.
+
+**What to expect,** measured on CPU only:
+
+- **Speed:** the first request took 12 min 20 s, including loading the model. The next two took 35 s and 1 min 45 s, because the server reused its cache.
+- **A title request:** OpenCode also asks the same model for a session title, with about 600 prompt tokens, alongside the first request. `make context-stats` does not count it, because OpenCode does not store it.
+- **Traffic that still leaves the host:** model requests stay on the host, but OpenCode fetches a model catalog from `models.dev` every 60 minutes. The runner sets `OPENCODE_DISABLE_MODELS_FETCH=1` for every agent it starts, under bubblewrap or not, from `[sandbox] env_set` in `tools/prism/agents.toml` (ADR-0040). The variable comes from the 1.19.5 bundle, not run, and whether OpenCode then skips the fetch is unmeasured.
+
+OpenCode context statistics: A reader, measured on one session (ADR-0022).

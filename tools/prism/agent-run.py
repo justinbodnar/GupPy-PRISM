@@ -18,6 +18,8 @@ through the wrapper tools/prism/agent-run, which runs exactly
     tools/prism/agent-run implement SESSION
     tools/prism/agent-run wait --timeout S [SESSION]
     tools/prism/agent-run status [SESSION]
+    tools/prism/agent-run init-local
+    tools/prism/agent-run finish-local SESSION
     tools/prism/agent-run close SESSION [--auto]
     tools/prism/agent-run park SESSION
     tools/prism/agent-run accept SESSION [--adr-accept NNNN|<ns>-NNNN]... [--remote R] [--branch B]
@@ -467,8 +469,8 @@ LEAK_WORDS = (
     "secret",
     "token",
 )
-PUSH_HELP = 'docs/SETUP.md "The push credential"'
-CI_HELP = 'docs/SETUP.md "The read-only CI token"'
+PUSH_HELP = 'INSTALL.md "The push credential"'
+CI_HELP = 'INSTALL.md "The read-only CI token"'
 CI_WORKFLOW = ".github/workflows/verify.yml"
 CI_HOST = "api.github.com"
 CI_API_ENV = "PRISM_CI_API"
@@ -639,12 +641,13 @@ PROMPT2_MARKERS = (
 # here because ssh has no connect timeout by default, and BatchMode's own keep-alive on
 # this host's ssh is 300 s. StrictHostKeyChecking=yes means it never adds a host key.
 FETCH_REMOTE = "origin"
+LOCAL_REMOTE = "prism-local"
 FETCH_TIMEOUT_S = 120.0
 FETCH_SSH = (
     "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 "
     "-o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes"
 )
-FETCH_HELP = 'docs/SETUP.md "The read-only fetch key"'
+FETCH_HELP = 'INSTALL.md "The read-only fetch key"'
 # Argv words that mean the next word names the program: `node codex.js`.
 INTERPRETERS = ("node", "bun", "deno")
 SELF_TEST_OK_RE = re.compile(r"OK - (\d+)/(\d+) (?:cases|checks) passed")
@@ -873,6 +876,8 @@ USAGE = (
     "       agent-run.py close-draft SESSION (--roadmap-stamp ITEM | --roadmap-change "
     "FILE | --no-roadmap) [--adr-accept NNNN|<ns>-NNNN]...\n"
     "       agent-run.py close SESSION [--auto]\n"
+    "       agent-run.py init-local\n"
+    "       agent-run.py finish-local SESSION\n"
     "       agent-run.py park SESSION\n"
     "       agent-run.py accept SESSION [--adr-accept NNNN|<ns>-NNNN]... [--remote R] "
     "[--branch B]\n"
@@ -6351,6 +6356,187 @@ def read_prompt() -> bytes:
     return prompt
 
 
+def local_workflow(at: str | None = None) -> bool:
+    """Only an explicit setting enables local completion; absent origin never
+    downgrades a hosted session. Older projects remain hosted."""
+    try:
+        data = (
+            git_output("show", f"{at}:tools/prism/project.toml")
+            if at
+            else (ROOT / "tools/prism/project.toml").read_bytes()
+        )
+        mode = tomllib.loads(data.decode("utf-8")).get("workflow_mode", "hosted")
+    except (FileNotFoundError, SnapshotFailed):
+        return False
+    except (OSError, ValueError):
+        raise Refused(
+            f"{NAME}: FAIL - cannot read the project's workflow mode"
+        ) from None
+    if not isinstance(mode, str) or mode not in ("local", "hosted"):
+        raise Refused(f"{NAME}: FAIL - workflow_mode must be local or hosted")
+    return mode == "local"
+
+
+def workflow_remote() -> str:
+    if local_workflow():
+        local_checkpoint_tip()
+        return LOCAL_REMOTE
+    return FETCH_REMOTE
+
+
+def local_checkpoint_path() -> Path:
+    """The reserved checkpoint lives inside Git, never at an arbitrary answer path."""
+    raw = git_output("rev-parse", "--absolute-git-dir").decode().strip()
+    git_dir = Path(raw)
+    expected = ROOT / ".git"
+    if (
+        not expected.is_dir()
+        or expected.is_symlink()
+        or not git_dir.is_absolute()
+        or git_dir.resolve() != expected.resolve()
+        or git_dir.stat().st_uid != os.getuid()
+        or (git_dir / "commondir").exists()
+        or (git_dir / "config").is_symlink()
+        or ((git_dir / "worktrees").is_dir() and any((git_dir / "worktrees").iterdir()))
+    ):
+        raise Refused(f"{NAME}: FAIL - the local Git directory is redirected")
+    folder = git_dir / "prism"
+    checkpoint = folder / "checkpoint.git"
+    for path in (folder, checkpoint):
+        if path.is_symlink():
+            raise Refused(
+                f"{NAME}: FAIL - the private checkpoint must not be a symlink"
+            )
+        if path.exists() and (not path.is_dir() or path.stat().st_uid != os.getuid()):
+            raise Refused(
+                f"{NAME}: FAIL - the private checkpoint is not owned by this user"
+            )
+    if checkpoint.exists():
+        for path in checkpoint.rglob("*"):
+            if path.is_symlink() or path.stat().st_uid != os.getuid():
+                raise Refused(
+                    f"{NAME}: FAIL - the private checkpoint contains redirected or foreign files"
+                )
+        if (checkpoint / "commondir").exists() or (
+            checkpoint / "objects/info/alternates"
+        ).exists():
+            raise Refused(
+                f"{NAME}: FAIL - the private checkpoint must not share external Git storage"
+            )
+        code, value = capture(
+            [
+                git_path(),
+                "--git-dir",
+                str(checkpoint),
+                "rev-parse",
+                "--is-bare-repository",
+            ],
+            tool_env(),
+        )
+        if code != 0 or value.strip() != b"true":
+            raise Refused(
+                f"{NAME}: FAIL - the private checkpoint is not a bare repository"
+            )
+    return checkpoint
+
+
+def local_checkpoint_tip(recover: tuple[str, str] | None = None) -> str:
+    """Verify the actual private repository, not merely its tracking ref."""
+    if not local_workflow():
+        raise Refused(f"{NAME}: FAIL - this project is not configured for local work")
+    path = local_checkpoint_path()
+    code, _ = capture(
+        [git_path(), "-C", str(ROOT), "remote", "get-url", FETCH_REMOTE], tool_env()
+    )
+    if code == 0:
+        raise Refused(f"{NAME}: FAIL - local work must not retain a template origin")
+    branch = current_branch()
+    if branch is None or not REMOTE_RE.fullmatch(branch):
+        raise Refused(f"{NAME}: FAIL - local work needs a named branch")
+    if not path.is_dir() or fetch_url(LOCAL_REMOTE) != str(path):
+        raise Refused(f"{NAME}: FAIL - run {WRAPPER} init-local after the setup commit")
+    if push_url(LOCAL_REMOTE) != str(path):
+        raise Refused(f"{NAME}: FAIL - the private checkpoint's push URL was changed")
+    data = (
+        git_output("ls-remote", LOCAL_REMOTE, f"refs/heads/{branch}").decode().split()
+    )
+    if (
+        len(data) != 2
+        or data[1] != f"refs/heads/{branch}"
+        or not HEAD_RE.fullmatch(data[0])
+    ):
+        raise Refused(f"{NAME}: FAIL - the private checkpoint has no verified branch")
+    ref = f"refs/remotes/{LOCAL_REMOTE}/{branch}"
+    tracking = git_output("rev-parse", "--verify", "-q", ref).decode().strip()
+    if tracking != data[0]:
+        if recover != (tracking, data[0]):
+            raise Refused(
+                f"{NAME}: FAIL - the private checkpoint tracking ref is stale or changed"
+            )
+        git_output("fetch", LOCAL_REMOTE)
+        if git_output("rev-parse", "--verify", "-q", ref).decode().strip() != data[0]:
+            raise Refused(
+                f"{NAME}: FAIL - the interrupted checkpoint update could not be recovered"
+            )
+    return data[0]
+
+
+def cmd_init_local(args: Sequence[str]) -> int:
+    """Installer preparation after the setup commit. An existing checkpoint is never
+    advanced here, because that would reset autonomous run counters."""
+    if args:
+        raise Usage
+    if not local_workflow() or not local_workflow("HEAD"):
+        raise Refused(
+            f"{NAME}: FAIL - commit the confirmed local setup before init-local"
+        )
+    ensure_workspace()
+    lock_fd = take_lock()
+    try:
+        if worktree_dirty():
+            raise Refused(f"{NAME}: FAIL - init-local needs a clean setup commit")
+        code, _ = capture(
+            [git_path(), "-C", str(ROOT), "remote", "get-url", FETCH_REMOTE], tool_env()
+        )
+        if code == 0:
+            raise Refused(
+                f"{NAME}: FAIL - finish local make init to remove the template origin"
+            )
+        path = local_checkpoint_path()
+        branch = current_branch()
+        if branch is None or not REMOTE_RE.fullmatch(branch):
+            raise Refused(f"{NAME}: FAIL - init-local needs a named branch")
+        head = git_output("rev-parse", "HEAD").decode().strip()
+        if fetch_url(LOCAL_REMOTE) != str(path) or push_url(LOCAL_REMOTE) != str(path):
+            raise Refused(
+                f"{NAME}: FAIL - the reserved checkpoint URL differs from make init"
+            )
+        if path.exists():
+            tip = local_checkpoint_tip()
+            print(
+                f"{NAME}: private checkpoint already initialized at {tip[:12]}; not advanced"
+            )
+            return EX_OK
+        if any(SESSIONS_DIR.iterdir()):
+            raise Refused(
+                f"{NAME}: FAIL - the private checkpoint is missing after work started; "
+                "operator recovery is required, not a new baseline"
+            )
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        git_output("init", "--bare", f"--initial-branch={branch}", str(path))
+        git_output("push", LOCAL_REMOTE, f"{head}:refs/heads/{branch}")
+        git_output("fetch", LOCAL_REMOTE)
+        git_output("config", f"branch.{branch}.remote", LOCAL_REMOTE)
+        git_output("config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+        local_checkpoint_tip()
+        print(
+            f"{NAME}: private local checkpoint initialized at {head[:12]}; no hosting or user push"
+        )
+        return EX_OK
+    finally:
+        os.close(lock_fd)
+
+
 def ensure_workspace() -> None:
     for path in (PRISM_DIR, SESSIONS_DIR):
         if path.is_symlink():
@@ -6647,6 +6833,13 @@ def cmd_draft(args: Sequence[str]) -> int:
         "schema": STATE_SCHEMA,
         "id": sid,
         "repo": ROOT.name,
+        "workflow_mode": "local" if local_workflow(head) else "hosted",
+        "local_checkpoint": {
+            "path": str(local_checkpoint_path()),
+            "tip": local_checkpoint_tip(),
+        }
+        if local_workflow(head)
+        else None,
         "created_at": now(),
         "head_start": head,
         "phase": "drafted",
@@ -7833,7 +8026,7 @@ def guard_policy(check_remote: bool = False) -> Any:
     try:
         policy = mod.load_policy(
             ROOT,
-            FETCH_REMOTE,
+            workflow_remote(),
             branch,
             check_remote=check_remote and env is not None,
             remote_env=env,
@@ -8251,7 +8444,7 @@ def cmd_resume(args: Sequence[str]) -> int:
             raise Refused(f"{NAME}: FAIL - {problem}")
     try:
         sig_sha, signer = verify_signature(
-            request, FETCH_REMOTE, current_branch() or ""
+            request, workflow_remote(), current_branch() or ""
         )
     except (ReceiptRefused, SnapshotFailed) as exc:
         raise Refused(
@@ -13958,12 +14151,14 @@ def tracked_upstream() -> tuple[str, str]:
     branch = current_branch()
     if branch is None:
         raise SnapshotFailed
+    if local_workflow():
+        return LOCAL_REMOTE, branch
     try:
         remote = (
             git_output("config", "--get", f"branch.{branch}.remote").decode().strip()
         )
     except SnapshotFailed:
-        remote = "origin"
+        remote = FETCH_REMOTE
     return remote, branch
 
 
@@ -13979,7 +14174,7 @@ def read_approvers(remote: str, branch: str, at: str | None = None) -> bytes:
     except SnapshotFailed:
         raise ReceiptRefused(
             f"no approvers: {APPROVERS_PATH} is not at {where}. Add your key and push "
-            'it by hand: docs/SETUP.md "The approval key"'
+            'it by hand: INSTALL.md "The approval key"'
         ) from None
     keys = 0
     for line in data.decode("ascii", "replace").splitlines():
@@ -13993,7 +14188,7 @@ def read_approvers(remote: str, branch: str, at: str | None = None) -> bytes:
     if not keys:
         raise ReceiptRefused(
             f"no approvers: {APPROVERS_PATH} at {where} holds no key. Add yours and "
-            'push it by hand: docs/SETUP.md "The approval key"'
+            'push it by hand: INSTALL.md "The approval key"'
         )
     return data
 
@@ -14061,7 +14256,7 @@ def verify_signature(
 
 def sign_env() -> dict[str, str]:
     """The fixed PATH, and no agent socket or askpass: ssh-keygen signs with a key an
-    agent holds and no prompt (docs/SETUP.md "The approval key"), so only the passphrase
+    agent holds and no prompt (INSTALL.md "The approval key"), so only the passphrase
     typed on the human's terminal can sign (ADR-0032)."""
     return {
         "PATH": os.defpath,
@@ -16761,6 +16956,19 @@ def close_locked(sid: str, mode: str, value: str | None, adrs: Sequence[str]) ->
     write_atomic(folder / "ledger-line.json", line + b"\n")
     # close reads the ADRs to accept from here, so none is typed by the human (ADR-0032).
     write_atomic(folder / "adr-accept.txt", "".join(f"{a}\n" for a in adrs).encode())
+    state["close_draft"] = {
+        "ledger_sha256": hashlib.sha256(line + b"\n").hexdigest(),
+        "roadmap_sha256": hashlib.sha256(change_bytes(ops)).hexdigest(),
+        "adrs_sha256": hashlib.sha256(
+            "".join(f"{a}\n" for a in adrs).encode()
+        ).hexdigest(),
+        "report_sha256": hashlib.sha256(
+            (session / "report.md").read_bytes()
+        ).hexdigest(),
+        "gates_sha256": gates_digest(state),
+        "judge_sha256": hashlib.sha256(judge_record_path(sid).read_bytes()).hexdigest(),
+    }
+    write_json(session / "state.json", state)
     block = end_block(sid, state, adrs)
     write_atomic(folder / "end-block.md", ("\n".join(block) + "\n").encode("utf-8"))
     append_event(session, "close_drafted", f"{len(ops)} ROADMAP operations")
@@ -16790,24 +16998,32 @@ def end_block(sid: str, state: Mapping[str, object], adrs: Sequence[str]) -> lis
         for adr in proposed_adrs(str(state.get("head_start")), str(impl.get("commit")))
         if adr not in adrs
     ]
+    local = state.get("workflow_mode") == "local"
+    command = "finish-local" if local else "close"
     lines = [
         "## Close the cycle",
         "",
         "From the checkout, once the review is done, the human runs this one command:",
         "",
         "```sh",
-        f"{WRAPPER} close {sid}",
+        f"{WRAPPER} {command} {sid}",
         "```",
         "",
         f"It accepts ADR {', '.join(adrs)}." if adrs else "It accepts no ADR.",
     ]
     if proposed:
         lines.append(f"ADR {', '.join(proposed)} stays proposed.")
-    lines.append(
-        "It shows every byte of the accept, signs it with the approval key, commits the "
-        "bookkeeping, then pushes, which may ask for the push key's own passphrase. Run "
-        "again, it goes on where it stopped."
-    )
+    if local:
+        lines.append(
+            "It shows the local completion, asks for confirmation, commits the generated "
+            "bookkeeping and advances the private checkpoint. No signing key or push is needed."
+        )
+    else:
+        lines.append(
+            "It shows every byte of the accept, signs it with the approval key, commits the "
+            "bookkeeping, then pushes, which may ask for the push key's own passphrase. Run "
+            "again, it goes on where it stopped."
+        )
     return lines
 
 
@@ -16874,6 +17090,285 @@ def accept_signed(sid: str) -> bool:
     except (ReceiptRefused, SnapshotFailed):
         return False
     return True
+
+
+def local_finish_material(
+    sid: str, table: Table
+) -> tuple[JsonObject, str, dict[str, bytes], bytes]:
+    """Validate completed work and bind every mutable input to the local preview."""
+    state = read_state(sid)
+    if state.get("schema") != STATE_SCHEMA or state.get("phase") not in (
+        "reported",
+        "accepted",
+        "closed_local",
+    ):
+        raise ReceiptRefused("this session has no completed report")
+    base = str(state.get("head_start") or "")
+    if (
+        state.get("workflow_mode") != "local"
+        or not local_workflow(base)
+        or not local_workflow()
+    ):
+        raise ReceiptRefused("local completion was not bound when this session started")
+    if worktree_dirty():
+        raise ReceiptRefused("the worktree is dirty")
+    red = gates_red(state)
+    if red:
+        raise ReceiptRefused(f"a gate is not green: {', '.join(red)}")
+    commit = str(as_dict(state.get("implementation")).get("commit") or "")
+    if not HEAD_RE.fullmatch(commit):
+        raise ReceiptRefused("there is no completed commit")
+    problem = accept_table_problem(state, table) or accept_review_problem(
+        sid, state, commit
+    )
+    if problem:
+        raise ReceiptRefused(problem)
+    approved_screen_sha(sid, state)
+    receipt = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")
+    prompt = (session_dir(sid) / "prompt2.md").read_bytes()
+    if (
+        receipt["session"] != sid
+        or receipt["repo"] != repo_text()
+        or receipt["head"] != base
+        or receipt["prompt_sha256"] != hashlib.sha256(prompt).hexdigest()
+    ):
+        raise ReceiptRefused("the approved implementation receipt or prompt changed")
+    judge, change, line = close_inputs(sid)
+    adrs = close_adrs(sid)
+    if adrs:
+        raise ReceiptRefused(
+            "finish-local does not accept ADRs: draft the close again without "
+            "--adr-accept, and accept decisions separately before a later cycle"
+        )
+    folder = close_dir(sid)
+    report = (session_dir(sid) / "report.md").read_bytes()
+    checks = {
+        "ledger_sha256": hashlib.sha256(line.encode("ascii") + b"\n").hexdigest(),
+        "roadmap_sha256": hashlib.sha256(change).hexdigest(),
+        "adrs_sha256": hashlib.sha256(
+            (folder / "adr-accept.txt").read_bytes()
+        ).hexdigest(),
+        "report_sha256": hashlib.sha256(report).hexdigest(),
+        "gates_sha256": gates_digest(state),
+        "judge_sha256": hashlib.sha256(judge).hexdigest(),
+    }
+    if checks != as_dict(state.get("close_draft")):
+        raise ReceiptRefused("the report, gates or generated close draft changed")
+    contents = bookkeeping_contents(commit, adrs, parse_change(change), line)
+    tree = bookkeeping_tree(commit, contents)
+    head = git_output("rev-parse", "HEAD").decode().strip()
+    done = as_dict(state.get("bookkeeping"))
+    if head != commit:
+        problem = bookkeeping_shape(commit, head, sid, adrs)
+        if problem or git_output("rev-parse", "HEAD^{tree}").decode().strip() != tree:
+            raise ReceiptRefused(problem or "the bookkeeping contents changed")
+        if done and done.get("commit") != head:
+            raise ReceiptRefused("the recorded bookkeeping commit changed")
+    elif done:
+        raise ReceiptRefused("the recorded bookkeeping commit is not HEAD")
+    if not is_ancestor(base, commit):
+        raise ReceiptRefused("the completed commit is not based on the approved HEAD")
+    progress = as_dict(state.get("local_finish"))
+    recover: tuple[str, str] | None = None
+    if progress.get("confirmed") is True and head != commit:
+        saved = read_private(
+            folder / "local-confirmation.json", "missing local confirmation"
+        )
+        if hashlib.sha256(saved).hexdigest() != progress.get("preview_sha256"):
+            raise ReceiptRefused("the recorded local confirmation changed")
+        try:
+            previous = json.loads(saved)
+        except ValueError:
+            raise ReceiptRefused(
+                "the recorded local confirmation is not JSON"
+            ) from None
+        if not isinstance(previous, dict) or any(
+            previous.get(key) != value
+            for key, value in {
+                "session": sid,
+                "repo": repo_text(),
+                "commit": commit,
+                "bookkeeping_tree": tree,
+                "report_sha256": checks["report_sha256"],
+                "gates_sha256": checks["gates_sha256"],
+            }.items()
+        ):
+            raise ReceiptRefused(
+                "the pending confirmation names different completed work"
+            )
+        old = previous.get("checkpoint")
+        if (
+            not isinstance(old, str)
+            or not HEAD_RE.fullmatch(old)
+            or old != progress.get("checkpoint_before")
+        ):
+            raise ReceiptRefused("the pending confirmation names another checkpoint")
+        recover = old, head
+    tip = local_checkpoint_tip(recover)
+    checkpoint = as_dict(state.get("local_checkpoint"))
+    if checkpoint.get("path") != str(local_checkpoint_path()) or (
+        checkpoint.get("tip") != tip
+        and not (tip == head and progress.get("confirmed") is True)
+    ):
+        raise ReceiptRefused(
+            "the checkpoint identity changed since this session started"
+        )
+    if not is_ancestor(tip, base) and not (
+        tip == head and progress.get("confirmed") is True
+    ):
+        raise ReceiptRefused("the private checkpoint moved beyond this session's base")
+    payload = {
+        "v": 1,
+        "mode": "local-unsigned",
+        "session": sid,
+        "repo": repo_text(),
+        "base": base,
+        "commit": commit,
+        "bookkeeping_tree": tree,
+        "checkpoint": tip,
+        "report_sha256": checks["report_sha256"],
+        "gates_sha256": checks["gates_sha256"],
+        "prompt2_receipt_sha256": hashlib.sha256(
+            read_receipt(sid, "prompt2")
+        ).hexdigest(),
+        "judge_sha256": hashlib.sha256(judge).hexdigest(),
+        "roadmap_change": change.decode("ascii"),
+        "ledger_line": line,
+        "adr_accept": adrs,
+        "post_commit_checks": ["make secrets-history", "make deploy"],
+    }
+    data = (
+        json.dumps(payload, sort_keys=True, ensure_ascii=True, indent=2) + "\n"
+    ).encode("ascii")
+    return state, head, contents, data
+
+
+def human_local_confirmation(data: bytes, action: str) -> None:
+    """A terminal acknowledgement, explicitly not a cryptographic signature."""
+    if not os.isatty(0):
+        raise ReceiptRefused("local confirmation needs the human's terminal")
+    print(shown(data), end="")
+    code = secrets.token_hex(3)
+    print(f"Type the code {code} to {action}: ", end="", flush=True)
+    if sys.stdin.readline().strip() != code:
+        raise ReceiptRefused(
+            "the local confirmation did not match; nothing was accepted"
+        )
+
+
+def cmd_finish_local(args: Sequence[str]) -> int:
+    """Human local completion; autonomous bookkeeping never advances the checkpoint."""
+    if len(args) != 1 or not ID_RE.fullmatch(args[0]):
+        raise Usage
+    sid = args[0]
+    if not os.isatty(0):
+        raise Refused(f"{NAME}: FAIL - finish-local needs the human's terminal")
+    if not local_workflow():
+        raise Refused(
+            f"{NAME}: FAIL - finish-local is only for confirmed local projects"
+        )
+    table = load_table()
+    ensure_workspace()
+    lock_fd = take_lock()
+    try:
+        state, head, contents, data = local_finish_material(sid, table)
+        if (
+            state.get("phase") == "closed_local"
+            and as_dict(state.get("local_finish")).get("complete") is True
+            and as_dict(state.get("bookkeeping")).get("commit") == head
+            and local_checkpoint_tip() == head
+        ):
+            print(f"{NAME}: session {sid}: already completed locally, unsigned")
+            return EX_OK
+        human_local_confirmation(data, "finish locally without signing or publishing")
+        again, fresh_head, fresh_contents, fresh_data = local_finish_material(
+            sid, table
+        )
+        if fresh_data != data or fresh_head != head or fresh_contents != contents:
+            raise ReceiptRefused("the completion changed while it was being reviewed")
+        state = again
+        old_tip = local_checkpoint_tip()
+        state["local_finish"] = {
+            "confirmed": True,
+            "complete": False,
+            "preview_sha256": hashlib.sha256(data).hexdigest(),
+            "checkpoint_before": old_tip,
+            "at": now(),
+        }
+        write_atomic(close_dir(sid) / "local-confirmation.json", data)
+        write_json(session_dir(sid) / "state.json", state)
+        commit = str(as_dict(state.get("implementation")).get("commit"))
+        if head == commit:
+            code, detail = commit_bookkeeping(sid, state, table, contents)
+            if code != EX_OK:
+                raise ReceiptRefused(f"the bookkeeping hook failed: {detail}")
+            head = git_output("rev-parse", "HEAD").decode().strip()
+        if git_output("rev-parse", "HEAD^{tree}").decode().strip() != bookkeeping_tree(
+            commit, contents
+        ):
+            raise ReceiptRefused("the bookkeeping tree differs from the confirmed one")
+        branch = current_branch()
+        if branch is None:
+            raise ReceiptRefused("HEAD is no longer on a branch")
+        if not is_ancestor(old_tip, head):
+            raise ReceiptRefused("the local checkpoint cannot move backwards")
+        history_log = session_dir(sid) / "gates/local-secrets-history.log"
+        deploy_log = session_dir(sid) / "gates/local-deploy.log"
+        create_empty(history_log)
+        if (
+            run_logged(
+                ["make", "secrets-history"], history_log, tool_env(), GATE_TIMEOUT_S
+            )
+            != 0
+        ):
+            raise ReceiptRefused("post-bookkeeping make secrets-history is red")
+        create_empty(deploy_log)
+        if run_logged(
+            ["make", "deploy"], deploy_log, tool_env(), GATE_TIMEOUT_S
+        ) != 0 or not deploy_line_ok(deploy_log):
+            raise ReceiptRefused(
+                "post-bookkeeping make deploy did not report deploy: OK"
+            )
+        _, checked_head, checked_contents, _ = local_finish_material(sid, table)
+        if checked_head != head or checked_contents != contents:
+            raise ReceiptRefused(
+                "completed work changed during the post-bookkeeping checks"
+            )
+        if old_tip != head:
+            git_output(
+                "push",
+                f"--force-with-lease=refs/heads/{branch}:{old_tip}",
+                LOCAL_REMOTE,
+                f"{head}:refs/heads/{branch}",
+            )
+            git_output("fetch", LOCAL_REMOTE)
+        if local_checkpoint_tip() != head:
+            raise ReceiptRefused("the private checkpoint did not record the completion")
+        state = read_state(sid)
+        state["ledger_written"] = True
+        state["stamped"] = bool(parse_change(close_inputs(sid)[1]))
+        done = as_dict(state.get("bookkeeping"))
+        state["bookkeeping"] = {
+            "commit": head,
+            "at": now(),
+            "by": done.get("by") or "human_local",
+        }
+        progress = as_dict(state.get("local_finish"))
+        progress.update({"complete": True, "checkpoint_after": head})
+        state["local_finish"] = progress
+        state["phase"] = "closed_local"
+        write_json(session_dir(sid) / "state.json", state)
+        append_event(
+            session_dir(sid), "closed_local", f"human confirmed, unsigned {head}"
+        )
+        print(
+            f"{NAME}: completed session {sid} locally, unsigned, at {head[:12]}; nothing published"
+        )
+        return EX_OK
+    except (ReceiptRefused, SnapshotFailed, OSError) as exc:
+        raise Refused(f"{NAME}: FAIL - local completion refused: {exc}") from None
+    finally:
+        os.close(lock_fd)
 
 
 def cmd_close(args: Sequence[str]) -> int:
@@ -17184,10 +17679,13 @@ def fetch_position(remote: str) -> str:
 
 
 def fetch_locked() -> int:
-    url = fetch_url(FETCH_REMOTE)
-    shared = url == push_url(FETCH_REMOTE)
+    remote = workflow_remote()
+    if remote == LOCAL_REMOTE:
+        local_checkpoint_tip()
+    url = fetch_url(remote)
+    shared = url == push_url(remote)
     code, out = capture(
-        [git_path(), "-C", str(ROOT), "fetch", FETCH_REMOTE],
+        [git_path(), "-C", str(ROOT), "fetch", remote],
         fetch_env(),
         FETCH_TIMEOUT_S,
         merge=True,
@@ -17206,8 +17704,8 @@ def fetch_locked() -> int:
             f"upstream. A read-only key lets it run with no terminal: {FETCH_HELP}"
         )
         return EX_NOT_OK
-    print(f"{NAME}: fetch OK - {fetch_position(FETCH_REMOTE)}")
-    if shared:
+    print(f"{NAME}: fetch OK - {fetch_position(remote)}")
+    if shared and remote != LOCAL_REMOTE:
         print(
             f"{NAME}: note - {FETCH_REMOTE} fetches and pushes through one URL, so no "
             f"read-only key is in use: {FETCH_HELP}"
@@ -18225,7 +18723,7 @@ def check_requirements(
         else:
             warn.append(
                 f"{missing}; it is checked only when a change selects that self-test, "
-                "whose accept is then blocked until it runs (docs/SETUP.md)"
+                "whose accept is then blocked until it runs (INSTALL.md)"
             )
 
 
@@ -18252,7 +18750,7 @@ def check_developer(
         say.append(f"{CHECK_NAME}: approvers: a key is at {remote}/{branch}")
     except (ReceiptRefused, SnapshotFailed, OSError):
         warn.append(
-            'no approval key at the upstream ref, so a push refuses: docs/SETUP.md "The '
+            'no approval key at the upstream ref, so a push refuses: INSTALL.md "The '
             'approval key"'
         )
 
@@ -18369,6 +18867,8 @@ def run(argv: Sequence[str]) -> int:
         print(USAGE)
         return EX_OK
     handlers = {
+        "init-local": cmd_init_local,
+        "finish-local": cmd_finish_local,
         "recommend": cmd_recommend,
         "self-tests": cmd_self_tests,
         "draft": cmd_draft,

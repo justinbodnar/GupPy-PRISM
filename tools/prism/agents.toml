@@ -469,7 +469,7 @@ max_budget_usd = 10.0
 [[self_tests]]
 name = "structure"
 argv = ["tools/prism/structure-gate-test.sh"]
-baseline = 290
+baseline = 295
 timeout_s = 1800
 covers = [
   "AGENTS.md",
@@ -477,7 +477,7 @@ covers = [
   "docs/DOWNSTREAM.md",
   "docs/GATES.md",
   "docs/ROADMAP.md",
-  "docs/SETUP.md",
+  "INSTALL.md",
   "docs/adr/README.md",
   "docs/adr/template.md",
 ]
@@ -591,7 +591,7 @@ covers = [
   "AGENTS.md",
   "PRISM.md",
   "docs/DOWNSTREAM.md",
-  "docs/SETUP.md",
+  "INSTALL.md",
   "docs/adr/README.md",
 ]
 
@@ -604,21 +604,21 @@ covers = [
   ".github/workflows/verify.yml",
   "AGENTS.md",
   "PRISM.md",
-  "docs/SETUP.md",
+  "INSTALL.md",
   "docs/adr/README.md",
 ]
 
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1824
+baseline = 1847
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
   ".github/workflows/verify.yml",
   "AGENTS.md",
   "docs/AGENT-REFERENCE.md",
-  "docs/SETUP.md",
+  "INSTALL.md",
   "docs/adr/0031-ci-for-a-hand-closed-session.md",
   "docs/adr/0032-the-close-in-one-command.md",
   "docs/adr/README.md",
@@ -661,7 +661,7 @@ name = "init"
 argv = ["tools/prism/init-gate-test.sh"]
 # Case 02w runs ssh-keygen -l on synthetic public halves, as an oracle for init's check.
 requires = "/usr/bin/ssh-keygen"
-baseline = 223
+baseline = 228
 timeout_s = 1800
 # Its fixture is HEAD's tree through git archive, with only what differs from HEAD laid
 # over it, so it reads every tools/prism/ file through git (the map), and the rest of the
@@ -671,7 +671,6 @@ covers = [
   "README.md",
   "docs/AGENT-REFERENCE.md",
   "docs/DOWNSTREAM.md",
-  "docs/SETUP.md",
   "docs/adr/0034-public-release-onboarding.md",
   "docs/adr/README.md",
 ]

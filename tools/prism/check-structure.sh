@@ -129,7 +129,7 @@ fi
 #    derives the ledger's name from origin but never checks that anything agrees.
 #    Each clause lists its own errors, so `make structure` is a rename's worklist.
 IDENTITY="tools/prism/project.toml"
-ID_KEYS=(repo maintainer copyright_holder dev_host dev_checkout chrome_profile inherited_names adr_namespace adr_migrated)
+ID_KEYS=(repo maintainer copyright_holder dev_host dev_checkout chrome_profile inherited_names adr_namespace adr_migrated workflow_mode)
 # Keys rule 8a lets be empty: the template's ADR namespace and migration (ADR-0046).
 MAY_BE_EMPTY=" adr_namespace adr_migrated "
 declare -A ID=()
@@ -175,11 +175,17 @@ else
     fi
   done <"$IDENTITY"
   for k in "${ID_KEYS[@]}"; do
+    # Older copies predate local mode and retain hosted behavior.
+    [ "$k" = workflow_mode ] && [ -z "${ID[$k]+set}" ] && continue
     if [ -z "${ID[$k]+set}" ] && ! grep -qE "^${k} = " "$IDENTITY"; then
       err "${IDENTITY} is missing the key '${k}' (ADR-0016)"
       ID_OK=0
     fi
   done
+  if [ -n "${ID[workflow_mode]+set}" ] && [[ "${ID[workflow_mode]}" != local && "${ID[workflow_mode]}" != hosted ]]; then
+    err "${IDENTITY}: workflow_mode must be local or hosted"
+    ID_OK=0
+  fi
   # Rule 7's character class: these become part of commands and whole-word scans.
   for k in repo dev_host; do
     if [ -n "${ID[$k]:-}" ] && ! [[ "${ID[$k]}" =~ ^[A-Za-z0-9._-]+$ ]]; then
@@ -212,7 +218,11 @@ if [ "$ID_OK" -eq 1 ]; then
   if [ "$(git rev-parse --show-toplevel 2>/dev/null || true)" = "$(pwd -P)" ]; then
     IN_GIT=1
     ORIGIN_URL="$(git remote get-url origin 2>/dev/null || true)"
-    if [ -z "$ORIGIN_URL" ]; then
+    if [ "${ID[workflow_mode]:-hosted}" = local ]; then
+      if [ -n "$ORIGIN_URL" ]; then
+        err "local-only setup must not retain an origin remote; finish make init before working"
+      fi
+    elif [ -z "$ORIGIN_URL" ]; then
       err "this repository has no origin remote; the ledger's name comes from it (ledger/README.md, ADR-0016)"
     else
       # git's scp-like [user@]host:path, with no slash before the first colon, names
@@ -309,7 +319,7 @@ if [ "$ID_OK" -eq 1 ]; then
 
   # 8j. Every project.toml placeholder in the docs is a real key, so a typo cannot
   #     reach a prompt. Other <...> text in these docs is not a key.
-  for f in ORCHESTRATOR.md PRISM.md docs/DOWNSTREAM.md docs/SETUP.md; do
+  for f in ORCHESTRATOR.md PRISM.md docs/DOWNSTREAM.md INSTALL.md; do
     [ -f "$f" ] || continue
     while IFS= read -r token; do
       k="${token#<}"
@@ -507,6 +517,10 @@ if [ "$ID_OK" -eq 1 ]; then
           elif [ "$t" = "![${REPO}](docs/${DIST}-logo.png)" ] && [ -f "docs/${DIST}-logo.png" ]; then
             t=""
           elif [ "$t" = "Created by ${ID[maintainer]}." ]; then
+            t=""
+          elif [ "$t" = 'git clone https://github.com/justinbodnar/Gup''Py-PRISM.git my-project' ]; then
+            # Only the exact public template bootstrap command, also in copies.
+            # Adjacent literals keep this rule's own source out of the name scan.
             t=""
           fi
           ;;

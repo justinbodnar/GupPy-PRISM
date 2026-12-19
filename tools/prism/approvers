@@ -5,7 +5,7 @@
 # hand. The template ships with no key. `make init` writes the new owner's key from the
 # approval_key answer in INSTALL.md, and no signature verifies until a key is pushed:
 #
-#   docs/SETUP.md "The approval key"
+#   INSTALL.md "The approval key"
 #
 # One line per key, in exactly this form:
 #

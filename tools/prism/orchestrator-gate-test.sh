@@ -14,7 +14,7 @@
 # starts and no model is called. A scripted Orchestrator runs the loop's commands, and a
 # pty stands in for the human at `approve`. Signing keys are throwaway, and a push only
 # ever reaches a bare repo in the temp dir. Fixtures are temp git repos holding copies of
-# the runner and the real table. Bubblewrap cases cannot nest (docs/SETUP.md "Self-tests
+# the runner and the real table. Bubblewrap cases cannot nest (INSTALL.md "Self-tests
 # under a sandbox"), so run this directly on the host. No case skips.
 #
 # Safety by construction:
@@ -453,7 +453,7 @@ if ! [[ "$CLAUDE_STUB_VERSION" =~ $DOTTED_VERSION ]]; then
 fi
 if ! bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
   --unshare-pid --new-session --die-with-parent -- true 2>/dev/null; then
-  echo "$SELF_NAME: bwrap cannot start here. Its cases cannot nest: run this directly on the host (docs/SETUP.md \"Self-tests under a sandbox\")" >&2
+  echo "$SELF_NAME: bwrap cannot start here. Its cases cannot nest: run this directly on the host (INSTALL.md \"Self-tests under a sandbox\")" >&2
   exit 1
 fi
 
@@ -2747,9 +2747,9 @@ doc_has "09j only in the three cases" "You ask the human only in the three cases
 doc_has "09k never decides or recommends" "You never make or recommend an implementation decision, to the human or to planners."
 doc_has "09l a neutral question" "as a neutral question: what must be decided and what binds it, with no preference, default, ranking or lone candidate."
 doc_has "09m steps 6-12 are not narrowed" "This does not narrow Steps 6-12: you still compare, choose, combine, reject and change plans with your reasoning, because there you judge decisions planners made and justified, and a plan's question that falls in one of the three cases reaches the human in the plan's words, with no answer of your own."
-doc_has "09n Step 2 keeps its fetch" 'Check the checkout: `git status -sb`, then `git fetch origin`.'
-doc_has "09o Step 2 runs it through the verb" 'Run that fetch as `agent-run fetch`, which is `git fetch origin` with every prompt off and a time limit'
-doc_has "09p Step 2 still goes on after a failed fetch" 'A fetch that needs a passphrase fails without a terminal; say so and go on, because the push inside `agent-run close` has a lease that refuses a moved upstream.'
+doc_has "09n Step 2 keeps its fetch" 'Check the checkout: `git status -sb`, then `agent-run fetch`.'
+doc_has "09o Step 2 runs it through the verb" 'In local mode this reads the private checkpoint without network access.'
+doc_has "09p Step 2 still goes on after a failed fetch" 'For hosted mode: a fetch that needs a passphrase fails without a terminal; say so and go on, because the push inside `agent-run close` has a lease that refuses a moved upstream.'
 doc_has "09q Step 2 asks only in the three cases" 'Ask the human nothing here outside the three cases; an open implementation question goes into Prompt #1 as a neutral question (Step 4).'
 doc_has "09r Step 4 takes the open questions" 'Every open implementation question goes in as a neutral question. This prompt must:'
 doc_has "09s Step 5 relays the warning" 'If `start` prints a WARNING about other agent processes, say so in one line; the run goes on.'
@@ -2834,7 +2834,7 @@ expect_rc "11a --help lists fetch" 0 "agent-run.py fetch"
 ar fetch
 expect_rc "11b nothing new: fetched" 0 "agent-run: fetch OK - origin/$BRANCH: 0 behind, 0 ahead"
 says "11c one URL for both is noted" "fetches and pushes through one URL, so no read-only key is in use"
-says "11d and it says where to look" 'docs/SETUP.md "The read-only fetch key"'
+says "11d and it says where to look" 'INSTALL.md "The read-only fetch key"'
 head_before="$(git -C "$FX" rev-parse HEAD)"
 remote_advances
 ar fetch

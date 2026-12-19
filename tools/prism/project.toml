@@ -1,7 +1,7 @@
 # tools/prism/project.toml - this project's names and hosts (ADR-0016).
 # The one file a downstream copy or a new dev machine edits (docs/DOWNSTREAM.md).
 # Read by tools/prism/check-structure.sh, the structure stage of `make verify`.
-# In ORCHESTRATOR.md, PRISM.md, docs/DOWNSTREAM.md and docs/SETUP.md, `<key>` stands
+# In ORCHESTRATOR.md, PRISM.md, docs/DOWNSTREAM.md and INSTALL.md, `<key>` stands
 # for a key's value here. Approval-gated (AGENTS.md stop-and-ask #4).
 #
 # Committed, so nothing secret goes here: no credential, token, email address or
@@ -24,7 +24,7 @@ maintainer = "Justin Bodnar"
 # (ADR-0018). Read docs/DOWNSTREAM.md "The license" before changing this in a copy.
 copyright_holder = "Red Square Studios LLC"
 
-# The LAN dev server, where agents run, and the repository's path on it. The template
+# The machine where agents run, and the repository's path on it. The template
 # ships a placeholder host: `make init` sets this host's name, or answer dev_host in
 # INSTALL.md.
 dev_host = "your-dev-host"

@@ -1,6 +1,6 @@
-# Downstream checklist
+# Advanced project maintenance
 
-How to turn a copy of this base repo into its own project, or move it to another machine. `tools/prism/project.toml` holds the project's names and hosts, so a move edits that file and a rename edits the short list below (ADR-0016). [`docs/SETUP.md`](SETUP.md) is what any dev host needs; this file is only what differs for a copy or a move.
+Advanced reference for maintaining an existing project: template updates, ADR migration, manual multi-module renames and moving a checkout. `tools/prism/project.toml` holds its identity metadata (ADR-0016). Ordinary installation is handled entirely by INSTALL.md; none of this maintenance checklist is an extra quickstart step.
 
 `make structure` checks the result and lists every remaining error in one run, so use it as your worklist.
 
@@ -8,7 +8,7 @@ In this file, `<new-repo>` is the new repository and folder name, and `<new-dist
 
 ## Rename a copy
 
-**Scripted:** a new copy runs [`INSTALL.md`](../INSTALL.md). Its agent asks the human the questions, and `make init` does steps 2 to 8 below from the answers, all but step 4's rewrite of the prose: the names, the module and its ADR, the ledger, plus the ROADMAP, `[developer]`, `[reviewer]`, `tools/prism/approvers` and the origin remote. Each step is idempotent, and it shows every value before it writes. It does not run `uv lock`, which needs the network, so step 5's `uv lock` and `make dev` come after it. The list below is what it does, and stays the way to do it by hand, for a copy with more than one module.
+**Scripted:** a new copy runs [`INSTALL.md`](../INSTALL.md), which contains the complete guided setup. Its agent asks the human the questions, and `make init` does steps 2 to 8 below from the answers, all but step 4's rewrite of the prose: the names, the module and its ADR, the ledger, plus the ROADMAP, `[developer]`, `[reviewer]`, `tools/prism/approvers` and the origin remote. Each step is idempotent, and it shows every value before it writes. It does not run `uv lock`, which needs the network, so step 5's `uv lock` and `make dev` come after it. The list below is what it does, and stays the way to do it by hand, for a copy with more than one module.
 
 **A remote not on GitHub** (ADR-0040). `make init` also takes the scp-like `[user@]host:path`, `ssh://`, `https://`, `file://` and absolute-path forms, when the last path segment without `.git` is the repository's name, and it writes the remote as given, as `remote.origin.url` with no `pushurl`. It still refuses an `ext::` or other `<transport>::` form, a leading `-`, a password or token in the URL, and control characters. The push and fetch key aliases are GitHub's, so `push_key` and `fetch_key = true` are refused for such a remote, and so is CI: `agent-run ci` reports "no CI to read" (exit 6), so init's last steps leave out the CI token.
 
@@ -17,10 +17,10 @@ In this file, `<new-repo>` is the new repository and folder name, and `<new-dist
    ```sh
    git clone <template-url> <new-repo>
    cd <new-repo>
-   git remote set-url origin <new-url>
+   # Choose local-only or a hosted URL in INSTALL.md.
    ```
 
-   Then run the per-clone commands in [`docs/SETUP.md`](SETUP.md) step 4, from `make hooks` on. Its earlier steps cover a host that lacks the tools.
+   Then let the agent run [`INSTALL.md`](../INSTALL.md) through its preview and verification. Its default local mode needs no external remote or user push; choose hosting only if wanted.
 
    If you move an existing folder instead, run `rm -rf .venv .codegraph` first, then `make dev`. The scripts in a moved `.venv` hold the old absolute path and fail with `bad interpreter`.
 
@@ -221,15 +221,15 @@ A copy keeps MIT and the existing notice unless it chooses otherwise. MIT requir
 ## Move to a new dev machine
 
 1. Set `dev_host` and `dev_checkout` in `tools/prism/project.toml`, and `chrome_profile` if the browser's profile differs there. The last segment of `dev_checkout` must stay the repository's name.
-2. Follow [`docs/SETUP.md`](SETUP.md) from the top. It ends with `make doctor`, which names anything still missing.
+2. Follow [`INSTALL.md`](../INSTALL.md) from the top. It checks the tools and existing project configuration. Do not reinitialize a finished project with new answers merely because it moved.
 
 Nothing else outside history names the dev host, and rule 9 keeps it that way.
 
 ## What a project adds on a new machine
 
-`docs/SETUP.md` names no project, so a copy inherits it unchanged. On top of it, a project:
+`INSTALL.md` names no project, so a copy inherits it unchanged. On top of it, a project:
 
-- **Adds its own tools:** a row and a step in SETUP.md, and an entry in the tables in `tools/prism/doctor-check.py`. Both need approval.
-- **Keeps its own pins:** a bump edits the `Makefile`, `.github/workflows/verify.yml` and SETUP.md's block for that tool. `make doctor` reports a block left behind.
+- **Adds its own tools:** a row and a step in INSTALL.md, and an entry in the tables in `tools/prism/doctor-check.py`. Both need approval.
+- **Keeps its own pins:** a bump edits the `Makefile`, `.github/workflows/verify.yml` and INSTALL.md's block for that tool. `make doctor` reports a block left behind.
 - **With `ui = true`, installs the browser build** and records its sha256 for that machine's architecture (ADR-0013).
 - **With `target = true`, sets the `pass_env` variables** in that machine's environment, never in the repo (ADR-0014). `make doctor` does not check them.

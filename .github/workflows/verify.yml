@@ -44,7 +44,7 @@ jobs:
       - name: Install markdownlint-cli2 0.23.3 (pinned; the markdown stage rejects any other version)
         run: npm install --global --prefix "$HOME/.npm-global" --ignore-scripts --no-audit --no-fund markdownlint-cli2@0.23.3
       # The image ships pipx (1.17.10) but not uv. A dev host installs uv from
-      # the checksum-verified release tarball instead (docs/SETUP.md, ADR-0017);
+      # the checksum-verified release tarball instead (INSTALL.md, ADR-0017);
       # `make dev` rejects any uv version but UV_VERSION in the
       # Makefile, then syncs .venv from the committed, hashed uv.lock
       # (--locked fails if it is stale), exactly as on the dev host.

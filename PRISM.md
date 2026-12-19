@@ -1,6 +1,6 @@
 # PRISM
 
-**PRISM** = Programmable Repo Intelligence & Safety Mesh.
+**PRISM** = Programmable Repository Intelligence and Security Mesh.
 
 The Python reference implementation of PRISM is a base repo that downstream Python projects copy to get a queryable, gated development workflow (code-graph navigation + ADR-as-data + enforced module boundaries + a pre-commit gate) instead of a README-driven one where architecture rules live in prose and agents must remember them. It is the Python sibling of ForgeKit-PRISM (PHP/Symfony).
 
@@ -125,7 +125,7 @@ You SSH into the dev host and type the task into the agent: "Add function X to m
 ├── docs/
 │   ├── ROADMAP.md        ← authoritative build plan (human-approved edits)
 │   ├── DOWNSTREAM.md     ← checklist for renaming a copy or moving to a new machine
-│   ├── SETUP.md          ← dev-host bootstrap: every tool, pinned and verified
+│   ├── INSTALL.md          ← dev-host bootstrap: every tool, pinned and verified
 │   ├── GATES.md          ← on-demand: what each `make verify` stage checks
 │   ├── AGENT-REFERENCE.md ← on-demand: pre-approved operations, economics, starter prompt
 │   ├── PROBLEMS-TO-TACKLE.md ← on-demand: failure-mode checklist and future-work list
@@ -152,27 +152,24 @@ You SSH into the dev host and type the task into the agent: "Add function X to m
 
 ## Where the dev environment runs
 
-PRISM uses a **server-centric dev model**. The repo lives on one Linux machine with Python installed — `dev_host` in tools/prism/project.toml. Everything happens on that host:
+Run the agent and tools in your local project checkout on a supported Linux
+machine. A remote server or SSH login is not required. `dev_host` and
+`dev_checkout` are descriptive metadata derived during installation.
 
-- Files are edited there.
-- The agent runs there, over an SSH terminal.
-- The code-graph tool runs there, invoked locally.
-- The pre-commit gate runs there.
-- Commits happen there; the maintainer pushes to GitHub from there after review, by hand or through a signed accept (ADR-0026).
-
-Any terminal that reaches that host will do, and `ORCHESTRATOR.md` runs in this same checkout, from whichever agent CLI you start there. The same setup works on any Linux host with Python.
+Files, code-graph queries, commit gates and local history all belong to that
+checkout. Hosting is optional; a local project uses the runner's private
+checkpoint inside `.git` and completes without a hosting account or user push.
 
 ## First-time setup
 
-The full server-side bootstrap (system packages, per-user installs, GitHub deploy key, agent auth) is docs/SETUP.md. `make doctor` reports what a host still lacks and the command that fixes it. The dev host is `<dev_host>`, with the repo at `<dev_checkout>`.
+Follow the apt packages and clone commands in README.md, open installed
+Claude Code or Codex in the project, and say **Run INSTALL.md**. INSTALL.md
+contains the complete guided setup; `make doctor` reports missing tools.
+Hosting, signing, a ROADMAP and other agents are choices, not prerequisites.
 
-The daily entry point, with whichever agent CLI you installed (docs/SETUP.md "The agent"):
-
-```sh
-ssh <dev_host>
-cd <dev_checkout>
-claude   # or codex, or opencode
-```
+After setup, exit the agent and start `claude` or `codex` again in that same
+folder. Say **Read ORCHESTRATOR.md and do X**, describing the task in place
+of X. No SSH or additional machine setup is part of the daily entry point.
 
 ### Verification
 

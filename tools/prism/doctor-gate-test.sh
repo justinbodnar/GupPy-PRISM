@@ -8,7 +8,7 @@
 # .venv from `make dev`. Deliberately NOT chained into `make verify`. It never
 # reaches the network, and nothing is skipped: a missing need fails the run.
 #
-# Fixture cases run COPIES of the real Makefile, docs/SETUP.md and checkers in
+# Fixture cases run COPIES of the real Makefile, INSTALL.md and checkers in
 # throwaway git repos whose tools are stubs written at run time. PATH is a directory
 # of symlinks and stubs and nothing else, so a real tool cannot leak in, and a case
 # makes a tool "missing" by leaving it out. A small hand-written uv.lock with fake
@@ -43,8 +43,8 @@ if [ -z "$ROOT" ]; then
 fi
 MAKEFILE="$ROOT/Makefile"
 CHECKER="$ROOT/tools/prism/doctor-check.py"
-SETUP="$ROOT/docs/SETUP.md"
-for f in "$MAKEFILE" "$CHECKER" "$SETUP" "$ROOT/tools/prism/graph-query.py" "$ROOT/tools/prism/e2e-check.py"; do
+GUIDE="$ROOT/INSTALL.md"
+for f in "$MAKEFILE" "$CHECKER" "$GUIDE" "$ROOT/tools/prism/graph-query.py" "$ROOT/tools/prism/e2e-check.py"; do
   [ -f "$f" ] || { echo "doctor-gate-test: $f not found" >&2; exit 1; }
 done
 for t in make git strace bwrap sha256sum timeout python3; do
@@ -242,7 +242,7 @@ T="$TMP/fx/.template"
 mkdir -p "$T/docs" "$T/tools/prism/graph-tool/node_modules/@colbymchenry/codegraph-linux-x64/bin" "$T/.githooks" "$T/.codegraph" \
   "$T/.venv/bin" "$T/.venv/lib/python3.14/site-packages"
 cp "$MAKEFILE" "$T/Makefile"
-cp "$SETUP" "$T/docs/SETUP.md"
+cp "$GUIDE" "$T/INSTALL.md"
 cp "$ROOT/pyproject.toml" "$T/pyproject.toml"
 cp "$CHECKER" "$ROOT/tools/prism/graph-query.py" "$ROOT/tools/prism/e2e-check.py" "$ROOT/tools/prism/e2e.toml" "$T/tools/prism/"
 for f in gitleaks.toml .markdownlint-cli2.jsonc importlinter.ini mypy.ini types-suppressions-check.py pytest.ini coverage.ini \
@@ -393,8 +393,8 @@ stage() { # stage <dir> <target>: the real recipe; sets SRC
   (cd "$1" && env -i PATH="$DPATH" HOME="$DHOME" TMPDIR="$DTMP" LC_ALL=C "$TIMEOUT" 120 "$MAKE" "$2" >/dev/null 2>&1)
   SRC=$?
 }
-block_of() { # block_of <name>: SETUP.md's block on one line, read without the checker
-  awk -v k="<!-- doctor-fix: $1 -->" '$0==k{f=1;next} f&&/^```sh$/{p=1;next} p&&/^```$/{exit} p' "$SETUP" |
+block_of() { # block_of <name>: INSTALL.md's block on one line, read without the checker
+  awk -v k="<!-- doctor-fix: $1 -->" '$0==k{f=1;next} f&&/^```sh$/{p=1;next} p&&/^```$/{exit} p' "$GUIDE" |
     sed 's/^ *//; s/ *$//' | awk 'NR>1{printf "; "} {printf "%s", $0}'
 }
 BLOCK_GITLEAKS="$(block_of gitleaks)"
@@ -854,7 +854,7 @@ cross() { # cross <name> <mutation>: both must agree on one state
   mkdir -p "$d/tools/prism" "$d/docs"
   cp "$CHECKER" "$ROOT/tools/prism/graph-query.py" "$ROOT/tools/prism/e2e-check.py" "$ROOT/tools/prism/e2e.toml" "$d/tools/prism/"
   rm -f -- "$d/doctor-check.py.keep"
-  cp "$SETUP" "$d/docs/SETUP.md"
+  cp "$GUIDE" "$d/INSTALL.md"
   cp "$MAKEFILE" "$d/Makefile"
   cp "$ROOT/.venv/pyvenv.cfg" "$d/.venv/"
   ln -s "$PYTHON3" "$d/.venv/bin/python"
@@ -1073,7 +1073,7 @@ stub "$b/uname" -m aarch64
 DPATH="$b"
 doc "$d"
 DPATH="$BIN"
-[ "$RC" -ne 0 ] && [ "$(bad_count)" = 1 ] && grep -q 'no fix command exists, see docs/SETUP.md' < <(line_for "WRONG VALUE" 'platform aarch64')
+[ "$RC" -ne 0 ] && [ "$(bad_count)" = 1 ] && grep -q 'no fix command exists, see INSTALL.md' < <(line_for "WRONG VALUE" 'platform aarch64')
 check "09f another architecture fails, and says no fix command exists" $?
 cover platform
 # Masks that need a mount namespace: nothing here touches the real files.
@@ -1102,7 +1102,7 @@ expect_bad "09h git on PATH but not in /usr/bin:/bin" MISSING 'git in /usr/bin:/
 # uid 0 in a user namespace is root to every check doctor makes (ADR-0058).
 d="$(fixture as-root)"
 masked "$d" --unshare-user --uid 0 --gid 0 --
-expect_bad "09h1 running as root fails, saying only SETUP.md Step 1 is root's" "WRONG VALUE" 'running as root' "make a regular user as docs/SETUP.md Step 1 says, log in as that user, and run make doctor again"
+expect_bad "09h1 running as root fails, distinguishing system packages from project setup" "WRONG VALUE" 'running as root' "run make doctor again from your regular user account (INSTALL.md)"
 cover user
 
 # Every item in the golden run has a case above.
@@ -1122,9 +1122,9 @@ group_end 09
 for name in gitleaks uv markdownlint-cli2; do
   block="$(block_for "$name")"
   [ -n "$block" ] && sh -n -c "$block" 2>/dev/null
-  check "10a $name: SETUP.md's block, on one line, is valid shell" $?
-  [ "$(awk -v k="<!-- doctor-fix: $name -->" '$0==k{print "y"}' "$SETUP")" = y ]
-  check "10b $name: exactly one marker in SETUP.md" $?
+  check "10a $name: INSTALL.md's block, on one line, is valid shell" $?
+  [ "$(awk -v k="<!-- doctor-fix: $name -->" '$0==k{print "y"}' "$GUIDE")" = y ]
+  check "10b $name: exactly one marker in INSTALL.md" $?
 done
 # Everything a bare clone is told to run.
 d="$(fixture bare)"
@@ -1155,18 +1155,18 @@ check "10e every printed fix is valid shell" "$syntax"
   [ "$(grep -n -m1 -F ' - fix: make graph-install' <<<"$OUT" | cut -d: -f1)" -lt "$(grep -n -m1 -F ' - fix: make graph-refresh' <<<"$OUT" | cut -d: -f1)" ]
 check "10f the fixes print in an order that works: uv, make dev, graph-install, graph-refresh" $?
 d="$(fixture block-gone)"
-sed -i '/<!-- doctor-fix: uv -->/d' "$d/docs/SETUP.md"
+sed -i '/<!-- doctor-fix: uv -->/d' "$d/INSTALL.md"
 doc "$d"
-expect_bad "10g a missing block fails even with the tool fine" STALE "docs/SETUP.md has no <!-- doctor-fix: uv --> block" "git restore docs/SETUP.md"
+expect_bad "10g a missing block fails even with the tool fine" STALE "INSTALL.md has no <!-- doctor-fix: uv --> block" "git restore INSTALL.md"
 d="$(fixture block-pin)"
-sed -i 's/gitleaks_8\.[0-9.]*_linux/gitleaks_0.0.1_linux/g; s/download\/v8\.[0-9.]*\//download\/v0.0.1\//; s/gitleaks_8\.[0-9.]*_/gitleaks_0.0.1_/g' "$d/docs/SETUP.md"
+sed -i 's/gitleaks_8\.[0-9.]*_linux/gitleaks_0.0.1_linux/g; s/download\/v8\.[0-9.]*\//download\/v0.0.1\//; s/gitleaks_8\.[0-9.]*_/gitleaks_0.0.1_/g' "$d/INSTALL.md"
 doc "$d"
-expect_bad "10h a block that does not name its pin fails" STALE "docs/SETUP.md's gitleaks block does not name the pin $P_GITLEAKS" "update that block to $P_GITLEAKS and its checksum (ADR-0017)"
+expect_bad "10h a block that does not name its pin fails" STALE "INSTALL.md's gitleaks block does not name the pin $P_GITLEAKS" "update that block to $P_GITLEAKS and its checksum (ADR-0017)"
 d="$(fixture block-setup)"
-rm -f -- "$d/docs/SETUP.md"
+rm -f -- "$d/INSTALL.md"
 doc "$d"
-[ "$RC" -ne 0 ] && [ "$(grep -cE '^STALE +docs/SETUP.md has no' <<<"$OUT")" = 3 ]
-check "10i no docs/SETUP.md at all fails three times" $?
+[ "$RC" -ne 0 ] && [ "$(grep -cE '^STALE +INSTALL.md has no' <<<"$OUT")" = 3 ]
+check "10i no INSTALL.md at all fails three times" $?
 group_end 10
 
 # --- 11 read-only ---------------------------------------------------------------------
@@ -1315,16 +1315,16 @@ check "13 plain make still runs verify, not doctor" $?
 group_end 13
 
 # --- 14 docs ---------------------------------------------------------------------
-grep -qF "gitleaks_${P_GITLEAKS}_linux_x64.tar.gz" "$SETUP" && grep -qF "/v${P_GITLEAKS}/" "$SETUP"
-check "14a SETUP.md's gitleaks block names GITLEAKS_VERSION" $?
-grep -qF "/download/${P_UV}/" "$SETUP"
-check "14b SETUP.md's uv block names UV_VERSION" $?
-grep -qF "markdownlint-cli2-${P_MDL}.tgz" "$SETUP"
-check "14c SETUP.md's markdownlint-cli2 block names MARKDOWNLINT_VERSION" $?
+grep -qF "gitleaks_${P_GITLEAKS}_linux_x64.tar.gz" "$GUIDE" && grep -qF "/v${P_GITLEAKS}/" "$GUIDE"
+check "14a INSTALL.md's gitleaks block names GITLEAKS_VERSION" $?
+grep -qF "/download/${P_UV}/" "$GUIDE"
+check "14b INSTALL.md's uv block names UV_VERSION" $?
+grep -qF "markdownlint-cli2-${P_MDL}.tgz" "$GUIDE"
+check "14c INSTALL.md's markdownlint-cli2 block names MARKDOWNLINT_VERSION" $?
 WF="$ROOT/.github/workflows/verify.yml"
 sha="$(grep -E 'gitleaks\.tar\.gz" \| sha256sum' "$WF" | grep -oE '[0-9a-f]{64}' | head -1)"
-[ -n "$sha" ] && grep -qF "$sha" "$SETUP"
-check "14d gitleaks' sha256 in verify.yml is the one in SETUP.md" $?
+[ -n "$sha" ] && grep -qF "$sha" "$GUIDE"
+check "14d gitleaks' sha256 in verify.yml is the one in INSTALL.md" $?
 grep -qF "markdownlint-cli2@${P_MDL}" "$WF" && grep -qF "uv==${P_UV}" "$WF" && grep -qF "gitleaks_${P_GITLEAKS}_" "$WF"
 check "14e verify.yml still pins the same versions" $?
 ! grep -qF "pipx is the dev host's" "$WF"
@@ -1333,35 +1333,35 @@ check "14f verify.yml no longer says pipx is the dev host's install method" $?
 check "14g CI runs no doctor step" $?
 unknown=""
 targets=0
-for target in $(grep -oE '`make [a-z-]+`' "$SETUP" | sed 's/`make //; s/`//' | LC_ALL=C sort -u); do
+for target in $(grep -oE '`make [a-z-]+`' "$GUIDE" | sed 's/`make //; s/`//' | LC_ALL=C sort -u); do
   targets=$((targets + 1))
   grep -qE "^$target:" "$MAKEFILE" || unknown="$unknown $target"
 done
 [ "$targets" -gt 0 ] && [ -z "$unknown" ]
-check "14h every make target SETUP.md names exists${unknown:+ (not found:$unknown)}" $?
-APT="$(grep -m1 -F 'sudo apt-get install -y git' "$SETUP")"
+check "14h every make target INSTALL.md names exists${unknown:+ (not found:$unknown)}" $?
+APT="$(grep -m1 -F 'sudo apt-get install -y git' "$GUIDE")"
 absent=""
 for pkg in git make python3 nodejs npm curl ca-certificates ripgrep strace bubblewrap openssh-client; do
   grep -qE "( |^)$pkg( |$)" <<<"$APT" || absent="$absent $pkg"
 done
 [ -z "$absent" ]
-check "14i every package doctor's fixes name for step 1 is in SETUP.md's apt line${absent:+ (absent:$absent)}" $?
-[ "$(grep -c 'sudo' <<<"$(sed -n '/^```sh$/,/^```$/p' "$SETUP")")" = 2 ]
+check "14i every package doctor's fixes name for step 1 is in INSTALL.md's apt line${absent:+ (absent:$absent)}" $?
+[ "$(grep -c 'sudo' <<<"$(sed -n '/^```sh$/,/^```$/p' "$GUIDE")")" = 2 ]
 check "14j sudo appears in exactly one step, the apt lines" $?
-! grep -qE 'curl[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh' "$SETUP"
+! grep -qE 'curl[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba)?sh' "$GUIDE"
 check "14k no curl piped into a shell" $?
-grep -qE '\(SETUP\.md\)' "$ROOT/docs/DOWNSTREAM.md"
-check "14l docs/DOWNSTREAM.md links to SETUP.md" $?
+grep -qE '\((\.\./)?INSTALL\.md\)' "$ROOT/docs/DOWNSTREAM.md"
+check "14l docs/DOWNSTREAM.md links to INSTALL.md" $?
 ! grep -qF 'make graph-install` and `make graph-refresh' "$ROOT/docs/DOWNSTREAM.md"
-check "14m docs/DOWNSTREAM.md no longer lists the per-clone commands SETUP.md owns" $?
-! grep -qF 'not yet written' "$ROOT/PRISM.md" && grep -qF 'docs/SETUP.md' "$ROOT/PRISM.md" && grep -qF 'make doctor' "$ROOT/PRISM.md"
-check "14n PRISM.md points at SETUP.md and make doctor" $?
-grep -qF '`make doctor`' "$ROOT/AGENTS.md" && grep -qF '`tools/prism/doctor-gate-test.sh`' "$ROOT/AGENTS.md" && grep -qF '`docs/SETUP.md`' "$ROOT/AGENTS.md"
+check "14m docs/DOWNSTREAM.md no longer lists the per-clone commands INSTALL.md owns" $?
+! grep -qF 'not yet written' "$ROOT/PRISM.md" && grep -qF 'INSTALL.md' "$ROOT/PRISM.md" && grep -qF 'make doctor' "$ROOT/PRISM.md"
+check "14n PRISM.md points at INSTALL.md and make doctor" $?
+grep -qF '`make doctor`' "$ROOT/AGENTS.md" && grep -qF '`tools/prism/doctor-gate-test.sh`' "$ROOT/AGENTS.md" && grep -qF '`INSTALL.md`' "$ROOT/AGENTS.md"
 check "14o AGENTS.md lists the target and the self-test" $?
 grep -qE '^\| \[0017\]\(0017-.*\) \| .* \| (Proposed|Accepted) \|$' "$ROOT/docs/adr/README.md" && ls "$ROOT"/docs/adr/0017-*.md >/dev/null 2>&1
 check "14p ADR-0017 exists and has its Index row" $?
-grep -qE 'for f in .*docs/SETUP\.md; do' "$ROOT/tools/prism/check-structure.sh"
-check "14q rule 8j reads docs/SETUP.md" $?
+grep -qE 'for f in .*INSTALL\.md' "$ROOT/tools/prism/check-structure.sh"
+check "14q rule 8j reads INSTALL.md" $?
 group_end 14
 
 # guard: break a copy of this script on purpose. The copy keeps the real harness, ledger,

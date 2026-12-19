@@ -16,7 +16,7 @@
 # holding copies of the runner and the real table, run by the real .venv interpreter.
 # Signing keys are throwaway, and a push only ever reaches a bare repo in the temp dir.
 #
-# Bubblewrap cases cannot nest (docs/SETUP.md "Self-tests under a sandbox"), so run this
+# Bubblewrap cases cannot nest (INSTALL.md "Self-tests under a sandbox"), so run this
 # directly on the host. A preflight exits 1 if bwrap cannot start here. No case skips.
 #
 # Safety by construction:
@@ -571,7 +571,7 @@ if [ -z "$MDL" ] && [ -x "$HOME/.npm-global/bin/markdownlint-cli2" ]; then
   MDL="$HOME/.npm-global/bin/markdownlint-cli2"
 fi
 if [ -z "$MDL" ]; then
-  echo "$SELF_NAME: markdownlint-cli2 not found - docs/SETUP.md Step 2" >&2
+  echo "$SELF_NAME: markdownlint-cli2 not found - INSTALL.md Step 2" >&2
   exit 1
 fi
 if [ "$(id -u)" -eq 0 ]; then
@@ -580,7 +580,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 if ! bwrap --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
   --unshare-pid --new-session --die-with-parent -- true 2>/dev/null; then
-  echo "$SELF_NAME: bwrap cannot start here. Its cases cannot nest: run this directly on the host (docs/SETUP.md \"Self-tests under a sandbox\")" >&2
+  echo "$SELF_NAME: bwrap cannot start here. Its cases cannot nest: run this directly on the host (INSTALL.md \"Self-tests under a sandbox\")" >&2
   exit 1
 fi
 
@@ -603,12 +603,12 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:46 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:15 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 guard:9 19:3"
+PLAN="00:32 01:37 02:46 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:15 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69 and 71 to 76 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
 # cuts by these; PLAN alone says what runs and is counted.
-GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 guard:4 19:1"
+GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 78:90 guard:4 19:1"
 FULL_PLAN="$PLAN"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1744,8 +1744,8 @@ grep -qxF '## Agent runner' "$ROOT/docs/AGENT-REFERENCE.md"
 check "00m docs/AGENT-REFERENCE.md has the section" $?
 grep -qF '`make agents-check`' "$ROOT/docs/AGENT-REFERENCE.md" && grep -qF '`tools/prism/agent-run-gate-test.sh`' "$ROOT/docs/AGENT-REFERENCE.md"
 check "00n its pre-approved list names the target and this self-test" $?
-grep -qF 'make agents-check' "$ROOT/docs/SETUP.md"
-check "00o docs/SETUP.md names the target" $?
+grep -qF 'make agents-check' "$ROOT/INSTALL.md"
+check "00o INSTALL.md names the target" $?
 grep -qE '^\| \[0024\]\(0024-[a-z0-9-]+\.md\) \|' "$ROOT/docs/adr/README.md"
 check "00p ADR-0024 has an Index row" $?
 "$PY" -I - "$TABLE_SRC" <<'PYEOF'
@@ -1769,9 +1769,9 @@ check "00u Claude Code's budget is the approved 10.0" $?
 check "00v the shipped script has no detect-only switch: only the human's signed waiver allows it" $?
 ! grep -qE '^[^#]*\bshell=True' "$SCRIPT_SRC"
 check "00w the script never starts a shell" $?
-grep -qF '## The read-only fetch key' "$ROOT/docs/SETUP.md" && grep -qF 'leave **Allow write access** unticked' "$ROOT/docs/SETUP.md" && grep -qF 'git push --dry-run git@prism-fetch-<repo>:<owner>/<repo>.git HEAD:refs/heads/prism-read-only-check' "$ROOT/docs/SETUP.md"
-check "00x docs/SETUP.md has the fetch key, write access unticked, and the dry run that proves it" $?
-"$PY" -I - "$ROOT/docs/SETUP.md" "$TMP/setup-host" <<'PYEOF'
+grep -qF '## The read-only fetch key' "$ROOT/INSTALL.md" && grep -qF 'leave **Allow write access** unticked' "$ROOT/INSTALL.md" && grep -qF 'git push --dry-run git@prism-fetch-<repo>:<owner>/<repo>.git HEAD:refs/heads/prism-read-only-check' "$ROOT/INSTALL.md"
+check "00x INSTALL.md has the fetch key, write access unticked, and the dry run that proves it" $?
+"$PY" -I - "$ROOT/INSTALL.md" "$TMP/setup-host" <<'PYEOF'
 import sys
 section = open(sys.argv[1], encoding="utf-8").read().split("## The read-only fetch key", 1)[1]
 block = section[section.index("Host prism-fetch-<repo>"):]
@@ -1785,7 +1785,7 @@ for want in 'hostname github.com' 'user git' 'identityfile ~/.ssh/prism_fetch_ck
 done
 [ -n "$SETUP_HOST" ] && [ "$(grep -c '^identityfile ' <<<"$SETUP_HOST")" = 1 ]
 check "00y its real Host block resolves to GitHub, with the one key and every limit" $?
-"$PY" -I - "$ROOT/docs/SETUP.md" <<'PYEOF'
+"$PY" -I - "$ROOT/INSTALL.md" <<'PYEOF'
 import sys
 section = open(sys.argv[1], encoding="utf-8").read().split("## The read-only fetch key", 1)[1].split("\n## ", 1)[0]
 for public, fetch in (("A public repository", "git remote set-url origin https://"), ("A private repository", "git remote set-url origin git@prism-fetch-")):
@@ -8773,7 +8773,7 @@ PYEOF
 check "51x close-draft --adr-accept 0031, then close, flips the real ADR-0031 in the pushed bookkeeping commit, and ADR-0032 stays proposed" $?
 ! grep -qE -- "ssh-add|AddKeysToAgent=yes|ssh-keygen -y|-N ''|-N \"\"" "$SCRIPT_SRC" && grep -qxF 'PUSH_SSH_OPTIONS = "-o IdentityAgent=none -o BatchMode=no -o AddKeysToAgent=no"' "$SCRIPT_SRC"
 check "51y the runner never loads a key into an agent, reads a key, or makes one with no passphrase, and its push options are pinned" $?
-"$PY" -I - "$ROOT/docs/SETUP.md" <<'PYEOF'
+"$PY" -I - "$ROOT/INSTALL.md" <<'PYEOF'
 import sys
 text = open(sys.argv[1], encoding="utf-8").read()
 push = text.split("\n## The push credential\n", 1)[1].split("\n## ", 1)[0]
@@ -8782,7 +8782,7 @@ ok = ok and "**Never ssh-agent, and never a key without a passphrase.**" in push
 ok = ok and "tools/prism/agent-run close <id>" in push
 sys.exit(0 if ok else 1)
 PYEOF
-check "51z docs/SETUP.md: the push key has a passphrase typed at close, never ssh-agent, with no FIDO2 recipe and no BatchMode yes" $?
+check "51z INSTALL.md: the push key has a passphrase typed at close, never ssh-agent, with no FIDO2 recipe and no BatchMode yes" $?
 # 51u on a clone made under any umask (ROADMAP Session 1.48): the real wrapper in a repo
 # of its own, in each checkout mode a umask can give it, and with each bit it needs gone.
 WR="$TMP/f$SEQ/wrapper-modes"
@@ -12876,6 +12876,177 @@ FP="$FP_BASE"
 [ "$r1" -eq 0 ] && impl_status_is guard_stopped && grep -q '^"guard_landing: ' <<<"$(sfield stop_reason)"
 check "77ad an --auto landing keeps its limits when state.json is edited to say human: the journal's own --auto record counts" $?
 group_end 77
+
+# --- 78 managed local checkpoints and unsigned HUMAN completion ---------------------
+new_local_impl_fixture() {
+  new_impl_fixture
+  printf 'workflow_mode = "local"\n' >"$FX/tools/prism/project.toml"
+  printf '# Local completion needs no signing key.\n' >"$FX/tools/prism/approvers"
+  mkdir -p "$FX/docs/adr"
+  printf '%s\n' '---' 'id: "0001"' 'status: proposed' '---' '# A local decision' >"$FX/docs/adr/0001-local.md"
+  git -C "$FX" add -A
+  git -C "$FX" -c core.hooksPath=/dev/null commit -qm 'local setup'
+  git -C "$FX" remote remove origin
+  LOCAL_CK="$FX/.git/prism/checkpoint.git"
+  git -C "$FX" config remote.prism-local.url "$LOCAL_CK"
+  git -C "$FX" config remote.prism-local.fetch '+refs/heads/*:refs/remotes/prism-local/*'
+  ar init-local
+}
+local_finish() { # local_finish <right|wrong>: answer the human confirmation on a pty
+  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/approve-pty.py" "$1" "$PY" -I -B -S "$SCRIPT_UNDER" finish-local "$SID" 2>&1)"
+  RC=$?
+}
+new_local_impl_fixture
+LOCAL_BASE="$(git -C "$FX" rev-parse HEAD)"
+[ "$RC" -eq 0 ] && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_BASE" ] \
+  && ! git -C "$FX" remote get-url origin >/dev/null 2>&1
+check "78a init-local seeds a private checkpoint with no origin, hosting or signing key" $?
+printf 'unacknowledged\n' >>"$FX/docs/d.md"
+git -C "$FX" -c core.hooksPath=/dev/null commit -qam 'not yet acknowledged'
+ar init-local
+[ "$RC" -eq 0 ] && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_BASE" ]
+check "78b repeating init-local never advances its baseline to unacknowledged HEAD" $?
+git -C "$FX" config remote.prism-local.url 'https://checkpoint.invalid/project.git'
+ar fetch
+[ "$RC" -eq 3 ] && grep -qF 'run tools/prism/agent-run init-local' <<<"$OUT"
+check "78c a changed checkpoint URL is refused before a fetch can reach another host" $?
+git -C "$FX" config remote.prism-local.url "$LOCAL_CK"
+ar finish-local 20260101-000000-abcdef
+expect_rc "78d finish-local refuses an agent shell with no human terminal" 3 'human'
+good_cycle
+close_ready
+[ "$RC" -eq 0 ] && impl_status_is ok && phase_is reported && grep -qF "finish-local $SID" <<<"$OUT"
+check "78e a keyless local implementation passes its gates and drafts a human local finish" $?
+LOCAL_IMPL="$(git -C "$FX" rev-parse HEAD)"
+ar close-draft "$SID" --no-roadmap --adr-accept 0001
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'finish-local does not accept ADRs' <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$LOCAL_IMPL" ]
+check "78u local completion refuses ADR acceptance before mutation, preserving the status checks" $?
+ar close-draft "$SID" --no-roadmap
+cp "$SDIR/report.md" "$TMP/local-report-save"
+printf 'changed\n' >>"$SDIR/report.md"
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'report, gates or generated close draft changed' <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$LOCAL_IMPL" ]
+check "78f changed report bytes refuse local completion before bookkeeping" $?
+cp "$TMP/local-report-save" "$SDIR/report.md"
+cp "$SDIR/state.json" "$TMP/local-state-save"
+"$PY" -I - "$SDIR/state.json" <<'PYEOF'
+import json, sys
+p = sys.argv[1]
+s = json.load(open(p))
+s["workflow_mode"] = "hosted"
+json.dump(s, open(p, "w"))
+PYEOF
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'local completion was not bound' <<<"$OUT"
+check "78p changing a session's mode cannot select unsigned local completion" $?
+cp "$TMP/local-state-save" "$SDIR/state.json"
+"$PY" -I - "$SDIR/state.json" <<'PYEOF'
+import json, sys
+p = sys.argv[1]
+s = json.load(open(p))
+s["local_checkpoint"]["path"] = "/another-checkpoint"
+json.dump(s, open(p, "w"))
+PYEOF
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'checkpoint identity changed' <<<"$OUT"
+check "78q local completion refuses a different checkpoint identity than the approved session" $?
+cp "$TMP/local-state-save" "$SDIR/state.json"
+cp "$SDIR/close/ledger-line.json" "$TMP/local-ledger-save"
+printf ' ' >>"$SDIR/close/ledger-line.json"
+local_finish right
+[ "$RC" -eq 3 ] && [ "$(git -C "$FX" rev-parse HEAD)" = "$LOCAL_IMPL" ]
+check "78g a hand-edited generated ledger line cannot be committed by local finish" $?
+cp "$TMP/local-ledger-save" "$SDIR/close/ledger-line.json"
+local_finish wrong
+[ "$RC" -eq 3 ] && grep -qF 'confirmation did not match' <<<"$OUT" && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_BASE" ]
+check "78h a wrong human confirmation leaves the checkpoint and completed work unchanged" $?
+touch "$FH/gate-mode/secrets-red"
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'post-bookkeeping make secrets-history is red' <<<"$OUT" \
+  && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_BASE" ]
+check "78v red post-bookkeeping secrets-history prevents checkpoint advancement" $?
+rm "$FH/gate-mode/secrets-red"
+touch "$FH/gate-mode/deploy-red"
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'post-bookkeeping make deploy' <<<"$OUT" \
+  && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_BASE" ]
+check "78w red post-bookkeeping deployment prevents checkpoint advancement" $?
+rm "$FH/gate-mode/deploy-red"
+cat >"$FH/.local/bin/git" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *' fetch prism-local')
+    if [ -e "$HOME/gate-mode/fetch-interrupted" ]; then exit 97; fi ;;
+esac
+# Model a client interrupted after the private server accepted the push, before
+# its tracking-ref update completed. Native git push usually updates both itself.
+if [ "$#" -ge 6 ] && [ "$3" = push ] && [ "$5" = prism-local ] && [ -e "$HOME/gate-mode/fetch-interrupted" ]; then
+  /usr/bin/git "$@" || exit "$?"
+  old="${4##*:}"
+  branch="$(/usr/bin/git -C "$2" symbolic-ref --short HEAD)" || exit "$?"
+  /usr/bin/git -C "$2" update-ref "refs/remotes/prism-local/$branch" "$old" || exit "$?"
+  exit 0
+fi
+exec /usr/bin/git "$@"
+EOF
+chmod 755 "$FH/.local/bin/git"
+touch "$FH/gate-mode/fetch-interrupted"
+local_finish right
+LOCAL_PENDING="$(git -C "$FX" rev-parse HEAD)"
+[ "$RC" -eq 3 ] && [ "$LOCAL_PENDING" != "$LOCAL_IMPL" ] \
+  && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_PENDING" ] \
+  && [ "$(git -C "$FX" rev-parse "refs/remotes/prism-local/$BRANCH")" = "$LOCAL_BASE" ]
+check "78r an interrupted final fetch leaves a confirmed recoverable checkpoint update" $?
+rm "$FH/gate-mode/fetch-interrupted"
+local_finish right
+LOCAL_DONE="$(git -C "$FX" rev-parse HEAD)"
+[ "$RC" -eq 0 ] && phase_is closed_local && [ "$LOCAL_DONE" != "$LOCAL_IMPL" ] \
+  && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_DONE" ] && [ ! -e "$SDIR/approvals/accept.txt.sig" ]
+check "78i human local finish bookkeeps through the hook and checkpoints, without a signature or publication" $?
+local_finish right
+[ "$RC" -eq 0 ] && [ "$(git -C "$FX" rev-parse HEAD)" = "$LOCAL_DONE" ] && [ "$(wc -l <"$FX/ledger/ck.jsonl")" = 1 ]
+check "78j repeated human finish is idempotent: one ledger line and one bookkeeping commit" $?
+printf 'tampered after completion\n' >>"$SDIR/report.md"
+local_finish right
+[ "$RC" -eq 3 ] && grep -qF 'report, gates or generated close draft changed' <<<"$OUT"
+check "78s an already-complete marker cannot conceal changed report bytes" $?
+cp "$TMP/local-report-save" "$SDIR/report.md"
+git -C "$FX" update-ref "refs/remotes/prism-local/$BRANCH" "$LOCAL_BASE"
+ar fetch
+[ "$RC" -eq 3 ] && grep -qF 'tracking ref is stale or changed' <<<"$OUT"
+check "78k a forged local tracking ref cannot masquerade as the verified checkpoint" $?
+git -C "$FX" update-ref "refs/remotes/prism-local/$BRANCH" "$LOCAL_DONE"
+mv "$LOCAL_CK" "$LOCAL_CK.saved"
+ar init-local
+[ "$RC" -eq 3 ] && grep -qF 'missing after work started' <<<"$OUT" && [ ! -e "$LOCAL_CK" ]
+check "78l deleting a checkpoint after work starts cannot reset the run baseline through init-local" $?
+mv "$LOCAL_CK.saved" "$LOCAL_CK"
+mv "$LOCAL_CK" "$LOCAL_CK.actual"
+mkdir "$LOCAL_CK"
+ar fetch
+[ "$RC" -eq 3 ] && grep -qF 'not a bare repository' <<<"$OUT"
+check "78t a directory at the reserved path is not trusted as an actual bare checkpoint" $?
+rmdir "$LOCAL_CK"
+mv "$LOCAL_CK.actual" "$LOCAL_CK"
+new_local_impl_fixture
+LOCAL_AUTO_BASE="$(git -C "$FX" rev-parse HEAD)"
+plans_ready
+draft2
+ar_notty approve "$SID" prompt2 --auto
+developer_does <"$TMP/dev-good"
+ar implement "$SID"
+[ "$RC" -eq 0 ] && wait_impl && close_ready
+ar close "$SID" --auto
+[ "$RC" -eq 0 ] && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_AUTO_BASE" ] && [ "$(sfield bookkeeping)" != null ]
+check "78m autonomous local item bookkeeping never advances its checkpoint or resets run counters" $?
+ar init-local
+[ "$RC" -eq 0 ] && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$LOCAL_AUTO_BASE" ]
+check "78n init-local cannot reset the autonomous run after item bookkeeping" $?
+local_finish right
+[ "$RC" -eq 0 ] && phase_is closed_local && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ]
+check "78o only final human acknowledgement advances an autonomous run's private checkpoint" $?
+group_end 78
 
 # --- guard: break a copy of this script on purpose ---------------------------------
 # The copy keeps the real harness, ledger, verdict and exit guard; only its case body

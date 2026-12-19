@@ -111,3 +111,4 @@ A status only moves forward: Proposed, Accepted, Deprecated, Superseded (it may 
 | [0056](0056-hard-block-a-runaway-orchestrator.md) | Hard-block a runaway orchestrator | Accepted |
 | [0057](0057-check-a-new-branch-from-its-root.md) | Check a new branch from its root | Accepted |
 | [0058](0058-preflight-before-paid-work.md) | Preflight before paid work | Accepted |
+| [0059](0059-simple-installation-and-optional-hosting.md) | Simple installation and optional hosting | Proposed |
