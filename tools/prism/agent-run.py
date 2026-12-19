@@ -8589,7 +8589,16 @@ def start_locked(sid: str, table: Table, lock_fd: int, plan_only: bool) -> int:
         raise Refused(f"{NAME}: FAIL - session {sid}: binding refused: {text}")
     # A host where implement must refuse spends nothing on plans unless the human asks
     # for plans alone. Nothing is used yet, so start runs again once the host is fixed.
-    host = None if problem else planning_host_problem(table, level, found, home_dir())
+    # Enforcement failures keep prepare_session's sandbox_failed diagnosis and record;
+    # probing a judge through an unusable profile would hide that underlying refusal.
+    enforcement_ready = problem is None and (
+        level in SANDBOXED or waiver_problem(sid, state, found) is None
+    )
+    host = (
+        planning_host_problem(table, level, found, home_dir())
+        if enforcement_ready
+        else None
+    )
     if host is not None and not plan_only:
         text = (
             f"host: {host}, so implement would refuse after paid planning. Fix the host "
