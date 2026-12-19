@@ -12,7 +12,7 @@ This is a base repo, not a product. A project copies it once, `make init` rename
 - **Root once, for the system packages:** `docs/SETUP.md` Step 1. On a host where you log in as a regular user, that is one `sudo apt-get` line. In a fresh container you are root: run the line without `sudo`, then make a regular user and switch to it.
 - **A regular user for everything else.** Every step after Step 1 runs as that user, never as root, and `make doctor` fails under root.
 - **An agent CLI, installed and logged in** as that user: Claude Code, Codex or OpenCode (`docs/SETUP.md` "The agent").
-- **A sandbox the runner can use:** bubblewrap that can create user namespaces. A container's default settings may not allow that; `make agents-check` says so before anything paid runs.
+- **A sandbox the runner can use:** bubblewrap that can create user namespaces. A container's default settings may not allow that. `docs/SETUP.md` Step 1 gives the Docker settings that worked with the previous release, still to be verified with this one, and `make agents-check` says where you stand before anything paid runs.
 - **A spending limit at your model vendor.** The runner caps every agent run, each cycle and each day (`INSTALL.md` step 8), but only the vendor's limit bounds the session you talk to.
 - **A GitHub account, only for a hosted project.** A local-only project needs none.
 

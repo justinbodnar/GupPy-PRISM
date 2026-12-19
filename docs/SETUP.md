@@ -48,6 +48,18 @@ sudo apt-get install -y git make python3 nodejs npm curl ca-certificates ripgrep
 
 Optional: `tmux` for sessions that survive a dropped connection, and `openssh-server` if the host does not already accept SSH.
 
+**Starting a container.** The maintainers' Docker Desktop trial of the previous release reached the runner's `overlay` level with the two settings below. They are still to be verified with this release, so treat them as a starting point and let `make agents-check` decide. Docker cannot add either one to a running container, so a container started without them must be started again. From the machine that runs Docker:
+
+```sh
+docker volume create <container>-tmp
+docker run -it --name <container> --security-opt seccomp=unconfined -v <container>-tmp:/tmp <image> bash
+```
+
+- **`--security-opt seccomp=unconfined`:** Docker Desktop required it. It turns off Docker's system-call filter for this container, so the container is less isolated from the machine that runs it.
+- **A named volume at `/tmp`:** it keeps `/tmp` on disk. The runner's overlays and the gates' temp folders live there, and an overlay has no size cap. In that trial, writable overlays worked on the volume, while a 2 GB `--tmpfs /tmp` filled up and caused cascading failures.
+
+`<image>` is an Ubuntu 26.04 x86_64 image. These are the only container settings this file records.
+
 **In a fresh container** you are root, and `sudo` is usually not installed: run the two lines above without `sudo`. Then make the regular user who does everything else, and switch to it with a login shell, which reads `~/.profile`:
 
 ```sh
@@ -319,14 +331,14 @@ make agents-check
 
 - **Bubblewrap.** Step 1 installs it. The runner finds out what it can do by trying, so the level it prints is the one you have: `overlay` with an overlay-capable bubblewrap (0.11.0 or newer; 0.11.1 was measured here), `read-only` without one, and `detect-only` with none or inside another sandbox.
 - **`read-only`** cannot implement, because a developer needs an overlay to write to. So `make agents-check` calls it a FAIL, and `start` refuses before any planner runs, unless given `--plan-only` to plan anyway (ADR-0058).
-- **In a container,** bubblewrap needs user namespaces, and the overlay level needs an overlay mount inside one. A container's default seccomp and AppArmor profiles can refuse either, and on an Ubuntu host, `kernel.apparmor_restrict_unprivileged_userns = 1` limits user namespaces as well. Which container settings reach `overlay` has not been measured here. Overlays were measured only on tmpfs, as the "Overlays" bullet below says, and a container's `/tmp` is usually not one: Docker's `--tmpfs /tmp` makes it one. Run `make agents-check` after each change to the container: only `enforcement overlay` lets a cycle run.
+- **In a container,** bubblewrap needs user namespaces, and the overlay level needs an overlay mount inside one. A container's default seccomp and AppArmor profiles can refuse either, and on an Ubuntu host, `kernel.apparmor_restrict_unprivileged_userns = 1` limits user namespaces as well. [Step 1](#step-1-system-packages) gives the `docker run` settings that reached `overlay` in the trial of the previous release, still to be verified with this one. Run `make agents-check` after each change to the container: only `enforcement overlay` lets a cycle run.
 - **Each self-test's `requires`** gets a line. A missing one that is checked upfront, such as `/usr/bin/ssh-keygen`, is a FAIL, and `start`, approve and implement refuse. The e2e self-test's `~/pw-e2e` is checked only when a change selects that self-test, so it is a WARN ([The e2e browser build](#optional-the-e2e-browser-build)).
 - **`detect-only`** refuses every start, unless bubblewrap is truly absent and you sign a waiver with [the approval key](#the-approval-key). A bubblewrap that is present but cannot start gets no waiver. Under one, the developer's writes are detected, not prevented, and its tests and the hook run unsandboxed.
 - **An open agent server blocks every start,** because a sandboxed planner can reach loopback and such a server runs tools outside the sandbox. If the check names one, set its password (for OpenCode, `OPENCODE_SERVER_PASSWORD`) or stop it. The runner does neither for you.
 - **An agent installed somewhere else** shows as a FAIL. Add its paths to `install_paths` in `tools/prism/agents.toml`.
 - **The reviewer** gets its own line: its agent, model and effort, review mode, fallback, level, caps and login. A reviewer that is not installed is a FAIL, because the review is on by default in every cycle ([The agent](#the-agent)).
 - **A `.venv` interpreter outside `/usr`,** such as one uv manages, shows as a WARN, because a planner could not run the graph wrapper. Add it to `toolchain` in the same table.
-- **Overlays** live under `$TMPDIR/prism-overlay-<uid>/`, or the system temp directory, and each run removes its own. Only tmpfs has been measured. If another filesystem refuses the overlay, the runner falls back to `read-only` by itself.
+- **Overlays** live under `$TMPDIR/prism-overlay-<uid>/`, or the system temp directory, and each run removes its own. The upper layer has no size cap, so give that directory room. Overlays were measured on tmpfs on the dev host. In the previous release's container trial they worked on a disk-backed named volume at `/tmp`, and a 2 GB tmpfs there filled up ([Step 1](#step-1-system-packages)). If another filesystem refuses the overlay, the runner falls back to `read-only` by itself.
 - **A login that needs refreshing** can fail inside the sandbox, because each agent's credential file is read-only there, and the run ends `auth_failed`. Refresh it by running the agent outside the sandbox. This was not provoked, so treat it as expected rather than measured.
 
 - **Keep the checkout quiet during a real run.** That includes an editor's swap file: a file appearing or vanishing stops a session, and fails a self-test.
@@ -627,6 +639,8 @@ An offline host cannot commit, because `audit` fails closed.
 **An SSH login lands you as root.** The fix is in the client's `~/.ssh/config`: add a `User` line to that host's block.
 
 **`make doctor` says `running as root`.** Make the regular user, as [Step 1](#step-1-system-packages) says for a container, log in as it, and run everything from there.
+
+**In a container, `/tmp` fills up and unrelated steps start failing.** The runner's overlays and the gates' temp folders live there. In the trial of the previous release, a 2 GB `--tmpfs /tmp` filled up and caused cascading failures, and a disk-backed named volume at `/tmp` worked. `df -h /tmp` shows the space left. Start the container again as [Step 1](#step-1-system-packages) says.
 
 **`uv: command not found`, or an agent that is not found by name.** `~/.local/bin` or `~/.npm-global/bin` is not on `PATH` in this shell. Run Step 2's `PATH` block, log in again, and start the agent from that shell.
 
