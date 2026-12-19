@@ -1,7 +1,7 @@
 ---
 id: "0059"
 title: "Simple installation and optional hosting"
-status: proposed
+status: accepted
 notes: "Amends ADR-0017 and ADR-0034's installation authority, ADR-0058's onboarding, and ADR-0026, ADR-0055 and ADR-0056's local workflow authority. Their other gate, approval, sandbox and spending rules remain in force."
 date: 2026-12-19
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0059: Simple installation and optional hosting
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Deciders:** Justin Bodnar
 
