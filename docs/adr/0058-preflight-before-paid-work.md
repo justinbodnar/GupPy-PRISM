@@ -1,7 +1,7 @@
 ---
 id: "0058"
 title: "Preflight before paid work"
-status: proposed
+status: accepted
 notes: "Amends ADR-0026 (start no longer plans on a host where implement must refuse, without --plan-only), ADR-0033 (a self-test's requirement may be checked only when a change selects it), ADR-0017 (doctor refuses root) and ADR-0034 (the plain-clone and local-only install). Everything else they decide stands."
 date: 2026-12-18
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0058: Preflight before paid work
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Deciders:** Justin Bodnar
 

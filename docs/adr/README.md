@@ -110,4 +110,4 @@ A status only moves forward: Proposed, Accepted, Deprecated, Superseded (it may 
 | [0055](0055-autonomous-roadmap-runs.md) | Autonomous ROADMAP runs | Accepted |
 | [0056](0056-hard-block-a-runaway-orchestrator.md) | Hard-block a runaway orchestrator | Accepted |
 | [0057](0057-check-a-new-branch-from-its-root.md) | Check a new branch from its root | Accepted |
-| [0058](0058-preflight-before-paid-work.md) | Preflight before paid work | Proposed |
+| [0058](0058-preflight-before-paid-work.md) | Preflight before paid work | Accepted |
