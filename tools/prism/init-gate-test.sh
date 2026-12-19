@@ -269,8 +269,28 @@ g() { # git with a fixed identity and no hooks or signing
 # ignored; a path gone from the worktree is gone here too. Only what differs from HEAD is
 # read directly, so in a clean checkout every read goes through git (the map).
 template_of() {
+  local template_source template_dest
+  template_source="$(cd "$1" && pwd -P)" || return 1
+  template_dest="$(cd "$2" && pwd -P)" || return 1
   "$GIT" -C "$1" archive HEAD | tar -x -C "$2"
-  (cd "$1" && "$GIT" diff --name-only --no-renames -z --diff-filter=D HEAD --) | (cd "$2" && xargs -0 -r rm -f --)
+  (cd "$1" && "$GIT" diff --name-only --no-renames -z --diff-filter=D HEAD --) | (
+    while IFS= read -r -d '' deleted_file; do
+      deleted_path="$template_dest/$deleted_file"
+      deleted_parent="$(dirname -- "$deleted_path")"
+      if [ "$(realpath -m -- "$deleted_parent")" != "$deleted_parent" ]; then
+        echo "template_of: a deleted path has a redirected or noncanonical parent" >&2
+        exit 1
+      fi
+      rm -f -- "$deleted_path" || exit 1
+      while [[ "$deleted_parent" == "$template_dest/"* ]]; do
+        deleted_relative="${deleted_parent#"$template_dest/"}"
+        [ ! -e "$template_source/$deleted_relative" ] && [ ! -L "$template_source/$deleted_relative" ] || break
+        [ ! -L "$deleted_parent" ] && [ "$(realpath -m -- "$deleted_parent")" = "$deleted_parent" ] || break
+        rmdir -- "$deleted_parent" 2>/dev/null || break
+        deleted_parent="$(dirname -- "$deleted_parent")"
+      done
+    done
+  ) || return 1
   { (cd "$1" && "$GIT" diff --name-only --no-renames -z --diff-filter=d HEAD --) && (cd "$1" && "$GIT" ls-files -z -o --exclude-standard); } \
     | LC_ALL=C sort -z -u | while IFS= read -r -d '' f; do
       if [ -e "$1/$f" ] || [ -L "$1/$f" ]; then printf '%s\0' "$f"; fi
@@ -1098,10 +1118,13 @@ if logo not in text:
     first, _, rest = text.partition("\n")
     path.write_text(first + "\n\n" + logo + "\n" + rest.lstrip("\n"))
 PYEOF
+printf 'fixture logo asset\n' >"$TMP/x/logo-before04i"
+cp "$TMP/x/logo-before04i" "$F04LOGO/docs/$OLD_DIST-logo.png"
 answers "$F04LOGO" "${A1[@]}"
 run_init "$F04LOGO"
 [ "$plain_readme" = 1 ] && [ "$RC" -eq 0 ] && grep -qxF "![$REPO1](docs/$DIST1-logo.png)" "$F04LOGO/README.md" \
-  && [ -f "$F04LOGO/docs/$DIST1-logo.png" ] && [ ! -e "$F04LOGO/docs/$OLD_DIST-logo.png" ] \
+  && [ -f "$F04LOGO/docs/$DIST1-logo.png" ] && cmp -s "$TMP/x/logo-before04i" "$F04LOGO/docs/$DIST1-logo.png" \
+  && [ ! -e "$F04LOGO/docs/$OLD_DIST-logo.png" ] \
   && [ "$(grep -c '^Created by' "$F04LOGO/README.md")" = 1 ] && grep -qxF "Created by $MAINT1." "$F04LOGO/README.md"
 check "04i README title/credit rename correctly, and a legacy logo link and asset are both renamed" $?
 OUT="$(grep -nE -- '--repo |^- `' "$FX1/AGENTS.md")"
@@ -2684,9 +2707,23 @@ migrate "$OW8" --template template --first 0036
 [ "$RC" -eq 1 ] && has "the worktree has uncommitted changes" && [ "$(fx_state "$OW8")" = "$before" ]
 check "13m an untracked file outside docs/adr/ refuses, so the migration's commit holds the migration alone" $?
 rm "$OW8/notes.txt"
+NAMESPACE13="$(join fixture legacy)"
+"$PYTHON3" -I - "$OW8/tools/prism/project.toml" "$NAMESPACE13" <<'PYEOF'
+from pathlib import Path
+import json, re, sys, tomllib
+path, namespace = Path(sys.argv[1]), sys.argv[2]
+text = path.read_text()
+names = " ".join(dict.fromkeys([*tomllib.loads(text)["inherited_names"].split(), namespace]))
+text, count = re.subn(r'^inherited_names = .*$', lambda _: "inherited_names = " + json.dumps(names), text, flags=re.MULTILINE)
+if count != 1:
+    raise SystemExit("fixture identity has no unique inherited_names anchor")
+path.write_text(text)
+PYEOF
+g "$OW8" add tools/prism/project.toml
+g "$OW8" commit -q -m "An inherited fixture namespace"
 before="$(fx_state "$OW8")"
-migrate "$OW8" --template template --first 0036 --namespace "$OLD_MODULE"
-[ "$RC" -eq 1 ] && has "the ADR namespace '$OLD_MODULE' holds the inherited name '" && [ "$(fx_state "$OW8")" = "$before" ]
+migrate "$OW8" --template template --first 0036 --namespace "$NAMESPACE13"
+[ "$RC" -eq 1 ] && has "the ADR namespace '$NAMESPACE13' holds the inherited name '$NAMESPACE13'" && [ "$(fx_state "$OW8")" = "$before" ]
 check "13n a --namespace that holds an inherited name refuses, so rule 9 keeps finding stale references" $?
 OW9="$(old_way thirteen-i)"
 printf 'raise ValueError("a broken gate")\n' >"$OW9/tools/prism/readme-sections-check.py"
