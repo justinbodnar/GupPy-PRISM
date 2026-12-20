@@ -151,7 +151,7 @@ EX_NO_SESSION = 9
 HAND_PUSH_WALK = 50
 
 LEVELS = ("overlay", "read-only", "detect-only")
-PARSERS = ("claude-stream-json", "codex-jsonl", "opencode-json")
+PARSERS = ("claude-stream-json", "codex-jsonl", "opencode-json", "agy-stream-json")
 SANDBOXED = ("overlay", "read-only")
 IMPLEMENT_LEVELS = ("overlay", "detect-only")
 TERMINAL_PHASES = ("plans_ready", "stopped")
@@ -527,6 +527,9 @@ KNOWN_HOOKS = ("pre-commit", "pre-merge-commit")
 # On resume these report the whole conversation, not this run (ADR-0023 M5, ADR-0026 R3).
 COST_IS_CUMULATIVE = ("claude-stream-json",)
 USAGE_IS_CUMULATIVE = ("codex-jsonl",)
+# On resume this one's usage is unproven: per run or the whole conversation, which a
+# measurement left unsettled (ADR-0060). It is recorded unknown, never summed.
+USAGE_UNPROVEN_ON_RESUME = ("agy-stream-json",)
 DANGEROUS_EXACT = frozenset({"danger-full-access", "bypassPermissions", "--yolo"})
 DANGEROUS_PREFIX = "--dangerously"
 ATTACH_FLAG = "--attach"
@@ -552,6 +555,45 @@ PROVIDER_PROBE_PATH = "/models"
 PROVIDER_TIMEOUT_S = 3
 PROVIDER_CONFIG_LIMIT = 256 * 1024
 PROVIDER_ANSWER_LIMIT = 1024 * 1024
+# Antigravity CLI, agy (ADR-0060), keyed on its parser as the provider check is, for the
+# same reason: the table can take no new key. Its login check runs with the network,
+# because agy verifies its saved sign-in with Google before it answers, and sealed it reads
+# signed out while signed in; the rest of that run stays as sealed_argv gives it. Exit 0
+# is ok, exit 1 saying "not signed in" is no, and anything else is unknown. The output
+# names the account, so it is searched and never kept. Every agy model run gets the
+# runner's own --settings, fresh or resumed, so no table edit can drop it, and the table
+# may hold no other: AI credits, which Google bills per use, stay off for the session. A
+# planner or developer run is refused while the human's own settings.json says anything
+# else for that key, or cannot be parsed.
+AGY_PARSER = "agy-stream-json"
+AGY_SETTINGS_FLAG = "--settings"
+AGY_SETTINGS_ARGS = (AGY_SETTINGS_FLAG, '{"useG1Credits":false}')
+AGY_SETTINGS = "~/.gemini/antigravity-cli/settings.json"
+AGY_CREDITS_KEY = "useG1Credits"
+AGY_SETTINGS_LIMIT = 256 * 1024
+AGY_NOT_SIGNED_IN = b"not signed in"
+AGY_AUTH_RE = re.compile(
+    r"authentication (?:failed|required)|not signed in|\b401\b|unauthori[sz]ed",
+    re.IGNORECASE,
+)
+# In plan mode agy writes its plan to brain/<conversation id>/ under this name, beside a
+# metadata file; only this name is a plan.
+AGY_PLAN_NAME = "implementation_plan.md"
+# The file agy rewrote during a measured run (M9). The table makes it volatile, so the
+# rewrite never makes a run violated: at the overlay level a changed copy is dropped and
+# listed in state_dropped, never reaching the real file. Below that level the rewrite
+# lands, so the runner compares it before and after the run and lists a change there
+# too: a run that changes it never passes silently (ADR-0060).
+AGY_REWRITES = ("~/.gemini/antigravity-cli/bin/agentapi",)
+# API-key and Application Default Credentials sign-ins, which Google bills outside the
+# subscription: [sandbox] may neither pass nor set them (ADR-0060).
+BILLING_ENV = (
+    "AGY_ADC_AUTH",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+)
 LOOPBACK_URL_RE = re.compile(
     r"http://(127\.0\.0\.1|\[::1\]|localhost)(?::([0-9]{1,5}))?(/[A-Za-z0-9._~/-]*)?"
 )
@@ -1514,6 +1556,24 @@ def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
             raise bad_table(f"{where}.implement_args", "is empty at some level")
     elif parser not in (*PARSERS, "none"):
         raise bad_table(f"{where}.output_parser", "is not a known parser or none")
+    if parser == AGY_PARSER:
+        # The runner adds the one --settings itself, so a table's could never replace it.
+        for key, items in (
+            ("argv", argv),
+            ("resume_argv", resume),
+            *flags.items(),
+            *((f"readonly_args.{level}", args) for level, args in readonly.items()),
+            *((f"implement_args.{level}", args) for level, args in implement.items()),
+        ):
+            if any(
+                token == AGY_SETTINGS_FLAG or token.startswith(AGY_SETTINGS_FLAG + "=")
+                for token in items
+            ):
+                raise bad_table(
+                    f"{where}.{key}",
+                    f"holds {AGY_SETTINGS_FLAG}, which only the runner gives agy "
+                    "(ADR-0060)",
+                )
 
     plans = strs_of(data["plan_paths"], f"{where}.plan_paths")
     for plan in plans:
@@ -1658,6 +1718,18 @@ def load_sandbox(value: object) -> Sandbox:
     pairs = tuple(
         (str(key), str_of(item, "sandbox.env_set")) for key, item in env_set.items()
     )
+    env_pass = strs_of(data["env_pass"], "sandbox.env_pass")
+    for where, names in (
+        ("sandbox.env_set", [key for key, _ in pairs]),
+        ("sandbox.env_pass", env_pass),
+    ):
+        billed = [name for name in names if name in BILLING_ENV]
+        if billed:
+            raise bad_table(
+                where,
+                f"names {billed[0]}, a sign-in Google bills per use, which no run "
+                "may get (ADR-0060)",
+            )
     return Sandbox(
         ro_binds=paths_of(data["ro_binds"], "sandbox.ro_binds"),
         top_level=paths_of(data["top_level"], "sandbox.top_level"),
@@ -1666,7 +1738,7 @@ def load_sandbox(value: object) -> Sandbox:
         toolchain=paths_of(data["toolchain"], "sandbox.toolchain"),
         path=paths_of(data["path"], "sandbox.path"),
         env_set=pairs,
-        env_pass=strs_of(data["env_pass"], "sandbox.env_pass"),
+        env_pass=env_pass,
     )
 
 
@@ -2279,6 +2351,30 @@ def scan_state(agent: Agent, home: str) -> dict[str, str]:
     return out
 
 
+def rewrite_signatures(agent: Agent, home: str) -> dict[str, str]:
+    """For agy, each file it rewrites every run, with its signature now, taken before a
+    run below the overlay level, where a rewrite lands in the real file (ADR-0060)."""
+    if agent.output_parser != AGY_PARSER:
+        return {}
+    paths = (expand(raw, home) for raw in AGY_REWRITES)
+    return {path: file_signature(path, HASH_LIMIT_BYTES) for path in paths}
+
+
+def landed_rewrites(
+    agent: Agent, home: str, before: Mapping[str, str]
+) -> list[JsonObject]:
+    """Each file of `before` the run changed in place: listed in state_dropped as
+    rewritten, neither a violation nor silent (ADR-0060)."""
+    if not before:
+        return []
+    after = rewrite_signatures(agent, home)
+    return [
+        {"kind": "rewritten", "path": path}
+        for path in sorted(before)
+        if before[path] != after.get(path)
+    ]
+
+
 def bound_read_only(
     path: str, ro_bound: Sequence[str], rw_bound: Sequence[str]
 ) -> bool:
@@ -2812,12 +2908,15 @@ def sealed_argv(
     binary: str,
     home: str,
     command: Sequence[str],
+    *,
+    network: bool = False,
 ) -> list[str]:
-    """No network, every state path read-only, no checkout: what `check` runs in."""
+    """No network, every state path read-only, no checkout: what `check` runs in. Only
+    agy's login check is given the network, and nothing else changes (ADR-0060)."""
     args, _, _ = state_args(agent, home, sealed=True)
     return [
         bwrap,
-        *base_args(table, home, inner_path(table, binary, home), sealed=True),
+        *base_args(table, home, inner_path(table, binary, home), sealed=not network),
         *install_args(table, agent, home),
         *args,
         "--chdir",
@@ -2854,7 +2953,8 @@ def flag_args(
     effort: str | None,
     usd: float | None,
 ) -> list[str]:
-    """What {args} expands to. The refusal sits here so no command can skip it."""
+    """What {args} expands to. The refusal sits here so no command can skip it, and so
+    does agy's --settings, which keeps AI credits off for every run (ADR-0060)."""
     args = list(base)
     if level not in SANDBOXED and dangerous(args):
         raise SandboxFailed(
@@ -2866,7 +2966,27 @@ def flag_args(
         args += [token.replace("{effort}", effort) for token in agent.effort_flag]
     budget = f"{agent.max_budget_usd if usd is None else usd}"
     args += [token.replace("{usd}", budget) for token in agent.budget_flag]
+    if agent.output_parser == AGY_PARSER:
+        args += AGY_SETTINGS_ARGS
     return args
+
+
+def agy_input(prompt: bytes) -> bytes:
+    """The prompt as agy's one stream-json input line, measured and documented on agy
+    1.6.1 (ADR-0060): ASCII JSON, so no byte of the prompt can end the line early."""
+    text = prompt.decode("utf-8", "replace")
+    line = json.dumps({"event": "user", "message": {"content": text}})
+    return line.encode("ascii") + b"\n"
+
+
+def stdin_file(parser: str, prompt: Path, directory: Path) -> Path:
+    """The file an agent reads on stdin: the prompt itself, or for agy that prompt as one
+    stream-json line, written into `directory` (ADR-0060). Never argv: /proc shows it."""
+    if parser != AGY_PARSER:
+        return prompt
+    path = directory / "stdin.jsonl"
+    write_atomic(path, agy_input(prompt.read_bytes()))
+    return path
 
 
 def developer_command(
@@ -3386,6 +3506,9 @@ class Parsed:
     # The first line of a final top-level answer Claude Code wrote itself that reads as a
     # client error, which fails the call (ADR-0054).
     synthetic_error: str | None = None
+    # How many actions agy's own permission check auto-denied, because headless it cannot
+    # ask: the run did not do what it tried, so it is no success (ADR-0060).
+    denied: int = 0
 
 
 def read_rows(path: Path) -> tuple[list[JsonObject], int]:
@@ -3597,6 +3720,79 @@ def parse_opencode(rows: Sequence[JsonObject]) -> Parsed:
     return parsed
 
 
+def parse_agy(rows: Sequence[JsonObject]) -> Parsed:
+    """Antigravity CLI's stream-json (ADR-0060): one init row, step_update rows, and a
+    result row, which is authoritative. The conversation id is the session, read from the
+    result and else from init, whose run config names the model. SUCCESS with no
+    denied_actions is the only success: an action agy auto-denied, because headless it
+    cannot ask (M5), means the run did not do what it tried. Any other status, or no
+    result row, fails: auth when its error reads as a
+    sign-in failure, measured as "authentication failed or timed out" signed out, else
+    error. Usage is null where a field is absent, and agy reports no cost. The response is
+    the text, and the streamed text deltas only when there is no response."""
+    parsed = Parsed()
+    result: JsonObject | None = None
+    deltas: list[str] = []
+    for row in rows:
+        kind = row.get("event")
+        if kind == "init":
+            parsed.session_ref = (
+                ref_of(row.get("conversation_id")) or parsed.session_ref
+            )
+            parsed.model = (
+                model_of(as_dict(row.get("init")).get("model")) or parsed.model
+            )
+        elif kind == "step_update":
+            delta = as_dict(row.get("step_update")).get("text_delta")
+            if isinstance(delta, str):
+                deltas.append(delta)
+        elif kind == "result":
+            result = as_dict(row.get("result"))
+    if result is None:
+        parsed.failure = "error"
+        return parsed
+    parsed.session_ref = ref_of(result.get("conversation_id")) or parsed.session_ref
+    usage = result.get("usage")
+    if isinstance(usage, dict):
+        parsed.usage = {
+            key: count_of(usage.get(key))
+            for key in (
+                "input_tokens",
+                "output_tokens",
+                "thinking_tokens",
+                "cache_read_tokens",
+                "total_tokens",
+            )
+        }
+        parsed.usage_source = "result-json"
+    response = result.get("response")
+    if isinstance(response, str):
+        parsed.text = response
+    elif deltas:
+        parsed.text = "".join(deltas)
+    denied = result.get("denied_actions")
+    if isinstance(denied, list) and denied:
+        parsed.denied = min(len(denied), LIST_LIMIT)
+    if result.get("status") == "SUCCESS" and not parsed.denied:
+        parsed.success = True
+    elif result.get("status") == "SUCCESS":
+        # M5: a SUCCESS whose actions were auto-denied did not do what it tried.
+        parsed.failure = "error"
+    else:
+        error = result.get("error")
+        auth = isinstance(error, str) and AGY_AUTH_RE.search(error)
+        parsed.failure = "auth" if auth else "error"
+    return parsed
+
+
+def denied_detail(count: int) -> str:
+    """Why a run whose own permission check auto-denied actions is no success (M5)."""
+    return (
+        f"the agent auto-denied {count} action(s) it cannot ask about headless, so it "
+        "did not do what it tried (ADR-0060)"
+    )
+
+
 def parse_stream(parser: str, path: Path) -> Parsed:
     rows, garbled = read_rows(path)
     if parser == "claude-stream-json":
@@ -3605,6 +3801,8 @@ def parse_stream(parser: str, path: Path) -> Parsed:
         parsed = parse_codex(rows)
     elif parser == "opencode-json":
         parsed = parse_opencode(rows)
+    elif parser == AGY_PARSER:
+        parsed = parse_agy(rows)
     else:
         parsed = Parsed()
     parsed.garbled = garbled
@@ -3685,14 +3883,20 @@ def refusal_of(parser: str, row: Mapping[str, object]) -> JsonObject | None:
 
 
 def first_refusal(parser: str, rows: Sequence[JsonObject]) -> JsonObject | None:
-    """The first refusal in a whole stream, and whether the agent had output before it."""
+    """The first refusal in a whole stream, and whether the agent had output before it.
+    agy names its rows by "event", and no refusal of its is documented or measured, so
+    refusal_of finds none in its stream (ADR-0060)."""
     output = False
     for row in rows:
         found = refusal_of(parser, row)
         if found is not None:
             found["mid_stream"] = output
             return found
-        output = output or row.get("type") in ("assistant", "item.completed", "text")
+        output = (
+            output
+            or row.get("type") in ("assistant", "item.completed", "text")
+            or row.get("event") == "step_update"
+        )
     return None
 
 
@@ -5096,8 +5300,14 @@ def collect_plan(
     upper_plans: Sequence[str],
     parsed: Parsed,
     planner_dir: Path,
+    parser: str = "",
+    shared_plans: Sequence[str] = (),
 ) -> tuple[str | None, str | None, list[str]]:
-    """(sha256, source, other files). The newest file wins over the stream's text."""
+    """(sha256, source, other files). The newest file wins over the stream's text. For agy
+    only its implementation_plan.md is a plan, its own conversation's first, because it
+    writes a metadata file beside it after it (ADR-0060). `shared_plans` are the real
+    plan folders of a run with no private one, below the sandboxed levels: there agy's
+    plan is read from its own conversation's folder only, never another run's."""
     files: list[tuple[int, str, str]] = []
     upper = str(meta.get("upper") or "")
     for rel in upper_plans:
@@ -5116,12 +5326,26 @@ def collect_plan(
     data: bytes | None = None
     source: str | None = None
     others: list[str] = []
+    if parser == AGY_PARSER:
+        plans = [
+            entry for entry in files if os.path.basename(entry[2]) == AGY_PLAN_NAME
+        ]
+        own = [
+            entry
+            for entry in plans
+            if parsed.session_ref
+            and os.path.basename(os.path.dirname(entry[2])) == parsed.session_ref
+        ]
+        others = sorted(entry[2] for entry in files if entry not in (own or plans))
+        files = own or plans
+        if not files and parsed.session_ref:
+            files = agy_shared_plan(shared_plans, parsed.session_ref)
     if files:
         files.sort()
         with open(files[-1][1], "rb") as handle:
             data = handle.read()
         source = f"file:{files[-1][2]}"
-        others = [entry[2] for entry in files[:-1]]
+        others += [entry[2] for entry in files[:-1]]
     elif parsed.text:
         data = parsed.text.encode("utf-8", "replace")
         source = "stream"
@@ -5135,6 +5359,23 @@ def collect_plan(
         handle.write(data)
     os.replace(temp, target)
     return hashlib.sha256(data).hexdigest(), source, others
+
+
+def agy_shared_plan(folders: Sequence[str], ref: str) -> list[tuple[int, str, str]]:
+    """agy's plan in a real plan folder, a run below the sandboxed levels having no
+    private one: <folder>/<conversation id>/implementation_plan.md, a regular file whose
+    real path stays inside that folder. The id is the stream's, which ref_of keeps to
+    [A-Za-z0-9_-], so it names one folder and never climbs out (ADR-0060)."""
+    found: list[tuple[int, str, str]] = []
+    for folder in folders:
+        path = os.path.join(folder, ref, AGY_PLAN_NAME)
+        if (
+            os.path.isfile(path)
+            and not os.path.islink(path)
+            and is_within(os.path.realpath(path), os.path.realpath(folder))
+        ):
+            found.append((os.lstat(path).st_mtime_ns, path, path))
+    return found
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -5239,6 +5480,9 @@ class PlannerRun:
     # copy-ups (ADR-0037).
     state_start: dict[str, str] = field(default_factory=dict)
     watch: RefusalWatch | None = None
+    # Below the overlay level, the files agy rewrites each run as they were before it,
+    # so a rewrite that lands is listed, never silent (ADR-0060).
+    rewrites: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -5440,6 +5684,14 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
     own = settle_state(
         agent, sup.home, layers_of(meta.get("state_layers")), run.state_start
     )
+    landed = landed_rewrites(agent, sup.home, run.rewrites)
+    own.dropped.extend(landed)
+    if landed:
+        append_event(
+            session_dir(sup.sid),
+            "state_rewritten",
+            f"planner {run.n}: {len(landed)} path(s), listed in state_dropped",
+        )
     run.state_violations.extend(own.violations)
     with (directory / "state.txt").open("a", encoding="utf-8") as handle:
         for line in own.lines:
@@ -5458,8 +5710,17 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
     write_snapshot(directory / "snapshot-after.txt", real_after, watch.baseline)
     violations.extend(run.state_violations)
 
+    # Below the sandboxed levels a ~/ plan path has no private folder, so the real one is
+    # where the run left its plan (ADR-0060).
+    shared_plans = (
+        []
+        if meta.get("plan_binds")
+        else [
+            expand(item, sup.home) for item in agent.plan_paths if item.startswith("~/")
+        ]
+    )
     plan_sha, plan_source, plan_others = collect_plan(
-        meta, upper_plans, parsed, directory
+        meta, upper_plans, parsed, directory, agent.output_parser, shared_plans
     )
     planner["plan_sha256"] = plan_sha
     planner["questions"] = collect_questions(directory, parsed.text)
@@ -5517,6 +5778,8 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
         status, detail = "over_budget", "the agent reported its budget reached"
     elif parsed.failure == "auth":
         status, detail = "auth_failed", "the agent reported a login failure"
+    elif parsed.denied:
+        status, detail = "crashed", denied_detail(parsed.denied)
     elif code != 0 or not parsed.success:
         status, detail = "crashed", "non-zero exit, or no success event in the stream"
     elif plan_sha is None:
@@ -5840,6 +6103,11 @@ def spawn(sup: Supervision, run: PlannerRun) -> None:
         sup.stop_reason = f"{exc} (planner {run.n})"
         return
     run.state_start = dict(watch.baseline)
+    run.rewrites = (
+        {}
+        if layers_of(run.meta.get("state_layers"))
+        else rewrite_signatures(run.agent, home)
+    )
     directory = run.directory
     planner = run.planner
     write_snapshot(directory / "snapshot-before.txt", sup.real_before, watch.baseline)
@@ -5854,7 +6122,10 @@ def spawn(sup: Supervision, run: PlannerRun) -> None:
     stderr = os.open(directory / "stderr.log", os.O_WRONLY | os.O_APPEND)
     run.began = time.monotonic()
     try:
-        with (session_dir(sup.sid) / "prompt1.md").open("rb") as prompt:
+        feed = stdin_file(
+            run.agent.output_parser, session_dir(sup.sid) / "prompt1.md", directory
+        )
+        with feed.open("rb") as prompt:
             proc = guarded_popen(
                 ticket,
                 run.argv,
@@ -6637,6 +6908,26 @@ def validate_planner(
             "sandbox could not run it"
         )
     return agent
+
+
+def planners_run_problem(
+    table: Table, state: Mapping[str, object], bwrap: str | None, home: str
+) -> str | None:
+    """The first planner whose agent may not run here, checked once per agent: a login
+    that is not ok, unknown included, or agy settings that would allow AI credits. `start`
+    refuses on it before any planner runs, as the judge and the reviewer are refused
+    (ADR-0060)."""
+    seen: set[str] = set()
+    for planner in planners_of(state):
+        name = str(planner.get("agent"))
+        agent = table.agents.get(name)
+        if agent is None or name in seen:
+            continue
+        seen.add(name)
+        problem = run_problem(table, agent, bwrap, home, "planner")
+        if problem is not None:
+            return f"planner {planner.get('n')}: {problem}"
+    return None
 
 
 def repo_text() -> str:
@@ -8612,6 +8903,17 @@ def start_locked(sid: str, table: Table, lock_fd: int, plan_only: bool) -> int:
         print(
             f"{NAME}: note plan only: implement will refuse here: {ascii(host)[1:-1]}"
         )
+    # Each planner's agent is signed in, and agy's settings keep AI credits off, before
+    # any paid planner starts. Nothing is used yet, so start runs again once the host is
+    # fixed (ADR-0060). An enforcement failure keeps its own diagnosis, as above.
+    refusal = (
+        planners_run_problem(table, state, bwrap, home_dir())
+        if enforcement_ready
+        else None
+    )
+    if refusal is not None:
+        append_event(session, "start_refused", refusal)
+        raise Refused(f"{NAME}: FAIL - session {sid}: {refusal}")
 
     # The binding is used from here on, so anything that follows needs a new draft.
     bound = as_dict(as_dict(state.get("bindings")).get("prompt1"))
@@ -9095,8 +9397,11 @@ def upfront_requirement_problem(table: Table, home: str) -> str | None:
 def planning_host_problem(
     table: Table, level: str, found: str, home: str
 ) -> str | None:
-    """A known host or configured-judge problem, checked before any paid planner starts
-    (ADR-0058). Detect-only is prepare_session's to refuse or waive."""
+    """A known host, configured-judge or developer problem, checked before any paid
+    planner starts (ADR-0058). Detect-only is prepare_session's to refuse or waive. The
+    developer is refused here as implement refuses it, when its login is not ok or agy's
+    settings would allow AI credits, so no plan is spent on a cycle that cannot finish
+    (ADR-0060)."""
     if level == "read-only":
         return implement_level_problem(level, found)
     problem = upfront_requirement_problem(table, home)
@@ -9104,7 +9409,11 @@ def planning_host_problem(
         return problem
     bwrap = shutil.which("bwrap", path=os.environ.get("PATH", os.defpath))
     agent = table.agents[table.judge.agent]
-    return judge_problem(table, agent_health(table, agent, bwrap, home))
+    problem = judge_problem(table, agent_health(table, agent, bwrap, home))
+    if problem:
+        return problem
+    developer = table.agents[table.developer.agent]
+    return run_problem(table, developer, bwrap, home, "developer")
 
 
 def missing_requirement(test: SelfTest, home: str) -> str:
@@ -9670,10 +9979,13 @@ def usage_of_attempt(
     run: DeveloperRun, parsed: Parsed, resumed: bool
 ) -> tuple[dict[str, int | None] | None, float | None]:
     """This attempt's own tokens and cost. On resume Claude's cost and Codex's usage are
-    the whole conversation (ADR-0023 M5, ADR-0026 R3). Unknown stays null, never zero."""
+    the whole conversation (ADR-0023 M5, ADR-0026 R3), and agy's is unproven either way,
+    so it is unknown (ADR-0060). Unknown stays null, never zero."""
     parser = run.agent.output_parser
     cost = parsed.cost
     usage = parsed.usage
+    if resumed and parser in USAGE_UNPROVEN_ON_RESUME and usage is not None:
+        usage = {key: None for key in usage}
     if resumed and parser in COST_IS_CUMULATIVE and cost is not None:
         prior = run.prior_cost
         cost = None if prior is None else max(0.0, cost - prior)
@@ -9792,6 +10104,8 @@ def attempt_status(
         return "over_budget", "the agent reported its budget reached"
     if parsed.failure == "auth":
         return "auth_failed", "the agent reported a login failure"
+    if parsed.denied:
+        return "crashed", denied_detail(parsed.denied)
     if code != 0 or not parsed.success:
         return "crashed", "non-zero exit, or no success event in the stream"
     return "ok", ""
@@ -9834,6 +10148,7 @@ def run_attempt(
     # At the overlay level the scan only records outside changes as external: the
     # developer's own state writes are in its private layer (ADR-0037).
     state_before = scan_state(run.agent, run.home)
+    rewrites = {} if run.state_layers else rewrite_signatures(run.agent, run.home)
     real_before = real_tree_snapshot(skip_derived=sandboxed)
     write_snapshot(directory / "snapshot-before.txt", real_before, state_before)
     ticket = guard_admit("developer", run.sid, who.budget)
@@ -9849,7 +10164,8 @@ def run_attempt(
     timeout = who.timeout
     started_at = now()
     try:
-        with (directory / "prompt.md").open("rb") as stdin:
+        feed = stdin_file(run.agent.output_parser, directory / "prompt.md", directory)
+        with feed.open("rb") as stdin:
             proc = guarded_popen(
                 ticket,
                 argv,
@@ -9924,6 +10240,14 @@ def run_attempt(
     # The layer is the run's, so each attempt reads all of it; whatever the verdict,
     # what may go is copied back (ADR-0037).
     own = settle_state(run.agent, run.home, run.state_layers, state_before)
+    landed = landed_rewrites(run.agent, run.home, rewrites)
+    own.dropped.extend(landed)
+    if landed:
+        append_event(
+            session_dir(run.sid),
+            "state_rewritten",
+            f"attempt {n}: {len(landed)} path(s), listed in state_dropped",
+        )
     state_violations.extend(own.violations)
     with (directory / "state.txt").open("a", encoding="utf-8") as handle:
         for line in own.lines:
@@ -14025,6 +14349,12 @@ def implement_checks(
     problem = reviewer_problem(table, level, bwrap) if review == "on" else None
     if problem:
         raise ReceiptRefused(f"host: {problem}")
+    # The developer is signed in, and agy's settings keep AI credits off, before any paid
+    # developer run (ADR-0060).
+    developer = table.agents[table.developer.agent]
+    problem = run_problem(table, developer, bwrap, home_dir(), "developer")
+    if problem:
+        raise ReceiptRefused(f"host: {problem}")
     impl = as_dict(state.get("implementation"))
     if git_identity() != impl.get("author"):
         raise ReceiptRefused("changed scope: git's identity differs from the receipt")
@@ -16440,8 +16770,10 @@ def judge_attempt(
     write_json(directory / "argv.json", argv)
     stdout = os.open(directory / "stdout.jsonl", os.O_WRONLY | os.O_CREAT, 0o600)
     stderr = os.open(directory / "stderr.log", os.O_WRONLY | os.O_CREAT, 0o600)
+    parser = table.agents[table.judge.agent].output_parser
     try:
-        with (directory / "prompt.md").open("rb") as stdin:
+        feed = stdin_file(parser, directory / "prompt.md", directory)
+        with feed.open("rb") as stdin:
             proc = guarded_popen(
                 ticket,
                 argv,
@@ -17760,6 +18092,9 @@ def flag_tokens(agent: Agent) -> list[str]:
         for word in items:
             if word != "-" and "{" not in word and word not in agent.help_skip:
                 words[word] = None
+    # The flag the runner gives agy itself, whose value is no word (ADR-0060).
+    if agent.output_parser == AGY_PARSER:
+        words[AGY_SETTINGS_FLAG] = None
     # A review's flags too (ADR-0036). `--tools=` is the flag `--tools` given an empty
     # value, so the part before `=` is what the help page names.
     review = agent.review
@@ -17804,13 +18139,22 @@ def run_sealed(
     command: Sequence[str],
     *,
     merge: bool = False,
+    network: bool = False,
 ) -> tuple[int | None, bytes]:
     if bwrap is None:
+        # With no bubblewrap the install is writable, so [sandbox]'s env_set and
+        # env_pass reach this check as base_args gives them under bubblewrap: agy's
+        # AGY_CLI_DISABLE_AUTO_UPDATE keeps it from updating itself (ADR-0060).
         env = tool_env()
+        for key, value in table.sandbox.env_set:
+            env[key] = value
+        for key in table.sandbox.env_pass:
+            if key in os.environ:
+                env[key] = os.environ[key]
         env["PATH"] = inner_path(table, binary, home)
         return capture(command, env, merge=merge)
     return capture(
-        sealed_argv(table, agent, bwrap, binary, home, command),
+        sealed_argv(table, agent, bwrap, binary, home, command, network=network),
         {"PATH": os.environ.get("PATH", os.defpath)},
         merge=merge,
     )
@@ -17827,10 +18171,90 @@ def login_verdict(
         if agent.output_parser == PROVIDER_LOGIN_PARSER:
             return provider_login(agent, home)
         return "unknown"
+    if agent.output_parser == AGY_PARSER:
+        return agy_login(table, agent, bwrap, binary, home)
     code, _ = run_sealed(table, agent, bwrap, binary, home, check.argv)
     if code in check.ok_exit:
         return "ok"
     return "no" if code in check.no_exit else "unknown"
+
+
+def agy_login(
+    table: Table, agent: Agent, bwrap: str | None, binary: str, home: str
+) -> str:
+    """agy's own check, with the network it needs to verify a saved sign-in and nothing
+    else unsealed (ADR-0060). Exit 0 is ok, exit 1 saying it is not signed in is no, and
+    anything else, an offline "could not verify saved credentials" too, is unknown. The
+    output names the account: it is searched here and never kept, logged or shown."""
+    code, out = run_sealed(
+        table,
+        agent,
+        bwrap,
+        binary,
+        home,
+        agent.login_check.argv,
+        merge=True,
+        network=True,
+    )
+    if code == 0:
+        return "ok"
+    return "no" if code == 1 and AGY_NOT_SIGNED_IN in out.lower() else "unknown"
+
+
+def agy_credits_problem(agent: Agent, home: str) -> str | None:
+    """Why an agy planner or developer may not run: the human's own settings.json gives AI
+    credits, which Google bills per use, any value but false, or cannot be parsed. Absent
+    is fine: the runner's --settings turns them off for each run (ADR-0060)."""
+    if agent.output_parser != AGY_PARSER:
+        return None
+    path = expand(AGY_SETTINGS, home)
+    unknown = (
+        f"{agent.name}'s {AGY_SETTINGS} cannot be parsed, so whether it allows AI "
+        "credits is unknown"
+    )
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(AGY_SETTINGS_LIMIT + 1)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return unknown
+    try:
+        settings = (
+            json.loads(data.decode("utf-8"))
+            if len(data) <= AGY_SETTINGS_LIMIT
+            else None
+        )
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return unknown
+    if not isinstance(settings, dict):
+        return unknown
+    if AGY_CREDITS_KEY in settings and settings[AGY_CREDITS_KEY] is not False:
+        return (
+            f"{agent.name}'s {AGY_SETTINGS} sets {AGY_CREDITS_KEY} to something other "
+            "than false, which would allow pay-per-use AI credits"
+        )
+    return None
+
+
+def run_problem(
+    table: Table, agent: Agent, bwrap: str | None, home: str, role: str
+) -> str | None:
+    """Why this planner's or the developer's agent may not start a paid run here: its
+    login is not ok, which never counts as ok when unknown, or agy's settings would allow
+    AI credits (ADR-0060). Checked before any planner runs and before the developer."""
+    binary = find_binary(agent)
+    if binary is None:
+        return f"the {role} {agent.name} is not installed"
+    if not inside_profile(binary, agent, table, home):
+        return f"the {role} {agent.name} is installed outside install_paths"
+    login = login_verdict(table, agent, bwrap, binary, home)
+    if login != "ok":
+        return (
+            f"the {role} {agent.name}'s login is {login}, which never counts as ok: "
+            "sign in, check with make agents-check, and run this again"
+        )
+    return agy_credits_problem(agent, home)
 
 
 def loopback_url(url: str) -> tuple[str, int, str] | None:
@@ -18775,7 +19199,7 @@ def check_developer(
         f"{CHECK_NAME}: developer {dev.agent} {dev.model}/{dev.effort}, login {login}"
     )
     if login != "ok":
-        warn.append(f"the developer's login is {login}, so implement may not run")
+        warn.append(f"the developer's login is {login}, so implement refuses")
     if local_workflow():
         return
     if not ssh_keygen_path():

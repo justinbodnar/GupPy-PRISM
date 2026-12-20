@@ -1396,8 +1396,8 @@ group_14() {
   expect "14a no flag: every reader reports" 0 "42,003" "9,000 tokens"
   run --agent=codex
   expect "14b --agent=NAME works" 0 "9,000 tokens" "!42,003"
-  run --agent gemini
-  expect "14c an agent with no reader is unsupported, even with data on disk" 5 "unsupported agent 'gemini'" "readers exist for claude-code, codex, opencode" "!first-turn load"
+  run --agent antigravity
+  expect "14c an agent with no reader is unsupported, even with data on disk" 5 "unsupported agent 'antigravity'" "readers exist for claude-code, codex, opencode" "!first-turn load"
   run --agent claude
   expect "14d no prefix guess: 'claude' is unsupported" 5 "unsupported agent 'claude'" "!first-turn load"
   run --agent $'x\x1b]0;CANARY-FLAG\x07'
@@ -1495,7 +1495,7 @@ group_15() {
   printf '{CANARY-GARBLED\n' >"$d/$S1.jsonl"
   run
   expect "15b malformed exits 3" 3 "1 malformed transcript"
-  run --agent gemini
+  run --agent antigravity
   expect "15c unsupported exits 5" 5 "unsupported agent"
   run --nope
   expect "15d a bad flag exits 2" 2 "bad arguments"
@@ -1764,8 +1764,8 @@ group_18() {
   expect_m "18c AGENT=codex narrows to one reader" 0 "9,000 tokens" "!42,003"
   m -- AGENT=codex TREND=1
   expect_m "18d both together" 0 "min=9,000" "!42,003"
-  m -- AGENT=gemini
-  expect_m "18e an unsupported agent fails through make with the script's message" 2 "unsupported agent 'gemini'" "!first-turn load"
+  m -- AGENT=antigravity
+  expect_m "18e an unsupported agent fails through make with the script's message" 2 "unsupported agent 'antigravity'" "!first-turn load"
   m -- 'AGENT=co dex"$x'
   expect_m "18f an odd AGENT value reaches the script as one argument" 2 "unsupported agent (name not shown)" "!not found" "!Syntax error"
   m -- TREND=2

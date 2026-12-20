@@ -140,15 +140,17 @@ toolchain = [
 path = ["~/.local/bin", "~/.npm-global/bin", "/usr/bin", "/bin"]
 # OPENCODE_DISABLE_MODELS_FETCH is fixed here, not passed through: it was measured unset in
 # the environment the runner starts from. Whether OpenCode then skips its models fetch is
-# unmeasured (ADR-0040). Every agent gets it, under bubblewrap or not.
-env_set = { TERM = "dumb", LANG = "C.UTF-8", OPENCODE_DISABLE_MODELS_FETCH = "1" }
+# unmeasured (ADR-0040). AGY_CLI_DISABLE_AUTO_UPDATE keeps agy at the version measured,
+# and its install is bound read-only besides (ADR-0060). Every agent gets both, under
+# bubblewrap or not. Neither list may name an API-key or ADC sign-in Google bills per use.
+env_set = { TERM = "dumb", LANG = "C.UTF-8", OPENCODE_DISABLE_MODELS_FETCH = "1", AGY_CLI_DISABLE_AUTO_UPDATE = "true" }
 env_pass = []
 
 # A run a model's safeguard refused is stopped and rerun as a fresh session on another
 # enabled model (ADR-0045). The lists live in agent-run.py's DEFAULT_REPLACEMENT: a
 # cyber refusal goes to claude-opus-4-8 and a bio one to claude-opus-5, on claude-code;
 # a refused codex or opencode run also goes to claude-code, claude-opus-5-5 for any other
-# category. An optional [agents.<name>.replacement] table, with keys cyber, bio,
+# category. antigravity has no list, so a paid agent never reruns its work. An optional [agents.<name>.replacement] table, with keys cyber, bio,
 # frontier_llm, reasoning_extraction, general_harms and default, each a list of at most
 # 4 { model, effort?, agent? } tables, replaces those lists for its agent; every candidate
 # must run on an enabled agent with a native cost cap. A slot spends at most twice its cap.
@@ -321,9 +323,12 @@ builtin_argv = ["codex", "exec", "review", "-c", "sandbox_mode=\"danger-full-acc
 isolate_args = ["--ignore-rules"]
 extract_args = ["--ignore-rules"]
 
-# Its one configured provider is on loopback (ADR-0022), so it counts as self-hosted.
+# Its one configured provider is on loopback (ADR-0022), so it counts as self-hosted. The
+# human turned that provider, the local llama-server, off on 2026-12-19, so the entry is
+# off and stays whole for a host that serves one (ADR-0060).
 [agents.opencode]
-enabled = true
+enabled = false
+disabled_reason = "off by the human on 2026-12-19: its only provider, the local llama-server, is off; ADR-0060"
 endpoint = "self-hosted"
 argv = ["opencode", "run", "--format", "json", "{args}"]
 version_argv = ["opencode", "--version"]
@@ -391,57 +396,99 @@ builtin_argv = []
 isolate_args = []
 extract_args = []
 
-# Docs only: not installed, not measured. Its headless plan mode can switch to YOLO
-# (ADR-0023 section 1), so it has no read-only arguments and cannot start.
-[agents.gemini]
+# Antigravity CLI, agy (ADR-0060): Gemini on the human's own Google subscription. It lands
+# off with no parser: the runner that checks a commit reads this table with its own reader,
+# which knew no agy-stream-json, so a later commit changing only this entry turns it on,
+# with its parser, measured version and models. The prompt goes on stdin as one
+# stream-json line. Its plan mode is only a prompt; the outer sandbox is the enforcement,
+# as for Codex, so --dangerously-skip-permissions is valid only inside it, and without it
+# headless agy denies every shell command. --sandbox is left out: it does nothing where its
+# own sandbox cannot start. The runner, not this table, gives every agy run --settings
+# with AI credits off, refuses one while settings.json allows them, and runs the login
+# check with the network, reading exit 1 as no only when it says "not signed in".
+# builtin/ holds skills agy loads, so a run may change none of it. agy rewrites
+# bin/agentapi every run, so that one file is volatile: a changed copy never lands at the
+# overlay level, and below it the runner lists the rewrite. Any other new file in bin/ is
+# a violation.
+[agents.antigravity]
 enabled = false
-disabled_reason = "not installed or measured; ADR-0023"
+disabled_reason = "lands off; a table-only commit turns it on once measured; ADR-0060"
 endpoint = "google"
-argv = ["gemini", "--output-format", "stream-json", "{args}"]
-version_argv = ["gemini", "--version"]
-help_argv = [["gemini", "--help"]]
+argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "{args}"]
+version_argv = ["agy", "--version"]
+help_argv = [["agy", "--help"]]
 help_skip = []
-model_flag = ["-m", "{model}"]
-effort_flag = []
+model_flag = ["--model", "{model}"]
+effort_flag = ["--effort", "{effort}"]
 budget_flag = []
-resume_argv = ["gemini", "--resume", "{session_id}", "--output-format", "stream-json", "{args}"]
+resume_argv = ["agy", "--conversation", "{session_id}", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "{args}"]
 tested_version = "unmeasured"
 output_parser = "none"
-plan_paths = []
-install_paths = ["~/.npm-global/bin/gemini", "~/.npm-global/lib/node_modules/@google"]
+plan_paths = ["~/.gemini/antigravity-cli/brain"]
+transcript_paths = [
+  "~/.gemini/antigravity-cli/brain",
+  "~/.gemini/antigravity-cli/conversations",
+  "~/.gemini/antigravity-cli/conversation_summaries.db",
+  "~/.gemini/antigravity-cli/cache/last_conversations.json",
+  "~/.gemini/antigravity-cli/log",
+  "~/.gemini/antigravity-cli/cli.log",
+]
+install_paths = ["~/.local/bin/agy"]
 timeout_s = 1800
 max_budget_usd = 0.0
 max_parallel = 1
 models = []
 efforts = []
 
-[agents.gemini.readonly_args]
-overlay = []
-read-only = []
-detect-only = []
+[agents.antigravity.readonly_args]
+overlay = ["--mode", "plan", "--dangerously-skip-permissions"]
+read-only = ["--mode", "plan", "--dangerously-skip-permissions"]
+detect-only = ["--mode", "plan"]
 
-[agents.gemini.implement_args]
-overlay = []
-detect-only = []
+[agents.antigravity.implement_args]
+overlay = ["--mode", "accept-edits", "--dangerously-skip-permissions"]
+detect-only = ["--mode", "accept-edits"]
 
-[agents.gemini.login_check]
-argv = []
-ok_exit = []
-no_exit = []
+[agents.antigravity.login_check]
+argv = ["agy", "login", "--status"]
+ok_exit = [0]
+no_exit = [1]
 
-[agents.gemini.server_probe]
+[agents.antigravity.server_probe]
 process_names = []
 ports = []
 paths = []
 hint = ""
 
-[agents.gemini.state_paths]
-ro = []
-rw = ["~/.gemini"]
-volatile = ["~/.gemini/tmp/**"]
-guard = ["~/.gemini/settings.json", "~/.gemini/GEMINI.md"]
+[agents.antigravity.state_paths]
+ro = ["~/.gemini/config"]
+rw = ["~/.gemini/antigravity-cli"]
+volatile = [
+  "~/.gemini/antigravity-cli/cli.log",
+  "~/.gemini/antigravity-cli/log/**",
+  "~/.gemini/antigravity-cli/conversation_summaries.db*",
+  "~/.gemini/antigravity-cli/conversations/**",
+  "~/.gemini/antigravity-cli/brain/**",
+  "~/.gemini/antigravity-cli/presence/**",
+  "~/.gemini/antigravity-cli/implicit/**",
+  "~/.gemini/antigravity-cli/crashes/**",
+  "~/.gemini/antigravity-cli/cache/**",
+  "~/.gemini/antigravity-cli/media_cas/**",
+  "~/.gemini/antigravity-cli/installation_id",
+  "~/.gemini/antigravity-cli/jetski_state.pbtxt",
+  "~/.gemini/antigravity-cli/bin/agentapi",
+]
+guard = [
+  "~/.gemini/antigravity-cli/settings.json",
+  "~/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+  "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+  "~/.gemini/antigravity-cli/updater",
+  "~/.gemini/antigravity-cli/plugins",
+  "~/.gemini/antigravity-cli/builtin",
+]
 
-[agents.gemini.review]
+# Reviewing is out of scope and unmeasured, so it cannot review.
+[agents.antigravity.review]
 mode = "none"
 fallback = "none"
 level = "high"
@@ -617,7 +664,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1862
+baseline = 1927
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [

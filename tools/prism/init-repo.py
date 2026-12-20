@@ -112,7 +112,7 @@ APPROVER_LINE_RE = re.compile(
 VALUE_RE = re.compile(r"[A-Za-z0-9._:/@+-]{1,128}")
 # agent-run.py's output parsers, which the self-test also compares. The reviewer is
 # claude-code where it can review and is installed, with the human's caps (ADR-0036).
-PARSERS = ("claude-stream-json", "codex-jsonl", "opencode-json")
+PARSERS = ("claude-stream-json", "codex-jsonl", "opencode-json", "agy-stream-json")
 REVIEWER_DEFAULT = "claude-code"
 REVIEWER_TIMEOUT_S = 1800
 REVIEWER_BUDGET_USD = 10.0

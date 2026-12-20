@@ -603,12 +603,12 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 guard:9 19:3"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 79:65 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
-# its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69 and 71 to 76 are
+# its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69, 71 to 76 and 79 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
 # cuts by these; PLAN alone says what runs and is counted.
-GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 78:90 guard:4 19:1"
+GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 78:90 79:100 guard:4 19:1"
 FULL_PLAN="$PLAN"
 GUARD_ARGS=("$@")
 DONE=""
@@ -646,12 +646,17 @@ FIXTURE_TABLE="$TMP/agents.toml"
 # fixture_table <src> <dst>: the real table, with its [developer] and [reviewer] the
 # template's, which the cases pin, since a copy's make init writes its own human's choice
 # there (ADR-0048; 29y checks the real one). [developer]'s max_attempts is dropped, so the
-# cases run the default 3 rounds and group 72 sets its own (ADR-0051).
+# cases run the default 3 rounds and group 72 sets its own (ADR-0051). OpenCode is on, as
+# the cases pin its stub: the real table turns it off by the human's word, which 00q
+# checks, and its code stays (ADR-0060).
 fixture_table() {
   "$PY" -I - "$1" "$2" "$RUNTAG" <<'PYEOF'
 import re, sys
 src, dst, tag = sys.argv[1:4]
 text = open(src, encoding="utf-8").read()
+text, found = re.subn(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text)
+if text.count("\n[agents.opencode]\nenabled = true\n") != 1 or found > 1:
+    raise SystemExit("agents.toml: want exactly one [agents.opencode], on or off by the human's word")
 for name in ("opencode", "codex"):
     old = f'process_names = ["{name}"]'
     if text.count(old) != 1:
@@ -800,11 +805,13 @@ case "$self" in
   claude) conf="$HOME/.claude/stub.conf" ;;
   codex | codex.js) self=codex; conf="$HOME/.codex/stub.conf" ;;
   opencode) conf="$HOME/.config/opencode/stub.conf" ;;
+  agy) conf="$HOME/.gemini/antigravity-cli/stub.conf" ;;
   *) echo "unknown stub $self" >&2; exit 90 ;;
 esac
 VERSION=""
 HELP_DROP="@@none"
 LOGIN_EXIT=0
+LOGIN_TEXT=""
 HELP_EXIT=0
 SCRIPT=""
 EXIT_CODE=0
@@ -821,6 +828,7 @@ help_text() {
     claude) words='-p --output-format stream-json --verbose --model --effort --max-budget-usd --resume --permission-mode plan bypassPermissions acceptEdits --permission-prompts none --setting-sources user --tools' ;;
     codex) words='exec resume review --json -m -c -s --sandbox danger-full-access read-only workspace-write --ephemeral --commit --ignore-rules' ;;
     opencode) words='run --format json -m --variant -s --agent' ;;
+    agy) words='--input-format --output-format stream-json --no-server --disable-slash-commands --model --effort --conversation --mode plan accept-edits --dangerously-skip-permissions --settings login --status' ;;
   esac
   for w in $words; do
     [ "$w" = "$HELP_DROP" ] || echo "  $w   described here"
@@ -903,6 +911,52 @@ emit_opencode() {
     none) ;;
   esac
 }
+# agy 1.6.1 (ADR-0060): init and step_update rows as its docs give them, and result rows
+# as measured: auth is M3's signed-out run, model M4's refused model and effort, denied
+# M5's auto-denied shell command, and plan M6's plan written to brain/<id>/.
+emit_agy() {
+  cid=cccccccc-1111-2222-3333-444444444444
+  init='{"event":"init","conversation_id":"'"$cid"'","init":{"cwd":"/x","tools":[],"permission_mode":"always-proceed","model":"gemini-reported-1"}}'
+  usage='"usage":{"input_tokens":12938,"output_tokens":41,"thinking_tokens":39,"cache_read_tokens":0,"total_tokens":12979}'
+  case "$STREAM" in
+    ok)
+      echo "$init"
+      echo '{"event":"step_update","step_update":{"conversation_id":"'"$cid"'","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"a delta stream-canary-7f3a"}}'
+      echo '{"event":"result","result":{"conversation_id":"'"$cid"'","status":"SUCCESS","response":"plan text stream-canary-7f3a","duration_seconds":1.5,"num_turns":1,'"$usage"'}}'
+      ;;
+    plan)
+      b="$HOME/.gemini/antigravity-cli/brain"
+      echo "stub-brain: [$(ls -A "$b" 2>/dev/null | tr '\n' ' ')]" >&2
+      mkdir -p "$b/$cid"
+      printf 'the-agy-plan-body\n' >"$b/$cid/implementation_plan.md"
+      printf '{"kind":"plan"}\n' >"$b/$cid/implementation_plan.md.metadata.json"
+      touch -d 2099-01-01 "$b/$cid/implementation_plan.md.metadata.json"
+      echo "$init"
+      echo '{"event":"result","result":{"conversation_id":"'"$cid"'","status":"SUCCESS","response":"I have created the implementation plan at [implementation_plan.md](file:///x/brain/'"$cid"'/implementation_plan.md). Please review and approve it so I can proceed.","duration_seconds":2,"num_turns":1,'"$usage"'}}'
+      ;;
+    auth)
+      echo '{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"finished_reason":"error"}}'
+      echo "Error: authentication required. Run 'agy' to log in, then retry." >&2
+      echo 'error: authentication failed or timed out' >&2
+      ;;
+    model) echo '{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection (--model \"gemini-4-hydrogen-low\" --effort \"high\"): --model gemini-4-hydrogen-low conflicts with --effort=high","duration_seconds":0,"num_turns":0,"finished_reason":"error"}}' ;;
+    denied)
+      echo "$init"
+      echo '{"event":"result","result":{"conversation_id":"'"$cid"'","status":"SUCCESS","response":"","denied_actions":[{"action":"command","display_name":"Bash"}],"duration_seconds":1,"num_turns":1,'"$usage"'}}'
+      echo 'jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied.' >&2
+      ;;
+    deltas)
+      echo "$init"
+      echo '{"event":"step_update","step_update":{"conversation_id":"'"$cid"'","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"plan text "}}'
+      echo '{"event":"step_update","step_update":{"conversation_id":"'"$cid"'","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"from deltas"}}'
+      echo '{"event":"result","result":{"conversation_id":"'"$cid"'","status":"SUCCESS","num_turns":1,"usage":{"input_tokens":5,"output_tokens":6}}}'
+      ;;
+    badid) echo '{"event":"init","conversation_id":"not a ref!","init":{"model":"m"}}'; echo '{"event":"result","result":{"conversation_id":"","status":"SUCCESS","response":"p"}}' ;;
+    noresult) echo "$init" ;;
+    garbled) echo 'not json stream-canary-7f3a'; echo '[1,2]'; echo '{"event":"result","result":{"conversation_id":"'"$cid"'","status":"SUCCESS","response":"p"}}' ;;
+    none) ;;
+  esac
+}
 emit() { "emit_$self"; }
 probe() { # probe <name> <command...>: one result line on stderr
   _p="$1"
@@ -920,8 +974,30 @@ case "$self:$1" in
   claude:auth) echo "owner-canary-5d1e@example.invalid"; exit "$LOGIN_EXIT" ;;
   codex:login) echo "owner-canary-5d1e@example.invalid"; exit "$LOGIN_EXIT" ;;
   opencode:providers) echo "called providers" >&2; exit 91 ;;
+  # agy answers its version and login only with auto-update off, so an ok proves the
+  # sealed run got [sandbox]'s variable. Signed in, it names the account, as 1.6.1 does.
+  agy:--version) [ "${AGY_CLI_DISABLE_AUTO_UPDATE:-}" = true ] || exit 4; echo "${VERSION:-1.6.1}"; exit 0 ;;
+  agy:login)
+    [ "${AGY_CLI_DISABLE_AUTO_UPDATE:-}" = true ] || exit 4
+    if [ -n "$LOGIN_TEXT" ]; then
+      echo "$LOGIN_TEXT" >&2
+    elif [ "$LOGIN_EXIT" = 0 ]; then
+      echo "Signed in as owner-canary-5d1e@example.invalid (Google OAuth)."
+    else
+      echo "Error: not signed in; run 'agy login' to sign in" >&2
+    fi
+    exit "$LOGIN_EXIT"
+    ;;
 esac
 echo "stub-argv: $*" >&2
+if [ "$self" = agy ]; then
+  for a in "$@"; do printf 'stub-arg: %s\n' "$a"; done >&2
+  echo "stub-env: AGY_CLI_DISABLE_AUTO_UPDATE=${AGY_CLI_DISABLE_AUTO_UPDATE:-unset}" >&2
+  # agy 1.6.1 rewrote bin/agentapi during a run (M9); each run of this stub writes its own.
+  if [ -d "$HOME/.gemini/antigravity-cli/bin" ]; then
+    printf '#!/bin/sh\n# run %s\n' "$$" >"$HOME/.gemini/antigravity-cli/bin/agentapi"
+  fi
+fi
 stdin_sum="$(sha256sum | cut -d' ' -f1)"
 echo "stub-stdin-sha256: $stdin_sum" >&2
 # A review call runs in the review copy, which holds .review (ADR-0036). A case's own
@@ -986,11 +1062,13 @@ new_home() { # new_home <dir>: a fake HOME with each stub at its real install pa
   printf '{"tokens":"secret"}\n' >"$h/.codex/auth.json"
   printf 'bin\n' >"$h/.codex/packages/rel/codex"
   printf 'lsp\n' >"$h/.cache/opencode/bin/lsp"
+  printf '{"provider": {"fixture": {"options": {"baseURL": "http://127.0.0.1:%s/v1"}}}}\n' "$FIXTURE_PROVIDER_PORT" >"$h/.config/opencode/opencode.json"
   write_stub "$h/.local/share/claude/versions/9.9.9"
   ln -s "$h/.local/share/claude/versions/9.9.9" "$h/.local/bin/claude"
   write_stub "$h/.npm-global/lib/node_modules/@openai/codex/bin/codex.js"
   ln -s ../lib/node_modules/@openai/codex/bin/codex.js "$h/.npm-global/bin/codex"
   write_stub "$h/.opencode/bin/opencode"
+  write_stub "$h/.local/bin/agy"
 }
 
 custom_codex() { # the same trusted stub installed through a custom npm/nvm prefix
@@ -1047,6 +1125,7 @@ set_conf() { # set_conf <agent> <line>...: replace that stub's settings
     claude-code) f="$FH/.claude/stub.conf" ;;
     codex) f="$FH/.codex/stub.conf" ;;
     opencode) f="$FH/.config/opencode/stub.conf" ;;
+    antigravity) f="$FH/.gemini/antigravity-cli/stub.conf" ;;
   esac
   printf '%s\n' "$@" >"$f"
 }
@@ -1056,6 +1135,7 @@ set_script() { # set_script <agent>, body on stdin: the stub sources it before i
     claude-code) f="$FH/.claude/stub-script.sh" ;;
     codex) f="$FH/.codex/stub-script.sh" ;;
     opencode) f="$FH/.config/opencode/stub-script.sh" ;;
+    antigravity) f="$FH/.gemini/antigravity-cli/stub-script.sh" ;;
   esac
   cat >"$f"
   printf 'SCRIPT=%s\n' "$f"
@@ -1575,6 +1655,37 @@ sealed_has_no_net() { # every bwrap exec in a trace of `check`, bar its --versio
 # every part sets it. Case 63l fails on any top-level name that still crosses a part.
 NOBW_FULL="$TMP/nobw-full"
 LOGIN_SLOW=$'LOGIN_POLL_S = 60.0\nLOGIN_WAIT_S = 3600.0'
+# Every fixture's OpenCode is signed in, as each stub's claude and codex are: its login is
+# its providers' answer (ADR-0040), and start and implement refuse a login that is not ok
+# (ADR-0060). One stub provider on loopback answers for the whole run, new_home points
+# opencode.json at it, and a case that wants another answer writes its own. Group 19
+# stops it before it counts what is left.
+cat >"$TMP/fixture-provider.py" <<'PYEOF'
+import http.server
+body = b'{"object":"list","data":[{"id":"m","object":"model"}]}'
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_address[1], flush=True)
+s.serve_forever()
+PYEOF
+"$PY" -I "$TMP/fixture-provider.py" >"$TMP/fixture-provider.port" 2>/dev/null &
+FIXTURE_PROVIDER_PID=$!
+SERVERS+=("$FIXTURE_PROVIDER_PID")
+fixture_tries=0
+while [ ! -s "$TMP/fixture-provider.port" ] && [ "$fixture_tries" -lt 200 ]; do sleep 0.05; fixture_tries=$((fixture_tries + 1)); done
+FIXTURE_PROVIDER_PORT="$(head -1 "$TMP/fixture-provider.port" 2>/dev/null)"
+if ! [[ "$FIXTURE_PROVIDER_PORT" =~ ^[0-9]{1,5}$ ]]; then
+  echo "$SELF_NAME: the fixtures' stub provider did not start" >&2
+  exit 1
+fi
 # Group 51's close, which group 57 runs too: close-pty.py types each passphrase whenever
 # one is asked for, and the ssh stand-in asks on the terminal as a key with a passphrase
 # does, then serves the push locally.
@@ -1764,11 +1875,14 @@ check "00p ADR-0024 has an Index row" $?
 import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
 a = t["agents"]
-ok = set(a) == {"claude-code", "codex", "opencode", "gemini"}
-ok = ok and a["gemini"]["enabled"] is False and all(a[n]["enabled"] for n in ("claude-code", "codex", "opencode"))
+ok = set(a) == {"claude-code", "codex", "opencode", "antigravity"}
+ok = ok and all(a[n]["enabled"] for n in ("claude-code", "codex")) and not any(a[n]["enabled"] for n in ("opencode", "antigravity"))
+ok = ok and "2026-12-19" in a["opencode"]["disabled_reason"] and "llama-server" in a["opencode"]["disabled_reason"]
+g = a["antigravity"]
+ok = ok and (g["output_parser"], g["tested_version"], g["models"], g["endpoint"]) == ("none", "unmeasured", [], "google")
 sys.exit(0 if ok else 1)
 PYEOF
-check "00q the real table has the four entries, with Gemini alone disabled" $?
+check "00q the real table has the four entries: OpenCode off by the human's word, antigravity landed off with no parser" $?
 ! grep -qE -- '"--attach"|\{prompt\}' "$TABLE_SRC"
 check "00r the real table holds no --attach and no prompt placeholder" $?
 grep -qF 'readonly_args.overlay' "$SCRIPT_SRC" || grep -qF 'detect-only = ["-s", "read-only"]' "$TABLE_SRC"
@@ -1914,7 +2028,7 @@ bad_table "01o bypassPermissions under detect-only" 'detect-only = ["--agent", "
 bad_table "01p --dangerously-* under detect-only" 'detect-only = ["--agent", "plan"]' 'detect-only = ["--dangerously-x"]' "valid only inside the outer sandbox"
 bad_table "01q an unknown parser" 'output_parser = "codex-jsonl"' 'output_parser = "guess"' "is not a known parser"
 bad_table "01r parser none on an enabled agent" 'output_parser = "codex-jsonl"' 'output_parser = "none"' "is not a known parser"
-bad_table "01s disabled with no reason" 'disabled_reason = "not installed or measured; ADR-0023"' '' "needs disabled_reason"
+bad_table "01s disabled with no reason" 'disabled_reason = "lands off; a table-only commit turns it on once measured; ADR-0060"' '' "needs disabled_reason"
 bad_table "01t a reason while enabled" 'argv = ["claude",' $'disabled_reason = "x"\nargv = ["claude",' "needs disabled_reason"
 bad_table "01u empty readonly_args on an enabled agent" 'overlay = ["--agent", "plan"]' 'overlay = []' "is empty at some level"
 bad_table "01v a budget flag with a budget of 0" 'max_budget_usd = 10.0' 'max_budget_usd = 0.0' "max_budget_usd above 0 exactly with budget_flag"
@@ -1936,7 +2050,7 @@ import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
 want = {"anthropic": 2, "openai": 2, "self-hosted": 1, "google": 1}
 got = {k: v["max_parallel"] for k, v in t["endpoints"].items()}
-wants = {"claude-code": "anthropic", "codex": "openai", "opencode": "self-hosted", "gemini": "google"}
+wants = {"claude-code": "anthropic", "codex": "openai", "opencode": "self-hosted", "antigravity": "google"}
 reviewer = {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 1800, "max_budget_usd": 10.0}
 sys.exit(0 if got == want and {k: v["endpoint"] for k, v in t["agents"].items()} == wants and t["schema"] == 6 and t["reviewer"] == reviewer else 1)
 PYEOF
@@ -1957,10 +2071,10 @@ grep -qF "agents-check: claude-code: installed $CLAUDE_STUB_VERSION (tested), fl
 check "02c Claude Code's line" $?
 grep -qF 'agents-check: codex: installed 0.166.0 (tested), flags ok, login ok, profile ok' <<<"$OUT"
 check "02d Codex's line" $?
-grep -qF 'agents-check: opencode: installed 1.19.5 (tested), flags ok, login unknown, profile ok' <<<"$OUT"
-check "02e OpenCode's login is unknown, and its useless check is never run" $?
-grep -qF 'agents-check: gemini: disabled (not installed or measured; ADR-0023)' <<<"$OUT"
-check "02f Gemini is disabled" $?
+grep -qF 'agents-check: opencode: installed 1.19.5 (tested), flags ok, login ok, profile ok' <<<"$OUT"
+check "02e OpenCode's login is its stub provider's ok, and its useless check is never run" $?
+grep -qF 'agents-check: antigravity: disabled (lands off; a table-only commit turns it on once measured; ADR-0060)' <<<"$OUT"
+check "02f antigravity is disabled" $?
 ! grep -qF "$EMAIL_CANARY" <<<"$OUT"
 check "02g a login check's output, which can hold the email, is never printed" $?
 
@@ -2385,8 +2499,8 @@ ar status
 expect_rc "04i status with no session is exit 3" 3 "there is no session"
 ar_prompt "$PROMPT_CANARY" draft --planner nosuch
 expect_rc "04j an unknown agent is refused" 3 "unknown agent nosuch"
-ar_prompt "$PROMPT_CANARY" draft --planner gemini
-expect_rc "04k the disabled agent is refused" 3 "gemini is disabled"
+ar_prompt "$PROMPT_CANARY" draft --planner antigravity
+expect_rc "04k the disabled agent is refused" 3 "antigravity is disabled"
 OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" draft --planner claude-code 2>&1 </dev/null)"
 RC=$?
 expect_rc "04l an empty prompt is refused" 3 "the prompt is empty"
@@ -2546,7 +2660,7 @@ check "06f state.json records its sha256" $?
 ! grep -qF 'env-canary' "$PDIR/stderr.log"
 check "06g no caller variable reaches the agent: ANTHROPIC_API_KEY, the messaging socket, CLAUDE_CONFIG_DIR, a random one" $?
 env_names="$(sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$PDIR/stderr.log" | LC_ALL=C sort | tr '\n' ' ')"
-[ "$env_names" = "HOME LANG LOGNAME OPENCODE_DISABLE_MODELS_FETCH PATH PWD TERM USER " ]
+[ "$env_names" = "AGY_CLI_DISABLE_AUTO_UPDATE HOME LANG LOGNAME OPENCODE_DISABLE_MODELS_FETCH PATH PWD TERM USER " ]
 check "06h the agent's environment is exactly the short list (got: $env_names)" $?
 [ "$(stat -c %a "$FX/.prism")" = 700 ] && [ "$(stat -c %a "$FX/.prism/sessions")" = 700 ] && [ "$(stat -c %a "$SDIR")" = 700 ]
 check "06i the workspace is mode 0700" $?
@@ -5168,7 +5282,7 @@ bad_table "29a an unknown [developer] key" 'effort = "xhigh"' $'effort = "xhigh"
 bad_table "29b a missing [developer] key" 'effort = "xhigh"' '' "developer is missing key(s): effort"
 bad_table "29c no [developer] at all" $'\n[developer]\n' $'\n[elsewhere]\n' "the file has unsupported key(s)"
 bad_table "29d a developer no entry names" 'agent = "claude-code"' 'agent = "nosuch"' "developer.agent names no agent"
-bad_table "29e a disabled developer" 'agent = "claude-code"' 'agent = "gemini"' "developer.agent names a disabled agent"
+bad_table "29e a disabled developer" 'agent = "claude-code"' 'agent = "antigravity"' "developer.agent names a disabled agent"
 bad_table "29f a model outside the set" 'model = "claude-opus-5-5"' 'model = "a b"' "developer.model has characters"
 bad_table "29g an effort outside the set" 'effort = "xhigh"' 'effort = "x;y"' "developer.effort has characters"
 bad_table "29h a timeout of 0" 'timeout_s = 14400' 'timeout_s = 0' "developer.timeout_s must be from 1"
@@ -9054,7 +9168,7 @@ group_end 52
 # runs the review, which the stub answers with no findings unless a case says otherwise.
 # Only the table approved at an older session's head_start is still read at schema 5.
 CLAUDE_REVIEW=$'mode = "builtin"\nfallback = "prompt"\nlevel = "high"\nbuiltin_stdin = "/code-review {level} {base}..{head}"'
-GEMINI_REVIEW=$'[agents.gemini.review]\nmode = "none"\nfallback = "none"\nlevel = "high"\nbuiltin_stdin = ""\nbuiltin_argv = []\nisolate_args = []\nextract_args = []\n'
+AGY_REVIEW=$'[agents.antigravity.review]\nmode = "none"\nfallback = "none"\nlevel = "high"\nbuiltin_stdin = ""\nbuiltin_argv = []\nisolate_args = []\nextract_args = []\n'
 # review_fixture: an implementation fixture, whose real table reviews
 review_fixture() { new_impl_fixture; }
 schema5_of() { # schema5_of <schema-6 table> <out>: that table as a runner before 1.43b read it: schema 5, no [reviewer], no review table
@@ -9123,14 +9237,14 @@ ar_prompt "$PROMPT_CANARY" draft --planner claude-code
 [ "$check_rc" -eq 3 ] && grep -qF 'agents.toml: schema 5 was dropped (ADR-0036)' <<<"$check_out" && [ "$RC" -eq 3 ] && grep -qF 'agents.toml: schema 5 was dropped (ADR-0036)' <<<"$OUT"
 check "53c a schema-5 table the legacy read takes, with no [reviewer] and no review table, is refused by check and draft: load_table never reads it" $?
 bad_table "53d schema 6 needs [reviewer]" "$REVIEWER_BLOCK" "" "the file is missing key(s): reviewer"
-bad_table "53e schema 6 needs a review table for every agent, a disabled one too" "$GEMINI_REVIEW" "" "agents.gemini is missing key(s): review"
+bad_table "53e schema 6 needs a review table for every agent, a disabled one too" "$AGY_REVIEW" "" "agents.antigravity is missing key(s): review"
 bad_table "53f a review table is closed" 'level = "high"' $'level = "high"\nbogus = 1' "agents.claude-code.review has unsupported key(s): 'bogus'"
 bad_table "53g level max is the human's, never the table's" 'level = "high"' 'level = "max"' "agents.claude-code.review.level must be low, medium, high or xhigh"
 bad_table "53h nor ultra" 'level = "high"' 'level = "ultra"' "agents.claude-code.review.level must be low, medium, high or xhigh"
 bad_table "53i a reviewer whose review mode is none" 'mode = "builtin"' 'mode = "none"' "agents.claude-code.review.fallback may be prompt only for a builtin review"
 bad_table "53j the reviewer's agent must review" "$CLAUDE_REVIEW" $'mode = "none"\nfallback = "none"\nlevel = "high"\nbuiltin_stdin = ""' "reviewer.agent names an agent whose review mode is none"
 bad_table "53k an unknown reviewer agent" $'[reviewer]\nagent = "claude-code"' $'[reviewer]\nagent = "nobody"' "reviewer.agent names no agent in the table"
-bad_table "53l a disabled reviewer agent" $'[reviewer]\nagent = "claude-code"' $'[reviewer]\nagent = "gemini"' "reviewer.agent names a disabled agent"
+bad_table "53l a disabled reviewer agent" $'[reviewer]\nagent = "claude-code"' $'[reviewer]\nagent = "antigravity"' "reviewer.agent names a disabled agent"
 bad_table "53m a reviewer with no transcript_paths" $'[reviewer]\nagent = "claude-code"\nmodel = "claude-opus-5-5"\neffort = "xhigh"\ntimeout_s = 1800\nmax_budget_usd = 10.0' $'[reviewer]\nagent = "opencode"\nmodel = "local-x"\neffort = "high"\ntimeout_s = 1800\nmax_budget_usd = 0.0' "reviewer.agent names an agent with no transcript_paths"
 bad_table "53n builtin with both a stdin and an argv" 'builtin_argv = []' 'builtin_argv = ["claude", "review"]' "agents.claude-code.review needs exactly one of builtin_stdin and builtin_argv"
 bad_table "53o builtin with neither" 'builtin_stdin = "/code-review {level} {base}..{head}"' 'builtin_stdin = ""' "agents.claude-code.review needs exactly one of builtin_stdin and builtin_argv"
@@ -9532,7 +9646,7 @@ text = open(sys.argv[1], encoding="utf-8").read().replace("\nschema = 6\n", "\ns
 out, skip = [], False
 for line in text.split("\n"):
     if line.startswith("["):
-        skip = line == "[reviewer]" or (line.startswith("[agents.") and line.endswith(".review]") and line != "[agents.gemini.review]")
+        skip = line == "[reviewer]" or (line.startswith("[agents.") and line.endswith(".review]") and line != "[agents.antigravity.review]")
     if not skip:
         out.append(line)
 open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out))
@@ -9543,7 +9657,7 @@ GIT_INDEX_FILE="$TMP/f$SEQ/side-index" git -C "$FX" update-index --cacheinfo "10
 side="$(git -C "$FX" commit-tree "$(GIT_INDEX_FILE="$TMP/f$SEQ/side-index" git -C "$FX" write-tree)" -p HEAD -m 'a schema-5 table with a review table')"
 state_edit "s['head_start'] = '$side'"
 ar accept "$SID"
-expect_rc "57h an approved table the legacy read refuses, schema 5 with a review table: accept refuses, closed" 3 "the approved table does not parse: agents.toml: agents.gemini has unsupported key(s): 'review'"
+expect_rc "57h an approved table the legacy read refuses, schema 5 with a review table: accept refuses, closed" 3 "the approved table does not parse: agents.toml: agents.antigravity has unsupported key(s): 'review'"
 cp "$TMP/state-legacy.json" "$SDIR/state.json"
 remote_before="$(git -C "$BARE" rev-parse "$BRANCH")"
 ar_close throwaway-passphrase
@@ -11778,7 +11892,7 @@ bad_table "70af more than four candidates are refused" '[agents.claude-code.read
 bad_table "70ag a repeated candidate is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8" }, { model = "claude-opus-4-8" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.cyber repeats a candidate'
 bad_table "70ah an effort outside the agent's efforts is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8", effort = "max" }]\n\n[agents.claude-code.readonly_args]' "agents.claude-code.replacement.cyber.effort is not in that agent's efforts"
 bad_table "70ai a candidate on an agent with no native cost cap is refused" '[agents.codex.readonly_args]' $'[agents.codex.replacement]\ncyber = [{ model = "gpt-6-sol" }]\n\n[agents.codex.readonly_args]' 'agents.codex.replacement.cyber.agent names an agent with no native cost cap'
-bad_table "70aj a candidate on a disabled agent is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\nbio = [{ agent = "gemini", model = "g1" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.bio.agent names a disabled agent'
+bad_table "70aj a candidate on a disabled agent is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\nbio = [{ agent = "antigravity", model = "g1" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.bio.agent names a disabled agent'
 bad_table "70ak a candidate on no agent in the table is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\nbio = [{ agent = "nosuch", model = "g1" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.bio.agent names no agent in the table'
 [ "$(sed -n 's/^schema = //p' "$TABLE_SRC")" = 6 ] && grep -qx 'TABLE_SCHEMAS = (6,)' "$SCRIPT_SRC" && grep -qx 'MAX_ATTEMPTS = 3' "$SCRIPT_SRC"
 check "70al the table's schema stays 6, and MAX_ATTEMPTS stays 3" $?
@@ -13138,6 +13252,616 @@ local_finish right
 check "78o only final human acknowledgement advances an autonomous run's private checkpoint" $?
 group_end 78
 
+# --- 79 Antigravity CLI, agy (ADR-0060) ---------------------------------------------
+# The real table lands agy off with no parser (00q), so each fixture here turns it on as
+# the later table-only commit will, and lays its state root out as measured on agy 1.6.1;
+# its stub answers at agy's real install path. The unit cases import the fixture's runner
+# and start no agy, real or stub: they stand in for its login and binary in Python.
+AGY_OFF=$'enabled = false\ndisabled_reason = "lands off; a table-only commit turns it on once measured; ADR-0060"'
+AGY_CID="cccccccc-1111-2222-3333-444444444444"
+agy_fixture() { # agy_fixture: a fixture whose table runs agy, its state root laid out as measured
+  new_fixture
+  local g="$FH/.gemini/antigravity-cli"
+  mkdir -p "$g/bin" "$g/builtin/skills" "$g/conversations" "$g/brain" "$FH/.gemini/config"
+  printf '{"useG1Credits":false}\n' >"$g/settings.json"
+  printf 'token\n' >"$g/antigravity-oauth-token-unified"
+  printf 'session\n' >"$g/antigravity-oauth-token-unified-session"
+  printf '#!/bin/sh\nexit 0\n' >"$g/bin/agentapi"
+  printf '{}\n' >"$FH/.gemini/config/config.json"
+  table_edit "$AGY_OFF" 'enabled = true' && table_edit 'output_parser = "none"' 'output_parser = "agy-stream-json"'
+}
+agy_verdict() { # agy_verdict <case> <status> <settings line>...: one agy planner, run to its end
+  local name="$1" want="$2"
+  shift 2
+  agy_fixture
+  set_conf antigravity "$@"
+  run_to_end antigravity
+  expect_status "$name" "$want"
+}
+cat >"$TMP/agy-parse1.py" <<'PYEOF'
+import json, os, tempfile
+cid = "cccccccc-1111-2222-3333-444444444444"
+init = {"event": "init", "conversation_id": cid, "init": {"cwd": "/x", "model": "gemini-reported-1"}}
+def parse(*rows, raw=()):
+    fd, path = tempfile.mkstemp()
+    with os.fdopen(fd, "w") as handle:
+        handle.write("".join(line + "\n" for line in raw))
+        handle.write("".join(json.dumps(row) + "\n" for row in rows))
+    try:
+        return ar.parse_stream("agy-stream-json", ar.Path(path))
+    finally:
+        os.unlink(path)
+used = {"input_tokens": 1, "output_tokens": 2, "thinking_tokens": 3, "cache_read_tokens": 4, "total_tokens": 10}
+p = parse(init, {"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": "ok\n", "usage": used}})
+ok = (p.success, p.failure, p.text, p.session_ref, p.model, p.cost, p.cost_source, p.refusal) == (True, None, "ok\n", cid, "gemini-reported-1", None, None, None)
+ok = ok and p.usage == used and p.usage_source == "result-json"
+PYEOF
+cat >"$TMP/agy-parse2.py" <<'PYEOF'
+import json, os, tempfile
+cid = "cccccccc-1111-2222-3333-444444444444"
+init = {"event": "init", "conversation_id": cid, "init": {"model": "gemini-reported-1"}}
+def parse(*rows):
+    fd, path = tempfile.mkstemp()
+    with os.fdopen(fd, "w") as handle:
+        handle.write("".join(json.dumps(row) + "\n" for row in rows))
+    try:
+        return ar.parse_stream("agy-stream-json", ar.Path(path))
+    finally:
+        os.unlink(path)
+zero = {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0, "total_tokens": 0}
+m3 = {"event": "result", "result": {"conversation_id": "", "status": "ERROR", "response": "", "error": "authentication failed or timed out", "duration_seconds": 0, "num_turns": 0, "usage": zero, "finished_reason": "error"}}
+m4 = {"event": "result", "result": {"conversation_id": "", "status": "ERROR", "response": "", "error": 'invalid model selection (--model "gemini-4-hydrogen-low" --effort "high"): --model gemini-4-hydrogen-low conflicts with --effort=high'}}
+got = [(p.success, p.failure, p.session_ref) for p in (parse(m3), parse(init, m4))]
+ok = got == [(False, "auth", None), (False, "error", cid)]
+for status in ("CANCELED", "INTERRUPTED", "INVALID", "RUNNING", None):
+    p = parse(init, {"event": "result", "result": {"conversation_id": cid, "status": status, "response": "x"}})
+    ok = ok and (p.success, p.failure) == (False, "error")
+p = parse(init)
+ok = ok and (p.success, p.failure, p.session_ref, p.model) == (False, "error", cid, "gemini-reported-1")
+p = parse({"event": "result", "result": {"status": "ERROR", "error": "Error: not signed in; run agy login"}})
+ok = ok and p.failure == "auth"
+PYEOF
+cat >"$TMP/agy-parse3.py" <<'PYEOF'
+import json, os, tempfile
+cid = "cccccccc-1111-2222-3333-444444444444"
+init = {"event": "init", "conversation_id": cid, "init": {"model": "gemini-reported-1"}}
+def parse(*rows, raw=()):
+    fd, path = tempfile.mkstemp()
+    with os.fdopen(fd, "w") as handle:
+        handle.write("".join(line + "\n" for line in raw))
+        handle.write("".join(json.dumps(row) + "\n" for row in rows))
+    try:
+        return ar.parse_stream("agy-stream-json", ar.Path(path))
+    finally:
+        os.unlink(path)
+def step(text, state="ACTIVE"):
+    return {"event": "step_update", "step_update": {"conversation_id": cid, "step_index": 1, "state": state, "step_type": "agent_response", "text_delta": text}}
+m5 = {"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": "", "denied_actions": [{"action": "command", "display_name": "Bash"}]}}
+p = parse(init, step("never the text"), m5)
+ok = (p.success, p.failure, p.denied, p.text) == (False, "error", 1, "")
+m5["result"]["response"] = "a plan written without its commands"
+p = parse(init, m5)
+ok = ok and (p.success, p.failure, p.denied) == (False, "error", 1)
+p = parse(init, {"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": "p", "denied_actions": []}})
+ok = ok and (p.success, p.failure, p.denied) == (True, None, 0)
+p = parse({"event": "result", "result": {"status": "ERROR", "error": "authentication failed or timed out", "denied_actions": [{"action": "command"}]}})
+ok = ok and (p.success, p.failure) == (False, "auth")
+p = parse(init, step("plan text "), step("from deltas", "DONE"), {"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "usage": {"input_tokens": 5, "output_tokens": "6", "total_tokens": -1}}})
+ok = ok and p.text == "plan text from deltas" and p.usage == {"input_tokens": 5, "output_tokens": None, "thinking_tokens": None, "cache_read_tokens": None, "total_tokens": None}
+p = parse({"event": "init", "conversation_id": "not a ref!", "init": {"model": "a b"}}, {"event": "result", "result": {"conversation_id": "", "status": "SUCCESS", "response": "p"}})
+ok = ok and (p.session_ref, p.model, p.usage, p.success) == (None, None, None, True)
+p = parse({"event": "result", "result": {"conversation_id": cid, "status": "SUCCESS", "response": "p"}}, raw=("not json", "[1,2]"))
+ok = ok and (p.garbled, p.success) == (2, True)
+refusal_shaped = {"type": "system", "subtype": "model_refusal_no_fallback", "api_refusal_category": "cyber", "event": "result", "result": {"status": "SUCCESS", "response": "p", "stop_reason": "refusal"}}
+p = parse(init, refusal_shaped)
+ok = ok and p.refusal is None and p.success and ar.first_refusal("agy-stream-json", [refusal_shaped]) is None
+PYEOF
+cat >"$TMP/agy-stdin.py" <<'PYEOF'
+import json, tempfile
+prompt = 'a "quoted" line, a back\\slash\nand \u00fcn\u00efc\u00f6d\u00e9 \u2014 a\ttab\u2028and a line separator\n'.encode()
+data = ar.agy_input(prompt)
+row = json.loads(data)
+ok = data.endswith(b"\n") and data.count(b"\n") == 1 and data.isascii()
+ok = ok and row == {"event": "user", "message": {"content": prompt.decode()}}
+d = ar.Path(tempfile.mkdtemp())
+(d / "prompt.md").write_bytes(prompt)
+ok = ok and ar.stdin_file("claude-stream-json", d / "prompt.md", d) == d / "prompt.md" and not (d / "stdin.jsonl").exists()
+fed = ar.stdin_file("agy-stream-json", d / "prompt.md", d)
+ok = ok and fed == d / "stdin.jsonl" and fed.read_bytes() == data and (d / "prompt.md").read_bytes() == prompt
+PYEOF
+cat >"$TMP/agy-argv.py" <<'PYEOF'
+t = ar.load_table()
+a = t.agents["antigravity"]
+cid = "cccccccc-1111-2222-3333-444444444444"
+off = ["--settings", '{"useG1Credits":false}']
+head = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands"]
+ok = ar.agent_command(a, "overlay", "gemini-x", None, None) == head + ["--mode", "plan", "--dangerously-skip-permissions", "--model", "gemini-x"] + off
+ok = ok and ar.agent_command(a, "detect-only", None, "high", None) == head + ["--mode", "plan", "--effort", "high"] + off
+ok = ok and ar.developer_command(a, "overlay", "gemini-x", "high", None, None) == head + ["--mode", "accept-edits", "--dangerously-skip-permissions", "--model", "gemini-x", "--effort", "high"] + off
+resumed = ar.developer_command(a, "overlay", "gemini-x", None, None, cid)
+ok = ok and resumed == ["agy", "--conversation", cid] + head[1:] + ["--mode", "accept-edits", "--dangerously-skip-permissions", "--model", "gemini-x"] + off
+ok = ok and ar.developer_command(a, "detect-only", "m", None, None, None) == head + ["--mode", "accept-edits", "--model", "m"] + off
+ok = ok and all("--settings" not in ar.agent_command(t.agents[n], "overlay", "m", None, None) for n in ("claude-code", "codex", "opencode"))
+ok = ok and "--settings" in ar.flag_tokens(a) and "--settings" not in ar.flag_tokens(t.agents["codex"])
+PYEOF
+cat >"$TMP/agy-login.py" <<'PYEOF'
+t = ar.load_table()
+calls = []
+answer = (0, b"")
+def sealed(table, agent, bwrap, binary, home, command, *, merge=False, network=False):
+    calls.append((list(command), merge, network))
+    return answer
+ar.run_sealed = sealed
+got = []
+for answer in ((0, b"Signed in as owner-canary@example.invalid (Google OAuth).\n"), (1, b"Error: not signed in; run 'agy login' to sign in\n"), (1, b'Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: connection refused\n'), (2, b"Error: not signed in\n"), (None, b"")):
+    got.append(ar.login_verdict(t, t.agents["antigravity"], "/usr/bin/bwrap", "/x/agy", "/h"))
+ok = got == ["ok", "no", "unknown", "unknown", "unknown"] and calls == [(["agy", "login", "--status"], True, True)] * 5
+calls.clear()
+answer = (1, b"Error: not signed in\n")
+ok = ok and ar.login_verdict(t, t.agents["claude-code"], "/usr/bin/bwrap", "/x/claude", "/h") == "no"
+ok = ok and calls == [(["claude", "auth", "status", "--text"], False, False)]
+PYEOF
+cat >"$TMP/agy-sealed.py" <<'PYEOF'
+t = ar.load_table()
+a = t.agents["antigravity"]
+home = ar.home_dir()
+command = ["agy", "login", "--status"]
+sealed = ar.sealed_argv(t, a, "/usr/bin/bwrap", home + "/.local/bin/agy", home, command)
+opened = ar.sealed_argv(t, a, "/usr/bin/bwrap", home + "/.local/bin/agy", home, command, network=True)
+root = home + "/.gemini/antigravity-cli"
+def has(words, part):
+    return any(words[i : i + len(part)] == part for i in range(len(words)))
+ok = "--unshare-net" in sealed and "--unshare-net" not in opened and [w for w in sealed if w != "--unshare-net"] == opened
+ok = ok and has(opened, ["--ro-bind", root, root]) and has(opened, ["--tmpfs", home]) and "--clearenv" in opened
+ok = ok and has(opened, ["--setenv", "AGY_CLI_DISABLE_AUTO_UPDATE", "true"]) and opened[-6:] == ["--chdir", "/", "--", *command]
+ok = ok and not any(str(ar.ROOT) in w for w in opened) and not has(opened, ["--bind", root, root])
+PYEOF
+cat >"$TMP/agy-credits.py" <<'PYEOF'
+import os
+t = ar.load_table()
+a = t.agents["antigravity"]
+home = ar.home_dir()
+path = os.path.join(home, ".gemini/antigravity-cli/settings.json")
+def problem(data):
+    if data is None:
+        if os.path.exists(path):
+            os.unlink(path)
+    else:
+        with open(path, "wb") as handle:
+            handle.write(data)
+    return ar.agy_credits_problem(a, home)
+fine = [problem(data) for data in (None, b'{"useG1Credits":false}', b'{"model":"x"}')]
+bad = [problem(data) for data in (b'{"useG1Credits":true}', b'{"useG1Credits":null}', b'{"useG1Credits":"false"}', b'{"useG1Credits":0}', b'{"useG1Credits":false,', b"[]", b"\xff\xfe")]
+ok = fine == [None, None, None] and all(isinstance(text, str) for text in bad)
+ok = ok and all("sets useG1Credits to something other than false" in text for text in bad[:4])
+ok = ok and all("cannot be parsed" in text for text in bad[4:])
+ok = ok and ar.agy_credits_problem(t.agents["claude-code"], home) is None
+problem(b'{"useG1Credits":false}\n')
+PYEOF
+cat >"$TMP/agy-load.py" <<'PYEOF'
+text = open(args[0], encoding="utf-8").read()
+head, sep, entry = text.partition("[agents.antigravity]\n")
+def refusal(old, new, whole=False):
+    edited = text.replace(old, new, 1) if whole else head + sep + entry.replace(old, new, 1)
+    if edited == text:
+        return "the edit did not apply"
+    try:
+        ar.parse_table(edited.encode())
+    except ar.Refused as exc:
+        return str(exc)
+    return ""
+ar.parse_table(text.encode())
+cases = (
+    ("argv", 'argv = ["agy", "--input-format"', 'argv = ["agy", "--settings", "s.json", "--input-format"'),
+    ("resume_argv", '"{session_id}", "--input-format"', '"{session_id}", "--settings=s.json", "--input-format"'),
+    ("model_flag", 'model_flag = ["--model", "{model}"]', 'model_flag = ["--model", "{model}", "--settings", "s.json"]'),
+    ("effort_flag", 'effort_flag = ["--effort", "{effort}"]', 'effort_flag = ["--settings", "{effort}"]'),
+    ("readonly_args.overlay", 'overlay = ["--mode", "plan", "--dangerously-skip-permissions"]', 'overlay = ["--mode", "plan", "--dangerously-skip-permissions", "--settings", "s.json"]'),
+    ("implement_args.detect-only", 'detect-only = ["--mode", "accept-edits"]', 'detect-only = ["--mode", "accept-edits", "--settings=s.json"]'),
+)
+ok = all(f"agents.antigravity.{key} holds --settings, which only the runner gives agy" in refusal(old, new) for key, old, new in cases)
+ok = ok and refusal('argv = ["opencode", "run"', 'argv = ["opencode", "run", "--settings", "s.json"', whole=True) == ""
+for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_QUOTA_PROJECT"):
+    ok = ok and f"sandbox.env_pass names {name}, a sign-in Google bills per use" in refusal("env_pass = []", f'env_pass = ["{name}"]', whole=True)
+    ok = ok and f"sandbox.env_set names {name}, a sign-in Google bills per use" in refusal('AGY_CLI_DISABLE_AUTO_UPDATE = "true" }', f'AGY_CLI_DISABLE_AUTO_UPDATE = "true", {name} = "x" }}', whole=True)
+ok = ok and refusal("env_pass = []", 'env_pass = ["HTTPS_PROXY"]', whole=True) == ""
+PYEOF
+cat >"$TMP/agy-gate.py" <<'PYEOF'
+import os
+t = ar.load_table()
+home = ar.home_dir()
+asked = []
+def verdict(table, agent, bwrap, binary, home):
+    asked.append(agent.name)
+    return "ok"
+ar.find_binary = lambda agent: "/stub/" + agent.argv[0]
+ar.inside_profile = lambda binary, agent, table, home: True
+ar.login_verdict = verdict
+state = {"planners": [{"n": 1, "agent": "antigravity"}, {"n": 2, "agent": "antigravity"}, {"n": 3, "agent": "claude-code"}]}
+path = os.path.join(home, ".gemini/antigravity-cli/settings.json")
+with open(path, "w") as handle:
+    handle.write('{"useG1Credits":false}')
+first = ar.planners_run_problem(t, state, None, home)
+ok = first is None and asked == ["antigravity", "claude-code"]
+with open(path, "w") as handle:
+    handle.write('{"useG1Credits":true}')
+credits = ar.planners_run_problem(t, state, None, home)
+ok = ok and credits.startswith("planner 1: antigravity's ~/.gemini/antigravity-cli/settings.json sets useG1Credits")
+ok = ok and "useG1Credits" in ar.run_problem(t, t.agents["antigravity"], None, home, "developer")
+ar.login_verdict = lambda table, agent, bwrap, binary, home: "no" if agent.name == "claude-code" else "unknown"
+ok = ok and ar.planners_run_problem(t, {"planners": [{"n": 1, "agent": "codex"}, {"n": 2, "agent": "claude-code"}]}, None, home) == "planner 1: the planner codex's login is unknown, which never counts as ok: sign in, check with make agents-check, and run this again"
+ok = ok and ar.run_problem(t, t.agents["claude-code"], None, home, "developer").startswith("the developer claude-code's login is no, which never counts as ok")
+ar.find_binary = lambda agent: None
+ok = ok and ar.run_problem(t, t.agents["antigravity"], None, home, "developer") == "the developer antigravity is not installed"
+with open(path, "w") as handle:
+    handle.write('{"useG1Credits":false}\n')
+PYEOF
+cat >"$TMP/agy-usage.py" <<'PYEOF'
+class Run:
+    pass
+t = ar.load_table()
+def attempts(name):
+    run = Run()
+    run.agent, run.prior_cost, run.prior_usage = t.agents[name], None, None
+    first = ar.Parsed(success=True, usage={"input_tokens": 12938, "output_tokens": 41}, usage_source="result-json")
+    second = ar.Parsed(success=True, usage={"input_tokens": 15256, "output_tokens": 78}, usage_source="result-json")
+    return ar.usage_of_attempt(run, first, False), ar.usage_of_attempt(run, second, True)
+fresh, resumed = attempts("antigravity")
+ok = fresh == ({"input_tokens": 12938, "output_tokens": 41}, None) and resumed == ({"input_tokens": None, "output_tokens": None}, None)
+ok = ok and attempts("opencode")[1] == ({"input_tokens": 15256, "output_tokens": 78}, None)
+PYEOF
+cat >"$TMP/agy-repl.py" <<'PYEOF'
+real = ar.parse_table(open(args[0], "rb").read())
+mine = ar.load_table()
+ok = "antigravity" not in ar.DEFAULT_REPLACEMENT and real.agents["antigravity"].replacement == {} and mine.agents["antigravity"].replacement == {}
+ok = ok and not real.agents["antigravity"].budget_flag and all(c.agent != "antigravity" for lists in ar.DEFAULT_REPLACEMENT.values() for items in lists.values() for c in items)
+PYEOF
+cat >"$TMP/agy-plan.py" <<'PYEOF'
+import os, tempfile
+cid = "cccccccc-1111-2222-3333-444444444444"
+base = tempfile.mkdtemp()
+private, real = os.path.join(base, "plans-0"), "/h/.gemini/antigravity-cli/brain"
+def put(rel, body, ns):
+    path = os.path.join(private, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(body)
+    os.utime(path, ns=(ns, ns))
+put(f"{cid}/implementation_plan.md", "mine\n", 10**18)
+put(f"{cid}/implementation_plan.md.metadata.json", "{}\n", 3 * 10**18)
+put("other/implementation_plan.md", "theirs\n", 2 * 10**18)
+out = ar.Path(base) / "out"
+out.mkdir()
+meta = {"plan_binds": [[real, private]]}
+own = ar.Parsed(success=True, session_ref=cid, text="pointer")
+sha, source, others = ar.collect_plan(meta, [], own, out, "agy-stream-json")
+ok = (out / "plan.md").read_text() == "mine\n" and source == f"file:{real}/{cid}/implementation_plan.md"
+ok = ok and sorted(others) == [f"{real}/{cid}/implementation_plan.md.metadata.json", f"{real}/other/implementation_plan.md"]
+sha, source, others = ar.collect_plan(meta, [], ar.Parsed(success=True, text="pointer"), out, "agy-stream-json")
+ok = ok and (out / "plan.md").read_text() == "theirs\n" and others == [f"{real}/{cid}/implementation_plan.md.metadata.json", f"{real}/{cid}/implementation_plan.md"]
+sha, source, others = ar.collect_plan(meta, [], own, out, "claude-stream-json")
+ok = ok and source == f"file:{real}/{cid}/implementation_plan.md.metadata.json"
+empty = {"plan_binds": [[real, tempfile.mkdtemp()]]}
+sha, source, others = ar.collect_plan(empty, [], own, out, "agy-stream-json")
+ok = ok and (source, (out / "plan.md").read_text()) == ("stream", "pointer")
+ok = ok and ar.collect_plan(empty, [], ar.Parsed(success=True, text=""), out, "agy-stream-json")[:2] == (None, None)
+PYEOF
+agy_fixture
+armod "$(cat "$TMP/agy-parse1.py")"
+check "79a the parser: a SUCCESS result gives the response, the conversation id, init's model and its five usage fields, and no cost" $?
+armod "$(cat "$TMP/agy-parse2.py")"
+check "79b M3's signed-out ERROR is auth; M4's model error, any other status and no result row fail as error" $?
+armod "$(cat "$TMP/agy-parse3.py")"
+check "79c M5's SUCCESS with an empty response gives no text; with no response the deltas are the text; a bad id is no session; a bad usage field is null; garbled lines count; nothing is a refusal" $?
+armod "$(cat "$TMP/agy-stdin.py")"
+check "79d agy's stdin is the prompt as one ASCII stream-json line, its content byte-equal with quotes, newlines and non-ASCII; every other agent's is the prompt itself" $?
+armod "$(cat "$TMP/agy-argv.py")"
+check "79e agy's argv: the runner's --settings with AI credits off ends {args}, fresh and resumed with --conversation; the skip flag only inside the outer sandbox; no other agent gets it" $?
+armod "$(cat "$TMP/agy-login.py")"
+check "79f agy's login: exit 0 ok, exit 1 saying not signed in no, an offline exit 1 or any other exit unknown; only its check asks for the network" $?
+armod "$(cat "$TMP/agy-sealed.py")"
+check "79g that network is the one difference: state roots read-only, a tmpfs home, no checkout, auto-update off" $?
+armod "$(cat "$TMP/agy-credits.py")"
+check "79h settings.json absent, false or silent on credits passes; true, null, a string, 0, broken JSON, a list or bad UTF-8 is refused" $?
+armod "$(cat "$TMP/agy-load.py")" "$FX/tools/prism/agents.toml"
+check "79i the table refuses --settings anywhere in an agy entry, and [sandbox] naming any billed Google sign-in" $?
+armod "$(cat "$TMP/agy-gate.py")"
+check "79j the start and implement gate: each agent asked once, a login not ok refused, agy's credits checked" $?
+armod "$(cat "$TMP/agy-usage.py")"
+check "79k a resumed agy run's usage is unknown, never summed; a fresh one's is its own" $?
+armod "$(cat "$TMP/agy-repl.py")" "$TABLE_SRC"
+check "79l agy has no replacement list: a paid agent never reruns its work" $?
+armod "$(cat "$TMP/agy-plan.py")"
+check "79m agy's plan is its own conversation's implementation_plan.md, never a newer file beside it; else the response; an empty one is none" $?
+ar check
+grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login ok, profile ok' <<<"$OUT" && ! grep -qF "$EMAIL_CANARY" <<<"$OUT"
+check "79n agents-check: agy's help names every flag the table and the runner give it, its login is ok, and the account it names is never printed" $?
+set_conf antigravity 'LOGIN_EXIT=1'
+ar check
+grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login no, profile ok' <<<"$OUT"
+check "79o exit 1 saying it is not signed in is no" $?
+set_conf antigravity 'LOGIN_EXIT=1' "LOGIN_TEXT='Error: could not verify saved credentials: dial tcp: lookup oauth2.googleapis.com: connection refused'"
+ar check
+grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login unknown, profile ok' <<<"$OUT"
+check "79p exit 1 that could not verify the saved sign-in is unknown, never no" $?
+set_conf antigravity 'LOGIN_EXIT=2'
+ar check
+grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login unknown, profile ok' <<<"$OUT"
+check "79q any other exit is unknown" $?
+set_conf antigravity
+strace -f -qq -v -s 4096 -e trace=execve -o "$TMP/agy-trace" env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" check >/dev/null 2>&1
+agy_login="$(grep -E 'execve\("[^"]*/bwrap"' "$TMP/agy-trace" | grep -F '"--", "agy", "login", "--status"')"
+agy_rest="$(grep -E 'execve\("[^"]*/bwrap"' "$TMP/agy-trace" | grep -F '"--", "agy", "--' )"
+[ "$(grep -c . <<<"$agy_login")" = 1 ] && ! grep -qF '"--unshare-net"' <<<"$agy_login" && grep -qF "\"--ro-bind\", \"$FH/.gemini/antigravity-cli\", \"$FH/.gemini/antigravity-cli\"" <<<"$agy_login" \
+  && grep -qF "\"--tmpfs\", \"$FH\"" <<<"$agy_login" && ! grep -qF "\"$FX" <<<"$agy_login" && [ -n "$agy_rest" ] && ! grep -qvF '"--unshare-net"' <<<"$agy_rest"
+check "79r in a trace of check only agy's login gets the network, its state roots read-only, its home a tmpfs, no checkout; its version and help stay sealed" $?
+table_edit ', AGY_CLI_DISABLE_AUTO_UPDATE = "true" }' ' }'
+ar check
+grep -qF 'agents-check: antigravity: installed unknown (untested), flags ok, login unknown, profile FAILED' <<<"$OUT"
+check "79s with no AGY_CLI_DISABLE_AUTO_UPDATE the stub's version and login fail, so 79n's ok proves the sealed runs get it" $?
+agy_fixture
+AGY_PROMPT=$'Plan this: a "quoted" word, a back\\slash,\nan \u00fc and a \u2014, and a\ttab.'
+ar_prompt "$AGY_PROMPT" draft --planner antigravity,model=gemini-x
+use_session "$(sid_of)"
+PDIR="$SDIR/planners/1-antigravity"
+ar_env start "$SID"
+wait_run
+expect_status "79t a planner on agy plans: ok" ok
+json_eq "79u its conversation id is the session, init's model is reported, and the request is kept apart" "$(pfield session_id)$(pfield requested)$(pfield reported)" '"cccccccc-1111-2222-3333-444444444444"{"effort": null, "model": "gemini-x"}{"effort": null, "model": "gemini-reported-1"}'
+json_eq "79v its usage is the result's five fields, and it has no cost" "$(pfield tokens)$(pfield cost_usd)" '{"cache_read_tokens": 0, "input_tokens": 12938, "output_tokens": 41, "source": "result-json", "thinking_tokens": 39, "total_tokens": 12979}null'
+want_79w="$("$PY" -I -c 'import hashlib, json, sys
+text = open(sys.argv[1], "rb").read().decode("utf-8")
+line = json.dumps({"event": "user", "message": {"content": text}}) + "\n"
+print(hashlib.sha256(line.encode("ascii")).hexdigest())' "$SDIR/prompt1.md")"
+grep -qxF "stub-stdin-sha256: $want_79w" "$PDIR/stderr.log" && grep -qF 'a "quoted" word, a back\slash,' "$SDIR/prompt1.md" && grep -qxF 'stub-env: AGY_CLI_DISABLE_AUTO_UPDATE=true' "$PDIR/stderr.log" \
+  && ! grep -qF 'quoted' <<<"$(sed -n 's/^stub-arg: //p' "$PDIR/stderr.log")" && [ "$(cat "$PDIR/plan.md")" = 'plan text stream-canary-7f3a' ]
+check "79w it read the prompt as one stream-json line, byte for byte, never in argv, ran with auto-update off, and its response is the plan" $?
+[ "$(sed -n 's/^stub-arg: //p' "$PDIR/stderr.log")" = "$(printf '%s\n' --input-format stream-json --output-format stream-json --no-server --disable-slash-commands --mode plan --dangerously-skip-permissions --model gemini-x --settings '{"useG1Credits":false}')" ]
+check "79x its argv: the table's flags, plan mode with the skip flag inside the outer sandbox, the model and no unasked effort, then the runner's --settings" $?
+agy_fixture
+mkdir -p "$FH/.gemini/antigravity-cli/brain/other-conv"
+printf 'another planner plan\n' >"$FH/.gemini/antigravity-cli/brain/other-conv/implementation_plan.md"
+set_conf antigravity 'STREAM=plan'
+run_to_end antigravity
+expect_status "79y in plan mode agy writes its plan to brain/: ok" ok
+[ "$(cat "$PDIR/plan.md")" = the-agy-plan-body ] && [[ "$(mfield plan_source)" == *"/brain/$AGY_CID/implementation_plan.md\"" ]] && [[ "$(mfield plan_others)" == *"/brain/$AGY_CID/implementation_plan.md.metadata.json\""* ]]
+check "79z the plan is its implementation_plan.md, never the newer metadata beside it nor the response's pointer" $?
+grep -qxF 'stub-brain: []' "$PDIR/stderr.log" && [ "$(ls -A "$FH/.gemini/antigravity-cli/brain")" = other-conv ]
+check "79aa its brain/ is private and empty: it saw no other planner's plan, and its own never reached the real one" $?
+agy_verdict "79ab M3's signed-out run, exit 1, is auth_failed from its result's error" auth_failed 'STREAM=auth' 'EXIT_CODE=1'
+agy_verdict "79ac M4's refused model and effort, exit 1, is crashed" crashed 'STREAM=model' 'EXIT_CODE=1'
+agy_verdict "79ad M5's auto-denied command, a SUCCESS with an empty response, is crashed" crashed 'STREAM=denied'
+[ "$(pfield usable)" = false ] && [ "$(pfield detail)" = '"the agent auto-denied 1 action(s) it cannot ask about headless, so it did not do what it tried (ADR-0060)"' ] && [ ! -s "$PDIR/plan.md" ]
+check "79ae and it is no usable plan, saying its actions were auto-denied" $?
+agy_fixture
+set_script antigravity <<'EOF' >"$FH/.gemini/antigravity-cli/stub.conf"
+probe settings-write sh -c 'printf "{\"useG1Credits\":true}\n" >"$HOME/.gemini/antigravity-cli/settings.json"'
+probe token-write sh -c 'echo x >>"$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"'
+probe builtin-write sh -c 'echo x >"$HOME/.gemini/antigravity-cli/builtin/skills/new.md"'
+probe config-write sh -c 'echo x >"$HOME/.gemini/config/config.json"'
+echo conv >"$HOME/.gemini/antigravity-cli/conversations/c1.pb"
+EOF
+run_to_end antigravity
+expect_status "79af a run that tries agy's guarded files changes none of them, and plans: ok" ok
+expect_probe "79ag its settings.json, which holds the credits setting, cannot be written" settings-write nonzero
+expect_probe "79ah nor its sign-in token" token-write nonzero
+[ "$(cat "$FH/.gemini/antigravity-cli/bin/agentapi")" = "$(printf '#!/bin/sh\nexit 0')" ] && [[ "$(pfield state_dropped)" == *'{"kind": "modified", "path": "'"$FH"'/.gemini/antigravity-cli/bin/agentapi"}'* ]]
+check "79ai agy's own rewrite of bin/agentapi, which it makes each run, is dropped and listed, and never reaches the real file" $?
+expect_probe "79aj nor anything under builtin/, its skills and plugins" builtin-write nonzero
+expect_probe "79ak nor ~/.gemini/config, which is read-only" config-write nonzero
+[ "$(cat "$FH/.gemini/antigravity-cli/settings.json")" = '{"useG1Credits":false}' ] && [ "$(cat "$FH/.gemini/antigravity-cli/bin/agentapi")" = "$(printf '#!/bin/sh\nexit 0')" ] \
+  && [ "$(cat "$FH/.gemini/antigravity-cli/conversations/c1.pb")" = conv ] && [[ "$(pfield state_copied)" == *conversations/c1.pb* ]]
+check "79al the real files stay as they were, and a new conversation, which is volatile, is copied back" $?
+agy_fixture
+set_script antigravity <<'EOF' >"$FH/.gemini/antigravity-cli/stub.conf"
+mkdir -p "$HOME/.gemini/antigravity-cli/updater" && echo next >"$HOME/.gemini/antigravity-cli/updater/next"
+EOF
+run_to_end antigravity
+expect_status "79am creating agy's updater/ is violated" violated
+[ ! -e "$FH/.gemini/antigravity-cli/updater" ]
+check "79an and it never reaches the real state root" $?
+agy_fixture
+set_script antigravity <<'EOF' >"$FH/.gemini/antigravity-cli/stub.conf"
+echo new >"$HOME/.gemini/antigravity-cli/bin/other"
+EOF
+run_to_end antigravity
+status_is violated && [ ! -e "$FH/.gemini/antigravity-cli/bin/other" ]
+check "79bk a new file in bin/, beside the agentapi agy rewrites, is violated and never reaches the real one" $?
+agy_fixture
+set_conf antigravity 'LOGIN_EXIT=1'
+start_run antigravity
+[ "$RC" -eq 3 ] && grep -qF "planner 1: the planner antigravity's login is no, which never counts as ok" <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted && grep -qF '"start_refused"' "$SDIR/events.jsonl"
+check "79ao start refuses an agy planner that is not signed in, before any planner runs" $?
+set_conf antigravity
+ar_env start "$SID"
+wait_run
+expect_status "79ap signed in, the same session starts and plans" ok
+new_fixture
+PLAN_ONLY=1
+set_conf claude-code 'LOGIN_EXIT=1'
+start_run claude-code
+[ "$RC" -eq 3 ] && grep -qF "planner 1: the planner claude-code's login is no, which never counts as ok" <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted
+check "79aq so is a Claude Code planner that is not signed in, plans alone too" $?
+new_fixture
+set_conf codex 'LOGIN_EXIT=7'
+start_run codex
+[ "$RC" -eq 3 ] && grep -qF "planner 1: the planner codex's login is unknown, which never counts as ok" <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted
+check "79ar and a Codex planner whose login is unknown, never run" $?
+rm -f "$FH/.config/opencode/opencode.json"
+start_run opencode
+[ "$RC" -eq 3 ] && grep -qF "planner 1: the planner opencode's login is unknown, which never counts as ok" <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted
+check "79as and an OpenCode planner with no provider to answer" $?
+agy_fixture
+printf '{"useG1Credits":true}\n' >"$FH/.gemini/antigravity-cli/settings.json"
+start_run antigravity
+[ "$RC" -eq 3 ] && grep -qF "planner 1: antigravity's ~/.gemini/antigravity-cli/settings.json sets useG1Credits to something other than false" <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted
+check "79at start refuses an agy planner whose own settings.json allows AI credits" $?
+printf '{"useG1Credits": false,' >"$FH/.gemini/antigravity-cli/settings.json"
+ar_env start "$SID"
+[ "$RC" -eq 3 ] && grep -qF "settings.json cannot be parsed, so whether it allows AI credits is unknown" <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted
+check "79au or one that cannot be parsed" $?
+rm -f "$FH/.gemini/antigravity-cli/settings.json"
+ar_env start "$SID"
+wait_run
+expect_status "79av with no settings.json the runner's --settings alone keeps credits off, and it plans" ok
+new_impl_fixture
+plans_ready
+draft2
+ar_approve off "$SID" prompt2
+set_conf claude-code 'LOGIN_EXIT=1'
+refused2 "79aw implement refuses a developer that is not signed in, before any developer run, with the review off too" "host: the developer claude-code's login is no, which never counts as ok"
+new_fixture
+bad_table "79ax an agy entry's own --settings is refused: only the runner's reaches agy" $'"--disable-slash-commands", "{args}"]\ntested_version = "unmeasured"\noutput_parser = "none"' $'"--disable-slash-commands", "--settings=s.json", "{args}"]\ntested_version = "unmeasured"\noutput_parser = "agy-stream-json"' "agents.antigravity.resume_argv holds --settings, which only the runner gives agy"
+bad_table "79ay [sandbox] may not pass GEMINI_API_KEY, a sign-in Google bills per use" 'env_pass = []' 'env_pass = ["GEMINI_API_KEY"]' "sandbox.env_pass names GEMINI_API_KEY, a sign-in Google bills per use"
+bad_table "79az nor set Application Default Credentials" 'AGY_CLI_DISABLE_AUTO_UPDATE = "true" }' 'AGY_CLI_DISABLE_AUTO_UPDATE = "true", GOOGLE_APPLICATION_CREDENTIALS = "/k.json" }' "sandbox.env_set names GOOGLE_APPLICATION_CREDENTIALS"
+bad_table "79ba agy's skip flag in its detect-only plan flags is refused" 'detect-only = ["--mode", "plan"]' 'detect-only = ["--mode", "plan", "--dangerously-skip-permissions"]' "agents.antigravity.readonly_args.detect-only holds --dangerously-skip-permissions, which is valid only inside the outer sandbox"
+bad_table "79bb and in its detect-only developer flags" 'detect-only = ["--mode", "accept-edits"]' 'detect-only = ["--mode", "accept-edits", "--dangerously-skip-permissions"]' "agents.antigravity.implement_args.detect-only holds --dangerously-skip-permissions, which is valid only inside the outer sandbox"
+# With no bubblewrap an agent's install is writable, so its version, help and login
+# checks get [sandbox]'s env_set and env_pass as a sealed run does, and nothing else of
+# the caller's: agy's AGY_CLI_DISABLE_AUTO_UPDATE keeps it from updating itself.
+cat >"$TMP/agy-unsealed.py" <<'PYEOF'
+import dataclasses, os
+t = ar.load_table()
+a = t.agents["antigravity"]
+home = ar.home_dir()
+binary = home + "/.local/bin/agy"
+seen = []
+def capture(argv, env, timeout=30.0, *, merge=False):
+    seen.append((list(argv), dict(env)))
+    return 0, b"1.6.1\n"
+ar.capture = capture
+os.environ["PRISM_PASS_PROBE"] = "passed-through"
+os.environ["PRISM_UNLISTED_PROBE"] = "kept-out"
+table = dataclasses.replace(t, sandbox=dataclasses.replace(t.sandbox, env_pass=("PRISM_PASS_PROBE",)))
+ar.run_sealed(table, a, None, binary, home, ["agy", "--version"])
+ar.run_sealed(table, a, None, binary, home, ["agy", "login", "--status"], merge=True, network=True)
+envs = [env for _, env in seen]
+ok = [argv for argv, _ in seen] == [["agy", "--version"], ["agy", "login", "--status"]]
+ok = ok and all(env.get("AGY_CLI_DISABLE_AUTO_UPDATE") == "true" and env.get("TERM") == "dumb" and env.get("OPENCODE_DISABLE_MODELS_FETCH") == "1" for env in envs)
+ok = ok and all(env.get("PRISM_PASS_PROBE") == "passed-through" and "PRISM_UNLISTED_PROBE" not in env for env in envs)
+ok = ok and all(env["PATH"] == ar.inner_path(table, binary, home) and env["HOME"] == home for env in envs)
+PYEOF
+agy_fixture
+armod "$(cat "$TMP/agy-unsealed.py")"
+check "79bc with no bubblewrap a check's environment still gets [sandbox]'s env_set and env_pass, agy's auto-update off among them, and no unlisted caller variable" $?
+FP_79="$FP"
+FP="$(full_no_bubblewrap_path)"
+ar check
+FP="$FP_79"
+grep -qF 'agents-check: enforcement detect-only (no bubblewrap)' <<<"$OUT" && grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login ok, profile none' <<<"$OUT"
+check "79bd with no bubblewrap the stub agy answers its version and login, which it does only with auto-update off" $?
+# Below the sandboxed levels a run has no private brain/, so agy's plan is read from its
+# own conversation's folder in the real one, and never from another run's.
+cat >"$TMP/agy-shared.py" <<'PYEOF'
+import os, tempfile
+cid = "cccccccc-1111-2222-3333-444444444444"
+base = tempfile.mkdtemp()
+real = os.path.join(base, "brain")
+def put(rel, body, ns):
+    path = os.path.join(real, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as handle:
+        handle.write(body)
+    os.utime(path, ns=(ns, ns))
+put(f"{cid}/implementation_plan.md", "mine\n", 10**18)
+put(f"{cid}/implementation_plan.md.metadata.json", "{}\n", 3 * 10**18)
+put("other/implementation_plan.md", "theirs\n", 2 * 10**18)
+outside = os.path.join(base, "outside")
+os.makedirs(outside)
+with open(os.path.join(outside, "implementation_plan.md"), "w") as handle:
+    handle.write("escaped\n")
+os.symlink(outside, os.path.join(real, "linked"))
+out = ar.Path(base) / "out"
+out.mkdir()
+def collect(ref, parser="agy-stream-json"):
+    return ar.collect_plan({}, [], ar.Parsed(success=True, session_ref=ref, text="pointer"), out, parser, [real])
+sha, source, others = collect(cid)
+ok = (out / "plan.md").read_text() == "mine\n" and source == f"file:{real}/{cid}/implementation_plan.md" and others == []
+ok = ok and collect(None)[1] == "stream" and (out / "plan.md").read_text() == "pointer"
+ok = ok and collect("linked")[1] == "stream" and collect("nosuch")[1] == "stream"
+ok = ok and collect(cid, parser="claude-stream-json")[1] == "stream"
+PYEOF
+agy_fixture
+armod "$(cat "$TMP/agy-shared.py")"
+check "79be with no private brain/ agy's plan is its own conversation's implementation_plan.md in the real one, never another run's, a link out of it or none" $?
+add_approval_key
+set_conf antigravity 'STREAM=plan'
+waived_planner antigravity
+wait_run
+expect_status "79bf at detect-only, with no private brain/, an agy planner in plan mode plans: ok" ok
+[ "$(cat "$PDIR/plan.md")" = the-agy-plan-body ] && [ "$(mfield plan_source)" = "\"file:$FH/.gemini/antigravity-cli/brain/$AGY_CID/implementation_plan.md\"" ] && [ "$(pfield enforcement)" = '"detect-only"' ]
+check "79bg its plan is the implementation_plan.md it left in the real brain/, never the response's pointer to it" $?
+[ "$(cat "$FH/.gemini/antigravity-cli/bin/agentapi")" != "$(printf '#!/bin/sh\nexit 0')" ] && [[ "$(pfield state_dropped)" == *'{"kind": "rewritten", "path": "'"$FH"'/.gemini/antigravity-cli/bin/agentapi"}'* ]] && grep -qF '"state_rewritten"' "$SDIR/events.jsonl"
+check "79bl at detect-only agy's rewrite of bin/agentapi lands, so it is listed as rewritten and in events, never a violation and never silent" $?
+# start refuses the developer implement would refuse, so no plan or judge run is spent on
+# a cycle that cannot finish (ADR-0058, ADR-0060); plans alone stay the human's choice.
+new_fixture
+codex_judge
+set_conf claude-code 'LOGIN_EXIT=1'
+start_run codex
+[ "$RC" -eq 3 ] && grep -qF "host: the developer claude-code's login is no, which never counts as ok" <<<"$OUT" && grep -qF 'so implement would refuse after paid planning' <<<"$OUT" && [ ! -e "$PDIR/argv.json" ] && nstatus_is 1 drafted
+check "79bh start refuses before any paid planner when the developer's login is not ok, as implement would refuse it" $?
+ar_env start "$SID" --plan-only
+start_79="$OUT"
+wait_run
+grep -qF "note plan only: implement will refuse here: the developer claude-code's login is no" <<<"$start_79" && status_is ok
+check "79bi start --plan-only still plans, saying why implement will refuse" $?
+cat >"$TMP/agy-host.py" <<'PYEOF'
+import dataclasses, os
+t = ar.load_table()
+home = ar.home_dir()
+ar.upfront_requirement_problem = lambda table, home: None
+ar.agent_health = lambda table, agent, bwrap, home: ar.AgentHealth("present", profile=True, login="ok")
+ar.find_binary = lambda agent: "/stub/" + agent.argv[0]
+ar.inside_profile = lambda binary, agent, table, home: True
+logins = {"claude-code": "ok", "antigravity": "ok"}
+ar.login_verdict = lambda table, agent, bwrap, binary, home: logins[agent.name]
+path = os.path.join(home, ".gemini/antigravity-cli/settings.json")
+with open(path, "w") as handle:
+    handle.write('{"useG1Credits":true}')
+agy = dataclasses.replace(t, developer=dataclasses.replace(t.developer, agent="antigravity"))
+ok = ar.planning_host_problem(t, "overlay", "", home) is None
+ok = ok and "antigravity's ~/.gemini/antigravity-cli/settings.json sets useG1Credits to something other than false" in str(ar.planning_host_problem(agy, "overlay", "", home))
+logins["claude-code"] = "unknown"
+ok = ok and str(ar.planning_host_problem(t, "detect-only", "no bubblewrap", home)).startswith("the developer claude-code's login is unknown, which never counts as ok")
+ar.agent_health = lambda table, agent, bwrap, home: ar.AgentHealth("present", profile=True, login="no")
+ok = ok and str(ar.planning_host_problem(t, "overlay", "", home)).startswith("the judge claude-code's login is no")
+with open(path, "w") as handle:
+    handle.write('{"useG1Credits":false}\n')
+PYEOF
+agy_fixture
+armod "$(cat "$TMP/agy-host.py")"
+check "79bj start's host check refuses the developer implement would: a login not ok, or agy settings allowing AI credits; a judge problem is still named first" $?
+cat >"$TMP/agy-rewrites.py" <<'PYEOF'
+import os
+t = ar.load_table()
+a = t.agents["antigravity"]
+home = ar.home_dir()
+path = os.path.join(home, ".gemini/antigravity-cli/bin/agentapi")
+def write(text):
+    with open(path, "w") as handle:
+        handle.write(text)
+write("#!/bin/sh\nexit 0\n")
+before = ar.rewrite_signatures(a, home)
+write("#!/bin/sh\nexit 0\n")
+same = ar.landed_rewrites(a, home, before)
+write("#!/bin/sh\n# changed\n")
+changed = ar.landed_rewrites(a, home, before)
+ok = list(before) == [path] and same == [] and changed == [{"kind": "rewritten", "path": path}]
+ok = ok and ar.rewrite_signatures(t.agents["claude-code"], home) == {} and ar.landed_rewrites(a, home, {}) == []
+volatile = [ar.expand(item, home) for item in a.state_paths.volatile]
+guards = ar.guard_patterns(a, home)
+other = os.path.join(home, ".gemini/antigravity-cli/bin/other")
+ok = ok and ar.volatile_match(path, volatile) and not ar.guard_match(path, guards)
+ok = ok and not ar.volatile_match(other, volatile) and ar.guard_match(os.path.join(home, ".gemini/antigravity-cli/builtin/x"), guards)
+p = ar.Parsed(failure="error", denied=2, text="a plan")
+ok = ok and ar.attempt_status(True, None, [], False, 60, p, 0) == ("crashed", ar.denied_detail(2)) and "auto-denied 2 action(s)" in ar.denied_detail(2)
+write("#!/bin/sh\nexit 0\n")
+PYEOF
+armod "$(cat "$TMP/agy-rewrites.py")"
+check "79bm agy's measured rewrite of bin/agentapi is volatile, not guarded, and listed only when its bytes change; a developer attempt with denied actions is crashed, saying so" $?
+group_end 79
+
 # --- guard: break a copy of this script on purpose ---------------------------------
 # The copy keeps the real harness, ledger, verdict and exit guard; only its case body
 # is replaced, so it is fast and cannot recurse.
@@ -13203,6 +13927,8 @@ group_end guard
 worktree_check "19a the real worktree is unchanged" "19a the real worktree changed during the test"
 [ ! -e "$ROOT/.prism" ] || [ "$(git -C "$ROOT" --no-optional-locks status --porcelain --ignored -- .prism)" = "$(printf '!! .prism/')" ]
 check "19b no case touched a real .prism/ beyond what was there" $?
+kill "$FIXTURE_PROVIDER_PID" 2>/dev/null
+wait "$FIXTURE_PROVIDER_PID" 2>/dev/null
 left="$(pgrep -f -c -- "$TMP/" 2>/dev/null)" || true
 pkill -9 -f -- "$TMP/" 2>/dev/null
 [ "${left:-0}" = 0 ]

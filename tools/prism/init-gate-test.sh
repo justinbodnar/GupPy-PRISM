@@ -1859,12 +1859,26 @@ run_in "$F10" "$H_NONE"
 check "10c with none installed there is no template: init refuses, names the fix, and writes nothing" $?
 refusal "$F10" 'reviewer_agent "none" is refused: the review is on by default in every cycle (ADR-0036)' < <(variant reviewer_agent 'reviewer_agent = "none"')
 check "10d reviewer_agent \"none\" is refused, with its own reason" $?
-refusal "$F10" "reviewer_agent 'nobody' is not in tools/prism/agents.toml (claude-code codex gemini opencode)" < <(variant reviewer_agent 'reviewer_agent = "nobody"')
+refusal "$F10" "reviewer_agent 'nobody' is not in tools/prism/agents.toml (antigravity claude-code codex opencode)" < <(variant reviewer_agent 'reviewer_agent = "nobody"')
 check "10e an unknown reviewer is refused" $?
-refusal "$F10" "reviewer_agent 'gemini' is disabled, so it cannot review (these can: claude-code codex)" < <(variant reviewer_agent 'reviewer_agent = "gemini"')
+refusal "$F10" "reviewer_agent 'antigravity' is disabled, so it cannot review (these can: claude-code codex)" < <(variant reviewer_agent 'reviewer_agent = "antigravity"')
 check "10f a disabled reviewer is refused" $?
+# The real table has no enabled agent that cannot review since OpenCode was turned off
+# (ADR-0060), so this fixture's table turns it back on for the one refusal.
+cp "$F10/tools/prism/agents.toml" "$TMP/x/agents-10g.toml"
+venv_py -S - "$F10/tools/prism/agents.toml" <<'PYEOF'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text, found = re.subn(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text)
+open(sys.argv[1], "w", encoding="utf-8").write(text)
+sys.exit(0 if found == 1 else 1)
+PYEOF
+on_10g=$?
 refusal "$F10" "reviewer_agent 'opencode' has review mode none, so it cannot review" < <(variant reviewer_agent 'reviewer_agent = "opencode"')
-check "10g an agent that cannot review is refused" $?
+rc_10g=$?
+cp "$TMP/x/agents-10g.toml" "$F10/tools/prism/agents.toml"
+[ "$on_10g" -eq 0 ] && [ "$rc_10g" -eq 0 ]
+check "10g an enabled agent that cannot review is refused" $?
 refusal "$F10" "the answers have no 'reviewer_agent': INSTALL.md asks for it" < <(variant reviewer_agent)
 check "10h the answers must name the reviewer" $?
 HOME_REFUSE="$H_NONE"
@@ -1914,7 +1928,7 @@ PYEOF
 done
 rm -f -- "${F10:?}/.prism/init-answers.toml"
 OUT="agents:$seen${odd:+; differ:$odd}"
-[ -z "$odd" ] && [ "$seen" = " claude-code codex opencode gemini" ]
+[ -z "$odd" ] && [ "$seen" = " claude-code codex opencode antigravity" ]
 check "10n for every agent in the table, init takes it as the reviewer exactly when agent-run.py's parse_table takes it as [reviewer]" $?
 answers "$F10" "$(variant reviewer_agent 'reviewer_agent = "codex"')"
 run_in "$F10" "$FHOME"
@@ -1996,7 +2010,7 @@ check "14f explicit judge model/effort survive even when its backend matches the
 rm -f -- "$F14/.prism/init-answers.toml"
 refusal "$F14" "judge_agent 'nobody' is not in tools/prism/agents.toml" < <(variant x; printf '%s\n' 'judge_agent = "nobody"')
 check "14g an unknown judge is refused before any project writes" $?
-refusal "$F14" "judge_agent 'gemini' is disabled" < <(variant x; printf '%s\n' 'judge_agent = "gemini"')
+refusal "$F14" "judge_agent 'antigravity' is disabled" < <(variant x; printf '%s\n' 'judge_agent = "antigravity"')
 check "14h a disabled judge is refused before any project writes" $?
 refusal "$F14" "judge_model 'two words' must match" < <(variant x; printf '%s\n' 'judge_model = "two words"')
 check "14i an invalid judge model is refused before any project writes" $?

@@ -786,6 +786,14 @@ new_fixture() { # new_fixture: sets FX (a temp repo), FH (its HOME), FT (its TMP
   FG="$TMP/f$SEQ/guard"
   mkdir -p "$FX/tools/prism" "$FX/src/pkg" "$FX/docs/sub" "$FX/ledger" "$FX/.codegraph" "$FT"
   cp "$SCRIPT_SRC" "$TABLE_SRC" "$FX/tools/prism/"
+  # OpenCode is on, as the recommend cases pin its stub: the real table turns it off by
+  # the human's word (ADR-0060), and its code stays.
+  "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text = re.sub(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text, count=1)
+open(sys.argv[1], "w", encoding="utf-8").write(text)
+PYEOF
   guard_files "$FX/tools/prism"
   printf '.codegraph/\n.ruff_cache/\n/.prism/\n*.log\n' >"$FX/.gitignore"
   printf 'readme\n' >"$FX/README.md"
@@ -2001,7 +2009,7 @@ check "01ae every command it hands the human is in the wrapper form and, with a 
 "$PY" -I -B - "$ORCH" <<'PYEOF'
 import re, sys
 lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-named = [line for line in lines if re.search(r"Claude|Codex|OpenCode|Gemini", line)]
+named = [line for line in lines if re.search(r"Claude|Codex|OpenCode|Gemini|Antigravity", line)]
 sys.exit(0 if len(named) == 1 and named[0].lstrip().startswith("z. ") else 1)
 PYEOF
 check "01w vendor-neutral: only step z's browser example names an agent" $?
@@ -2019,7 +2027,7 @@ says "02f then each agent's next model and effort" "  3 claude-code claude-sonne
 says "02g and so on" "  4 codex gpt-6.1-terra high (spread, 0 of 0 runs delivered, 0 judged)"
 says "02h it prints the flags draft takes" "draft with: --task-type tool --planner claude-code,model=claude-opus-5-5,effort=xhigh --planner codex,model=gpt-6.1-sol,effort=xhigh"
 says "02i an agent with a login that is never known is left out, saying why" "not counted: opencode: login unknown, which never counts as ok; add it by hand with --planner opencode"
-says "02j a disabled agent is left out, saying why" "not counted: gemini: disabled"
+says "02j a disabled agent is left out, saying why" "not counted: antigravity: disabled"
 first_out="$OUT"
 ar recommend tool
 [ "$OUT" = "$first_out" ]
@@ -3028,9 +3036,9 @@ stub_as node "$FX" codex.js
 scan_start
 says "12m node running codex.js counts" "pid $STUB codex"
 clear_stubs
-stub_as python3 "$FX" gemini
+stub_as python3 "$FX" agy
 scan_start
-says "12n a python-run agent counts, even one the table disables" "pid $STUB gemini"
+says "12n a python-run agent counts, even one the table disables" "pid $STUB antigravity"
 clear_stubs
 stub_bwrapped codex "$FX"
 scan_start
