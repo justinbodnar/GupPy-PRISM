@@ -5347,7 +5347,7 @@ table = tomllib.load(open(sys.argv[1], "rb"))
 ids = tomllib.load(open(sys.argv[2], "rb"))
 d = table["developer"]
 if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
-    want = {"agent": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 0.0, "max_attempts": 5}
+    want = {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 50.0, "max_attempts": 5}
     sys.exit(0 if d == want else 1)
 agent = table.get("agents", {}).get(d.get("agent"), {})
 attempts = d.get("max_attempts", 3)
