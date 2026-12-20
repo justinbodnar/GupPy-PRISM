@@ -396,10 +396,12 @@ builtin_argv = []
 isolate_args = []
 extract_args = []
 
-# Antigravity CLI, agy (ADR-0060): Gemini on the human's own Google subscription. It lands
-# off with no parser: the runner that checks a commit reads this table with its own reader,
-# which knew no agy-stream-json, so a later commit changing only this entry turns it on,
-# with its parser, measured version and models. The prompt goes on stdin as one
+# Antigravity CLI, agy (ADR-0060): Gemini on the human's own Google subscription. It landed
+# off with no parser, because the runner that checks a commit reads this table with its own
+# reader, which knew no agy-stream-json; a later commit changing only this entry turned it
+# on, with its parser, measured version and models. Each model is agy's full slug, effort
+# included, so efforts is empty and no --effort is sent: agy refuses a slug whose effort
+# differs from --effort, and reports the full slug it ran. The prompt goes on stdin as one
 # stream-json line. Its plan mode is only a prompt; the outer sandbox is the enforcement,
 # as for Codex, so --dangerously-skip-permissions is valid only inside it, and without it
 # headless agy denies every shell command. --sandbox is left out: it does nothing where its
@@ -411,8 +413,7 @@ extract_args = []
 # overlay level, and below it the runner lists the rewrite. Any other new file in bin/ is
 # a violation.
 [agents.antigravity]
-enabled = false
-disabled_reason = "lands off; a table-only commit turns it on once measured; ADR-0060"
+enabled = true
 endpoint = "google"
 argv = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "{args}"]
 version_argv = ["agy", "--version"]
@@ -422,13 +423,15 @@ model_flag = ["--model", "{model}"]
 effort_flag = ["--effort", "{effort}"]
 budget_flag = []
 resume_argv = ["agy", "--conversation", "{session_id}", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "{args}"]
-tested_version = "unmeasured"
-output_parser = "none"
+tested_version = "1.6.1"
+output_parser = "agy-stream-json"
 plan_paths = ["~/.gemini/antigravity-cli/brain"]
 transcript_paths = [
   "~/.gemini/antigravity-cli/brain",
   "~/.gemini/antigravity-cli/conversations",
   "~/.gemini/antigravity-cli/conversation_summaries.db",
+  "~/.gemini/antigravity-cli/conversation_summaries.db-wal",
+  "~/.gemini/antigravity-cli/conversation_summaries.db-shm",
   "~/.gemini/antigravity-cli/cache/last_conversations.json",
   "~/.gemini/antigravity-cli/log",
   "~/.gemini/antigravity-cli/cli.log",
@@ -437,7 +440,7 @@ install_paths = ["~/.local/bin/agy"]
 timeout_s = 1800
 max_budget_usd = 0.0
 max_parallel = 1
-models = []
+models = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high"]
 efforts = []
 
 [agents.antigravity.readonly_args]
