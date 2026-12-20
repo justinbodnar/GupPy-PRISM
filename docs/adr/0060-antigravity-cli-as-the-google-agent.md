@@ -1,7 +1,7 @@
 ---
 id: "0060"
 title: "Antigravity CLI as the Google agent"
-status: proposed
+status: accepted
 notes: "Amends ADR-0023's Gemini CLI entry, which it replaces; ADR-0022's OpenCode entry, which it turns off; ADR-0024's start and ADR-0026's implement, which refuse a planner or developer whose login is not ok; and ADR-0045's built-in replacement lists, which give agy none. Those ADRs are not edited."
 date: 2026-12-19
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0060: Antigravity CLI as the Google agent
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-19
 - **Deciders:** Justin Bodnar
 
