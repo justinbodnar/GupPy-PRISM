@@ -58,11 +58,67 @@ done
 # it runs inside a sandbox. A full run runs it before the tool and bubblewrap preflight
 # and goes on; case 00ac, first, counts it, and every other case still runs.
 TARGET_HELPERS="mutate:0:runner:-:f mutate_more:0:runner:-:m sabotage:1:runner:c:f sabotage2:1:runner:c:f ci_sabotage:1:runner:c:f eta_sabotage:1:runner:c:f eta_prop_sabotage:1:runner:c:f login_fixture:1:runner:-:f table_edit:0:table:-:m bad_table:1:table:c:f"
+# fixture_table <src> <dst> [agy-on]: the real table, with its [developer] and [reviewer]
+# the template's, which the cases pin, since a copy's make init writes its own human's
+# choice there (ADR-0048; 29y checks the real one). [developer]'s max_attempts is dropped,
+# so the cases run the default 3 rounds and group 72 sets its own (ADR-0051). OpenCode is
+# on, as the cases pin its stub: the real table turns it off by the human's word, which
+# 00q checks, and its code stays (ADR-0060). agy is off unless agy-on is given, as the
+# cases pin a host of three agents and a disabled one: the real table has it on, which
+# 00q checks, and group 79's fixtures take AGY_TABLE, the same table with agy on. The
+# targets check runs it before RUNTAG is set, and reads no process name.
+fixture_table() {
+  "$PY" -I - "$1" "$2" "${RUNTAG:-}" "${3:-}" <<'PYEOF'
+import re, sys
+src, dst, tag, agy = sys.argv[1:5]
+text = open(src, encoding="utf-8").read()
+text, found = re.subn(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text)
+if text.count("\n[agents.opencode]\nenabled = true\n") != 1 or found > 1:
+    raise SystemExit("agents.toml: want exactly one [agents.opencode], on or off by the human's word")
+agy_on = "\n[agents.antigravity]\nenabled = true\n"
+if text.count(agy_on) != 1:
+    raise SystemExit("agents.toml: want exactly one [agents.antigravity], on")
+if agy != "agy-on":
+    text = text.replace(agy_on, '\n[agents.antigravity]\nenabled = false\ndisabled_reason = "off in the fixtures; group 79 turns it on"\n')
+for name in ("opencode", "codex"):
+    old = f'process_names = ["{name}"]'
+    if text.count(old) != 1:
+        raise SystemExit(f"agents.toml: want exactly one {old}")
+    text = text.replace(old, f'process_names = ["{name}-{tag}"]')
+TEMPLATE = {
+    "developer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "14400"), ("max_budget_usd", "50.0")),
+    "reviewer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"), ("max_budget_usd", "10.0")),
+}
+for section, pairs in TEMPLATE.items():
+    head = f"\n[{section}]\n"
+    if text.count(head) != 1:
+        raise SystemExit(f"agents.toml: want exactly one [{section}]")
+    before, sep, rest = text.partition(head)
+    body, nxt, tail = rest.partition("\n[")
+    for key, value in pairs:
+        body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
+        if found != 1:
+            raise SystemExit(f"agents.toml: [{section}] has no {key}")
+    body = re.sub(r"^max_attempts = .*\n", "", body, flags=re.MULTILINE)
+    text = before + sep + body + nxt + tail
+open(dst, "w", encoding="utf-8").write(text)
+PYEOF
+}
+# A table helper edits a fixture fixture_table made from <table>, never <table> itself, so
+# a table target is checked against both fixtures, agy off and on: a copy's own
+# [developer] or [reviewer], which the fixtures replace, never makes one stale (ADR-0048).
 check_targets() { # check_targets <self-test> <runner> <table> [list]: 0 only when every target is present
-  "$PY" -I - "$1" "$TARGET_HELPERS" "$2" "$3" "${@:4}" <<'PYEOF'
+  local made rc
+  made="$(mktemp -d "${TMPDIR:-/tmp}/ar-targets.XXXXXX")" || return 1
+  if ! fixture_table "$3" "$made/agents.toml" || ! fixture_table "$3" "$made/agents-agy.toml" agy-on; then
+    echo "targets: FAIL - no fixture table could be made from $3"
+    rm -rf "$made"
+    return 1
+  fi
+  "$PY" -I - "$1" "$TARGET_HELPERS" "$2" "$made/agents.toml" "$made/agents-agy.toml" "${@:4}" <<'PYEOF'
 import json, re, sys
 
-# argv: <self-test> <helpers> <runner> <table> [list]. Each helper is
+# argv: <self-test> <helpers> <runner> <table> <agy table> [list]. Each helper is
 # name:index:file:case:copy, index being where its from-text sits among its arguments,
 # file "runner" or "table", case "c" when its first argument is the case's name, and copy
 # "m" when it edits the copy an earlier call made or "f" when it makes a fresh copy.
@@ -311,8 +367,8 @@ def text_of(word):
 
 
 def main():
-    path, spec, runner, table = sys.argv[1:5]
-    listing = sys.argv[5:] == ["list"]
+    path, spec, runner, table, agy_table = sys.argv[1:6]
+    listing = sys.argv[6:] == ["list"]
     helpers = {}
     for item in spec.split():
         name, index, target, case, copy = item.split(":")
@@ -320,6 +376,8 @@ def main():
     src = open(path, encoding="utf-8").read()
     files = {"runner": runner, "table": table}
     texts = {key: open(value, encoding="utf-8").read() for key, value in files.items()}
+    # Either fixture holds a table target; NUL, in no target, keeps one from spanning both.
+    texts["table"] += "\0" + open(agy_table, encoding="utf-8").read()
     lexer = Lexer(src)
     lexer.parse()
     # A variable resolves when its one plain assignment is static and nothing else sets it.
@@ -412,6 +470,9 @@ except (OSError, ValueError, IndexError, KeyError) as error:
     print(f"targets: FAIL - the check could not read its files: {error}")
     sys.exit(1)
 PYEOF
+  rc=$?
+  rm -rf "$made"
+  return "$rc"
 }
 if [ "${1:-}" = --check-targets ]; then
   if [ "$#" -ne 1 ]; then
@@ -644,51 +705,6 @@ trap 'exit 130' INT TERM HUP
 RUNTAG="$(printf '%07d' "$$")"
 FIXTURE_TABLE="$TMP/agents.toml"
 AGY_TABLE="$TMP/agents-agy.toml"
-# fixture_table <src> <dst> [agy-on]: the real table, with its [developer] and [reviewer]
-# the template's, which the cases pin, since a copy's make init writes its own human's
-# choice there (ADR-0048; 29y checks the real one). [developer]'s max_attempts is dropped,
-# so the cases run the default 3 rounds and group 72 sets its own (ADR-0051). OpenCode is
-# on, as the cases pin its stub: the real table turns it off by the human's word, which
-# 00q checks, and its code stays (ADR-0060). agy is off unless agy-on is given, as the
-# cases pin a host of three agents and a disabled one: the real table has it on, which
-# 00q checks, and group 79's fixtures take AGY_TABLE, the same table with agy on.
-fixture_table() {
-  "$PY" -I - "$1" "$2" "$RUNTAG" "${3:-}" <<'PYEOF'
-import re, sys
-src, dst, tag, agy = sys.argv[1:5]
-text = open(src, encoding="utf-8").read()
-text, found = re.subn(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text)
-if text.count("\n[agents.opencode]\nenabled = true\n") != 1 or found > 1:
-    raise SystemExit("agents.toml: want exactly one [agents.opencode], on or off by the human's word")
-agy_on = "\n[agents.antigravity]\nenabled = true\n"
-if text.count(agy_on) != 1:
-    raise SystemExit("agents.toml: want exactly one [agents.antigravity], on")
-if agy != "agy-on":
-    text = text.replace(agy_on, '\n[agents.antigravity]\nenabled = false\ndisabled_reason = "off in the fixtures; group 79 turns it on"\n')
-for name in ("opencode", "codex"):
-    old = f'process_names = ["{name}"]'
-    if text.count(old) != 1:
-        raise SystemExit(f"agents.toml: want exactly one {old}")
-    text = text.replace(old, f'process_names = ["{name}-{tag}"]')
-TEMPLATE = {
-    "developer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "14400"), ("max_budget_usd", "50.0")),
-    "reviewer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"), ("max_budget_usd", "10.0")),
-}
-for section, pairs in TEMPLATE.items():
-    head = f"\n[{section}]\n"
-    if text.count(head) != 1:
-        raise SystemExit(f"agents.toml: want exactly one [{section}]")
-    before, sep, rest = text.partition(head)
-    body, nxt, tail = rest.partition("\n[")
-    for key, value in pairs:
-        body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
-        if found != 1:
-            raise SystemExit(f"agents.toml: [{section}] has no {key}")
-    body = re.sub(r"^max_attempts = .*\n", "", body, flags=re.MULTILINE)
-    text = before + sep + body + nxt + tail
-open(dst, "w", encoding="utf-8").write(text)
-PYEOF
-}
 fixture_table "$TABLE_SRC" "$FIXTURE_TABLE" || exit 1
 fixture_table "$TABLE_SRC" "$AGY_TABLE" agy-on || exit 1
 
@@ -5331,7 +5347,7 @@ table = tomllib.load(open(sys.argv[1], "rb"))
 ids = tomllib.load(open(sys.argv[2], "rb"))
 d = table["developer"]
 if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
-    want = {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 50.0, "max_attempts": 5}
+    want = {"agent": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 0.0, "max_attempts": 5}
     sys.exit(0 if d == want else 1)
 agent = table.get("agents", {}).get(d.get("agent"), {})
 attempts = d.get("max_attempts", 3)
@@ -5346,6 +5362,7 @@ developer_choice "$TABLE_SRC" "$ROOT/tools/prism/project.toml"
 check "29y the real table's developer is the human's choice" $?
 # 29ag: a copy whose make init chose another developer and reviewer: its fixture table is
 # still the template's in both, and 29y takes its choice while the template's would not.
+# The copy's choice is Claude Code at another effort and cap, whatever this table names.
 DC="$TMP/developer-choice"
 mkdir -p "$DC"
 "$PY" -I - "$TABLE_SRC" "$DC/copy.toml" <<'PYEOF'
@@ -5354,6 +5371,8 @@ text = open(sys.argv[1], encoding="utf-8").read()
 for section, effort, budget in (("developer", "high", "25.0"), ("reviewer", "medium", "5.0")):
     before, sep, rest = text.partition(f"\n[{section}]\n")
     body, nxt, tail = rest.partition("\n[")
+    body = re.sub(r'^agent = .*$', 'agent = "claude-code"', body, count=1, flags=re.MULTILINE)
+    body = re.sub(r'^model = .*$', 'model = "claude-opus-5-5"', body, count=1, flags=re.MULTILINE)
     body = re.sub(r'^effort = .*$', f'effort = "{effort}"', body, count=1, flags=re.MULTILINE)
     body = re.sub(r'^max_budget_usd = .*$', f'max_budget_usd = {budget}', body, count=1, flags=re.MULTILINE)
     text = before + sep + body + nxt + tail

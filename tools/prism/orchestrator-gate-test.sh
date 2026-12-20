@@ -788,7 +788,8 @@ new_fixture() { # new_fixture: sets FX (a temp repo), FH (its HOME), FT (its TMP
   cp "$SCRIPT_SRC" "$TABLE_SRC" "$FX/tools/prism/"
   # OpenCode is on, as the recommend cases pin its stub: the real table turns it off by
   # the human's word (ADR-0060), and its code stays. agy is off, as 02j pins a disabled
-  # agent: the real table has it on.
+  # agent: the real table has it on. [developer] is the template's Claude Code, whose stub
+  # the cases run, whatever agent the human chose there (ADR-0048).
   "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
@@ -797,6 +798,16 @@ agy_on = "\n[agents.antigravity]\nenabled = true\n"
 if text.count(agy_on) != 1:
     raise SystemExit("agents.toml: want exactly one [agents.antigravity], on")
 text = text.replace(agy_on, '\n[agents.antigravity]\nenabled = false\ndisabled_reason = "off in the fixtures"\n')
+head = "\n[developer]\n"
+if text.count(head) != 1:
+    raise SystemExit("agents.toml: want exactly one [developer]")
+before, sep, rest = text.partition(head)
+body, nxt, tail = rest.partition("\n[")
+for key, value in (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("max_budget_usd", "50.0")):
+    body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
+    if found != 1:
+        raise SystemExit(f"agents.toml: [developer] has no {key}")
+text = before + sep + body + nxt + tail
 open(sys.argv[1], "w", encoding="utf-8").write(text)
 PYEOF
   guard_files "$FX/tools/prism"
