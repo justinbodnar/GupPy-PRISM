@@ -787,11 +787,16 @@ new_fixture() { # new_fixture: sets FX (a temp repo), FH (its HOME), FT (its TMP
   mkdir -p "$FX/tools/prism" "$FX/src/pkg" "$FX/docs/sub" "$FX/ledger" "$FX/.codegraph" "$FT"
   cp "$SCRIPT_SRC" "$TABLE_SRC" "$FX/tools/prism/"
   # OpenCode is on, as the recommend cases pin its stub: the real table turns it off by
-  # the human's word (ADR-0060), and its code stays.
+  # the human's word (ADR-0060), and its code stays. agy is off, as 02j pins a disabled
+  # agent: the real table has it on.
   "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 text = re.sub(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text, count=1)
+agy_on = "\n[agents.antigravity]\nenabled = true\n"
+if text.count(agy_on) != 1:
+    raise SystemExit("agents.toml: want exactly one [agents.antigravity], on")
+text = text.replace(agy_on, '\n[agents.antigravity]\nenabled = false\ndisabled_reason = "off in the fixtures"\n')
 open(sys.argv[1], "w", encoding="utf-8").write(text)
 PYEOF
   guard_files "$FX/tools/prism"

@@ -643,20 +643,28 @@ trap 'exit 130' INT TERM HUP
 # sibling's stub server nor a real agent's server can answer this run's probe.
 RUNTAG="$(printf '%07d' "$$")"
 FIXTURE_TABLE="$TMP/agents.toml"
-# fixture_table <src> <dst>: the real table, with its [developer] and [reviewer] the
-# template's, which the cases pin, since a copy's make init writes its own human's choice
-# there (ADR-0048; 29y checks the real one). [developer]'s max_attempts is dropped, so the
-# cases run the default 3 rounds and group 72 sets its own (ADR-0051). OpenCode is on, as
-# the cases pin its stub: the real table turns it off by the human's word, which 00q
-# checks, and its code stays (ADR-0060).
+AGY_TABLE="$TMP/agents-agy.toml"
+# fixture_table <src> <dst> [agy-on]: the real table, with its [developer] and [reviewer]
+# the template's, which the cases pin, since a copy's make init writes its own human's
+# choice there (ADR-0048; 29y checks the real one). [developer]'s max_attempts is dropped,
+# so the cases run the default 3 rounds and group 72 sets its own (ADR-0051). OpenCode is
+# on, as the cases pin its stub: the real table turns it off by the human's word, which
+# 00q checks, and its code stays (ADR-0060). agy is off unless agy-on is given, as the
+# cases pin a host of three agents and a disabled one: the real table has it on, which
+# 00q checks, and group 79's fixtures take AGY_TABLE, the same table with agy on.
 fixture_table() {
-  "$PY" -I - "$1" "$2" "$RUNTAG" <<'PYEOF'
+  "$PY" -I - "$1" "$2" "$RUNTAG" "${3:-}" <<'PYEOF'
 import re, sys
-src, dst, tag = sys.argv[1:4]
+src, dst, tag, agy = sys.argv[1:5]
 text = open(src, encoding="utf-8").read()
 text, found = re.subn(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text)
 if text.count("\n[agents.opencode]\nenabled = true\n") != 1 or found > 1:
     raise SystemExit("agents.toml: want exactly one [agents.opencode], on or off by the human's word")
+agy_on = "\n[agents.antigravity]\nenabled = true\n"
+if text.count(agy_on) != 1:
+    raise SystemExit("agents.toml: want exactly one [agents.antigravity], on")
+if agy != "agy-on":
+    text = text.replace(agy_on, '\n[agents.antigravity]\nenabled = false\ndisabled_reason = "off in the fixtures; group 79 turns it on"\n')
 for name in ("opencode", "codex"):
     old = f'process_names = ["{name}"]'
     if text.count(old) != 1:
@@ -682,6 +690,7 @@ open(dst, "w", encoding="utf-8").write(text)
 PYEOF
 }
 fixture_table "$TABLE_SRC" "$FIXTURE_TABLE" || exit 1
+fixture_table "$TABLE_SRC" "$AGY_TABLE" agy-on || exit 1
 
 snapshot() {
   git -C "$ROOT" --no-optional-locks status --porcelain --untracked-files=all --ignored 2>&1
@@ -1876,13 +1885,16 @@ import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
 a = t["agents"]
 ok = set(a) == {"claude-code", "codex", "opencode", "antigravity"}
-ok = ok and all(a[n]["enabled"] for n in ("claude-code", "codex")) and not any(a[n]["enabled"] for n in ("opencode", "antigravity"))
+ok = ok and all(a[n]["enabled"] for n in ("claude-code", "codex", "antigravity")) and not a["opencode"]["enabled"]
 ok = ok and "2026-12-19" in a["opencode"]["disabled_reason"] and "llama-server" in a["opencode"]["disabled_reason"]
 g = a["antigravity"]
-ok = ok and (g["output_parser"], g["tested_version"], g["models"], g["endpoint"]) == ("none", "unmeasured", [], "google")
+ok = ok and "disabled_reason" not in g
+ok = ok and (g["output_parser"], g["tested_version"], g["models"], g["efforts"], g["endpoint"]) == ("agy-stream-json", "1.6.1", ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high"], [], "google")
+db = "~/.gemini/antigravity-cli/conversation_summaries.db"
+ok = ok and all(p in g["transcript_paths"] for p in (db, db + "-wal", db + "-shm"))
 sys.exit(0 if ok else 1)
 PYEOF
-check "00q the real table has the four entries: OpenCode off by the human's word, antigravity landed off with no parser" $?
+check "00q the real table has the four entries: OpenCode off by the human's word, antigravity on with its parser, measured version, full-slug models and its database's side files masked" $?
 ! grep -qE -- '"--attach"|\{prompt\}' "$TABLE_SRC"
 check "00r the real table holds no --attach and no prompt placeholder" $?
 grep -qF 'readonly_args.overlay' "$SCRIPT_SRC" || grep -qF 'detect-only = ["-s", "read-only"]' "$TABLE_SRC"
@@ -2028,7 +2040,7 @@ bad_table "01o bypassPermissions under detect-only" 'detect-only = ["--agent", "
 bad_table "01p --dangerously-* under detect-only" 'detect-only = ["--agent", "plan"]' 'detect-only = ["--dangerously-x"]' "valid only inside the outer sandbox"
 bad_table "01q an unknown parser" 'output_parser = "codex-jsonl"' 'output_parser = "guess"' "is not a known parser"
 bad_table "01r parser none on an enabled agent" 'output_parser = "codex-jsonl"' 'output_parser = "none"' "is not a known parser"
-bad_table "01s disabled with no reason" 'disabled_reason = "lands off; a table-only commit turns it on once measured; ADR-0060"' '' "needs disabled_reason"
+bad_table "01s disabled with no reason" $'enabled = true\nendpoint = "openai"' $'enabled = false\nendpoint = "openai"' "needs disabled_reason"
 bad_table "01t a reason while enabled" 'argv = ["claude",' $'disabled_reason = "x"\nargv = ["claude",' "needs disabled_reason"
 bad_table "01u empty readonly_args on an enabled agent" 'overlay = ["--agent", "plan"]' 'overlay = []' "is empty at some level"
 bad_table "01v a budget flag with a budget of 0" 'max_budget_usd = 10.0' 'max_budget_usd = 0.0' "max_budget_usd above 0 exactly with budget_flag"
@@ -2073,7 +2085,7 @@ grep -qF 'agents-check: codex: installed 0.166.0 (tested), flags ok, login ok, p
 check "02d Codex's line" $?
 grep -qF 'agents-check: opencode: installed 1.19.5 (tested), flags ok, login ok, profile ok' <<<"$OUT"
 check "02e OpenCode's login is its stub provider's ok, and its useless check is never run" $?
-grep -qF 'agents-check: antigravity: disabled (lands off; a table-only commit turns it on once measured; ADR-0060)' <<<"$OUT"
+grep -qF 'agents-check: antigravity: disabled (off in the fixtures; group 79 turns it on)' <<<"$OUT"
 check "02f antigravity is disabled" $?
 ! grep -qF "$EMAIL_CANARY" <<<"$OUT"
 check "02g a login check's output, which can hold the email, is never printed" $?
@@ -13253,11 +13265,10 @@ check "78o only final human acknowledgement advances an autonomous run's private
 group_end 78
 
 # --- 79 Antigravity CLI, agy (ADR-0060) ---------------------------------------------
-# The real table lands agy off with no parser (00q), so each fixture here turns it on as
-# the later table-only commit will, and lays its state root out as measured on agy 1.6.1;
-# its stub answers at agy's real install path. The unit cases import the fixture's runner
-# and start no agy, real or stub: they stand in for its login and binary in Python.
-AGY_OFF=$'enabled = false\ndisabled_reason = "lands off; a table-only commit turns it on once measured; ADR-0060"'
+# The fixtures keep agy off (fixture_table), so each fixture here takes AGY_TABLE, which
+# has it on as the real table does (00q), and lays its state root out as measured on agy
+# 1.6.1; its stub answers at agy's real install path. The unit cases import the fixture's
+# runner and start no agy, real or stub: they stand in for its login and binary in Python.
 AGY_CID="cccccccc-1111-2222-3333-444444444444"
 agy_fixture() { # agy_fixture: a fixture whose table runs agy, its state root laid out as measured
   new_fixture
@@ -13268,7 +13279,7 @@ agy_fixture() { # agy_fixture: a fixture whose table runs agy, its state root la
   printf 'session\n' >"$g/antigravity-oauth-token-unified-session"
   printf '#!/bin/sh\nexit 0\n' >"$g/bin/agentapi"
   printf '{}\n' >"$FH/.gemini/config/config.json"
-  table_edit "$AGY_OFF" 'enabled = true' && table_edit 'output_parser = "none"' 'output_parser = "agy-stream-json"'
+  cp "$AGY_TABLE" "$FX/tools/prism/agents.toml"
 }
 agy_verdict() { # agy_verdict <case> <status> <settings line>...: one agy planner, run to its end
   local name="$1" want="$2"
@@ -13574,19 +13585,19 @@ check "79l agy has no replacement list: a paid agent never reruns its work" $?
 armod "$(cat "$TMP/agy-plan.py")"
 check "79m agy's plan is its own conversation's implementation_plan.md, never a newer file beside it; else the response; an empty one is none" $?
 ar check
-grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login ok, profile ok' <<<"$OUT" && ! grep -qF "$EMAIL_CANARY" <<<"$OUT"
+grep -qF 'agents-check: antigravity: installed 1.6.1 (tested), flags ok, login ok, profile ok' <<<"$OUT" && ! grep -qF "$EMAIL_CANARY" <<<"$OUT"
 check "79n agents-check: agy's help names every flag the table and the runner give it, its login is ok, and the account it names is never printed" $?
 set_conf antigravity 'LOGIN_EXIT=1'
 ar check
-grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login no, profile ok' <<<"$OUT"
+grep -qF 'agents-check: antigravity: installed 1.6.1 (tested), flags ok, login no, profile ok' <<<"$OUT"
 check "79o exit 1 saying it is not signed in is no" $?
 set_conf antigravity 'LOGIN_EXIT=1' "LOGIN_TEXT='Error: could not verify saved credentials: dial tcp: lookup oauth2.googleapis.com: connection refused'"
 ar check
-grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login unknown, profile ok' <<<"$OUT"
+grep -qF 'agents-check: antigravity: installed 1.6.1 (tested), flags ok, login unknown, profile ok' <<<"$OUT"
 check "79p exit 1 that could not verify the saved sign-in is unknown, never no" $?
 set_conf antigravity 'LOGIN_EXIT=2'
 ar check
-grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login unknown, profile ok' <<<"$OUT"
+grep -qF 'agents-check: antigravity: installed 1.6.1 (tested), flags ok, login unknown, profile ok' <<<"$OUT"
 check "79q any other exit is unknown" $?
 set_conf antigravity
 strace -f -qq -v -s 4096 -e trace=execve -o "$TMP/agy-trace" env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" check >/dev/null 2>&1
@@ -13711,7 +13722,7 @@ ar_approve off "$SID" prompt2
 set_conf claude-code 'LOGIN_EXIT=1'
 refused2 "79aw implement refuses a developer that is not signed in, before any developer run, with the review off too" "host: the developer claude-code's login is no, which never counts as ok"
 new_fixture
-bad_table "79ax an agy entry's own --settings is refused: only the runner's reaches agy" $'"--disable-slash-commands", "{args}"]\ntested_version = "unmeasured"\noutput_parser = "none"' $'"--disable-slash-commands", "--settings=s.json", "{args}"]\ntested_version = "unmeasured"\noutput_parser = "agy-stream-json"' "agents.antigravity.resume_argv holds --settings, which only the runner gives agy"
+bad_table "79ax an agy entry's own --settings is refused: only the runner's reaches agy" $'"--disable-slash-commands", "{args}"]\ntested_version = "1.6.1"\noutput_parser = "agy-stream-json"' $'"--disable-slash-commands", "--settings=s.json", "{args}"]\ntested_version = "1.6.1"\noutput_parser = "agy-stream-json"' "agents.antigravity.resume_argv holds --settings, which only the runner gives agy"
 bad_table "79ay [sandbox] may not pass GEMINI_API_KEY, a sign-in Google bills per use" 'env_pass = []' 'env_pass = ["GEMINI_API_KEY"]' "sandbox.env_pass names GEMINI_API_KEY, a sign-in Google bills per use"
 bad_table "79az nor set Application Default Credentials" 'AGY_CLI_DISABLE_AUTO_UPDATE = "true" }' 'AGY_CLI_DISABLE_AUTO_UPDATE = "true", GOOGLE_APPLICATION_CREDENTIALS = "/k.json" }' "sandbox.env_set names GOOGLE_APPLICATION_CREDENTIALS"
 bad_table "79ba agy's skip flag in its detect-only plan flags is refused" 'detect-only = ["--mode", "plan"]' 'detect-only = ["--mode", "plan", "--dangerously-skip-permissions"]' "agents.antigravity.readonly_args.detect-only holds --dangerously-skip-permissions, which is valid only inside the outer sandbox"
@@ -13748,7 +13759,7 @@ FP_79="$FP"
 FP="$(full_no_bubblewrap_path)"
 ar check
 FP="$FP_79"
-grep -qF 'agents-check: enforcement detect-only (no bubblewrap)' <<<"$OUT" && grep -qF 'agents-check: antigravity: installed 1.6.1 (untested), flags ok, login ok, profile none' <<<"$OUT"
+grep -qF 'agents-check: enforcement detect-only (no bubblewrap)' <<<"$OUT" && grep -qF 'agents-check: antigravity: installed 1.6.1 (tested), flags ok, login ok, profile none' <<<"$OUT"
 check "79bd with no bubblewrap the stub agy answers its version and login, which it does only with auto-update off" $?
 # Below the sandboxed levels a run has no private brain/, so agy's plan is read from its
 # own conversation's folder in the real one, and never from another run's.
