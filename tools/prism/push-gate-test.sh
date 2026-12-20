@@ -69,7 +69,7 @@ cleanup() {
 }
 
 # --- completion ledger (ROADMAP Session 1.30) ----------------------------------
-PLAN="01:4 02:4 03:3 04:8 05:2 06:3 07:6 08:9 09:4 10:4 11:7 guard:12 12:3"
+PLAN="01:4 02:4 03:7 04:9 05:2 06:3 07:6 08:9 09:4 10:4 11:7 guard:12 12:3"
 SELF_NAME="push-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -399,6 +399,34 @@ TAG_OID="$("$GIT" -C "$FX_REPO" rev-parse v-good)"
 push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin v-good
 [ "$RC" -eq 0 ] && [ "$(ref_at "$FX_BARE" refs/tags/v-good)" = "$TAG_OID" ]
 check "03c a clean annotated tag passes and lands in the remote" $?
+
+K03D="$(stripe_fake)"
+g "$FX_REPO" tag -a v-inner -m "inner note with $K03D"
+g "$FX_REPO" -c advice.nestedTag=false tag -a v-outer -m "clean outer tag" v-inner
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin v-outer
+assert_blocked "03d a fake key in the inner tag of a tag chain is blocked and redacted" "$FX_BARE" refs/tags/v-outer "absent" "tag message" "$K03D"
+
+BLOB03="$(printf 'clean blob\n' | "$GIT" -C "$FX_REPO" hash-object -w --stdin)"
+g "$FX_REPO" tag -a v-blob -m "clean blob tag" "$BLOB03"
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin v-blob
+assert_blocked "03e an annotated tag that points at a blob is refused (fail closed)" "$FX_BARE" refs/tags/v-blob "absent" "points at a blob, which push-check cannot scan"
+
+TREE03="$("$GIT" -C "$FX_REPO" rev-parse 'HEAD^{tree}')"
+g "$FX_REPO" tag v-tree "$TREE03"
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin v-tree
+assert_blocked "03f a ref that points straight at a tree is refused (fail closed)" "$FX_BARE" refs/tags/v-tree "absent" "pushed ref points at a tree"
+
+fixture mergetag03 "$T3"
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- -u origin master
+B03G="$(ref_at "$FX_BARE" refs/heads/master)"
+K03G="$(stripe_fake)"
+TREE03G="$("$GIT" -C "$FX_REPO" rev-parse 'HEAD^{tree}')"
+WHO03="fixture <fixture@example.invalid> 1700000000 +0000"
+M03G="$(printf 'tree %s\nparent %s\nauthor %s\ncommitter %s\nmergetag object %s\n type commit\n tag v-signed\n tagger %s\n \n release with %s\n\nclean merge message\n' \
+  "$TREE03G" "$B03G" "$WHO03" "$WHO03" "$B03G" "$WHO03" "$K03G" | "$GIT" -C "$FX_REPO" hash-object -t commit -w --stdin)"
+"$GIT" -C "$FX_REPO" update-ref refs/heads/master "$M03G"
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin master
+assert_blocked "03g a fake key in a commit's mergetag header is blocked and redacted" "$FX_BARE" refs/heads/master "$B03G" "mergetag" "$K03G"
 group_end 03
 
 # --- 04 listed term in every field, case-insensitivity, and NFKC ---------------
@@ -484,6 +512,16 @@ g "$FX_REPO" add fw.txt
 g "$FX_REPO" commit -q -m 'nfkc variant'
 push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin master
 assert_blocked "04h matching NFKC-normalizes fullwidth characters and withholds the value" "$FX_BARE" refs/heads/master "$B04H" "term 1" "$T4" "$T4_FW"
+
+fixture term04i "$T4"
+printf '\357\273\277%s\n' "$T4" >"$FX_HOME/.config/prism/private-terms"
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- -u origin master
+B04I="$(ref_at "$FX_BARE" refs/heads/master)"
+printf 'bom %s\n' "$T4" >"$FX_REPO/bom.txt"
+g "$FX_REPO" add bom.txt
+g "$FX_REPO" commit -q -m 'bom check'
+push_fx "$FX_REPO" "$FX_HOME" "$FXPATH" -- origin master
+assert_blocked "04i a byte-order mark before the first listed term does not hide it" "$FX_BARE" refs/heads/master "$B04I" "bom.txt:1" "$T4"
 group_end 04
 
 # --- 05 derived term: home directory path only (Change 2) ----------------------

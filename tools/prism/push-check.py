@@ -185,7 +185,9 @@ def load_private_terms(home_dir: str) -> tuple[list[Term], StatusProblem | None]
             os.close(fd)
 
     try:
-        content = raw.decode("utf-8")
+        # utf-8-sig drops a leading byte-order mark, which would otherwise
+        # stick to the first term so that it never matched.
+        content = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         return [], StatusProblem(
             STATUS_WRONG_VALUE,
@@ -606,6 +608,40 @@ def collect_commits(
     ]
 
 
+MAX_TAG_CHAIN = 64
+
+
+def tag_chain(
+    git_bin: str, tag_oid: str, env: Mapping[str, str]
+) -> tuple[list[str], str, str]:
+    """Follow an annotated tag through every tag it points at.
+
+    Returns (tag_oids, target_oid, target_type): each tag in the chain is
+    pushed, so each one's tagger and message must be scanned, not only the
+    outermost one's.
+    """
+    chain: list[str] = []
+    oid = tag_oid
+    while True:
+        if oid in chain or len(chain) >= MAX_TAG_CHAIN:
+            raise CheckError(f"annotated tag chain at {tag_oid[:12]} is too long")
+        chain.append(oid)
+        proc = run_git(git_bin, ["cat-file", "tag", oid], env)
+        if proc.returncode != 0:
+            raise CheckError(f"git cat-file tag failed for {oid[:12]}")
+        target = kind = ""
+        for raw_hdr in proc.stdout.partition(b"\n\n")[0].splitlines():
+            if raw_hdr.startswith(b"object "):
+                target = raw_hdr[len(b"object ") :].decode("ascii", "replace").strip()
+            elif raw_hdr.startswith(b"type "):
+                kind = raw_hdr[len(b"type ") :].decode("ascii", "replace").strip()
+        if not HEX_OID_RE.match(target) or not kind:
+            raise CheckError(f"annotated tag {oid[:12]} has no object or type")
+        if kind != "tag":
+            return chain, target, kind
+        oid = target
+
+
 def collect_push_targets(
     git_bin: str,
     remote_name: str,
@@ -650,16 +686,29 @@ def collect_push_targets(
             obj_type = obj_type_proc.stdout.decode("ascii", "replace").strip()
             commit_oid: str | None = None
             if obj_type == "tag":
-                if local_oid != remote_oid and local_oid not in seen_tags:
-                    seen_tags.add(local_oid)
-                    tags.append(local_oid)
-                peeled = run_git(
-                    git_bin, ["rev-parse", "--verify", f"{local_oid}^{{commit}}"], env
-                )
-                if peeled.returncode == 0:
-                    commit_oid = peeled.stdout.decode("ascii", "replace").strip()
+                chain, target, target_type = tag_chain(git_bin, local_oid, env)
+                if local_oid != remote_oid:
+                    for tag_oid in chain:
+                        if tag_oid not in seen_tags:
+                            seen_tags.add(tag_oid)
+                            tags.append(tag_oid)
+                if target_type != "commit":
+                    # A tree or blob has no commit range: its content would
+                    # leave unscanned, so refuse it (fail closed).
+                    raise CheckError(
+                        f"pushed tag {local_oid[:12]} points at a {target_type}, "
+                        "which push-check cannot scan",
+                        "push tags that point at commits",
+                    )
+                commit_oid = target
             elif obj_type == "commit":
                 commit_oid = local_oid
+            else:
+                raise CheckError(
+                    f"pushed ref points at a {obj_type} ({local_oid[:12]}), "
+                    "which push-check cannot scan",
+                    "push only commits, and tags that point at commits",
+                )
             if commit_oid:
                 for sha in collect_commits(
                     git_bin,
@@ -756,6 +805,26 @@ def scan_commit(
 
     if raw_fields[4].strip():
         messages.append(MessageItem("commit", short, "commit message", raw_fields[4]))
+
+    # A merged signed tag travels in the commit's mergetag header, with its own
+    # tagger and message, which the format above does not print.
+    raw_commit = run_git(git_bin, ["cat-file", "commit", sha], env)
+    if raw_commit.returncode != 0:
+        raise CheckError(f"git cat-file commit failed for {short}")
+    mergetags: list[bytes] = []
+    in_mergetag = False
+    for raw_hdr in raw_commit.stdout.partition(b"\n\n")[0].split(b"\n"):
+        if raw_hdr.startswith(b" "):
+            if in_mergetag:
+                mergetags[-1] += b"\n" + raw_hdr[1:]
+            continue
+        in_mergetag = raw_hdr.startswith(b"mergetag ")
+        if in_mergetag:
+            mergetags.append(raw_hdr[len(b"mergetag ") :])
+    for payload in mergetags:
+        for term in matching_terms(payload.decode("utf-8", "replace"), terms):
+            record(f"  finding: {term.label}  mergetag  commit {short}")
+        messages.append(MessageItem("commit", short, "mergetag", payload))
 
     # File names added or modified in this commit (excluding deletions).
     names_proc = run_git(
