@@ -352,7 +352,7 @@ OpenCode context statistics: A reader, measured on one session (ADR-0022).
 
 ## Antigravity CLI (Gemini)
 
-Antigravity CLI, `agy`, runs Gemini on your own Google subscription, as a planner or as the developer (ADR-0060). Its table entry, `[agents.antigravity]`, lands off, so nothing here runs it until the step at the end. Measured on agy 1.6.1.
+Antigravity CLI, `agy`, runs Gemini on your own Google subscription, as a planner or as the developer (ADR-0060). Its table entry, `[agents.antigravity]`, landed off and is now on, as the step at the end says. Measured on agy 1.6.1.
 
 **Install it** by the steps at <https://antigravity.google/docs/install/>. The binary must end up at `~/.local/bin/agy`, the one path the entry's `install_paths` binds. Bound read-only, it cannot update itself inside a run. Turn its self-update off in your own shell too, so the version you measured is the one that runs:
 
@@ -382,14 +382,14 @@ agy usage --json
 
 A run spends the plan's quota. Credits used should not move. A run that finds the quota spent fails, and nothing reruns it on a paid agent: agy has no replacement list.
 
-**Turning it on** is a later commit that changes only `[agents.antigravity]`. The runner that checks a commit reads the table with its own reader, so this entry could not name the new parser in the commit that added it. That commit sets:
+**Turning it on** was a later commit that changed only `[agents.antigravity]`. The runner that checks a commit reads the table with its own reader, so this entry could not name the new parser in the commit that added it. That commit set:
 
 - `enabled = true`, with `disabled_reason` removed
 - `output_parser = "agy-stream-json"`
-- `tested_version` to what `agy --version` printed
-- `models` to the human's choice
+- `tested_version` to what `agy --version` printed, `1.6.1`
+- `models` to the human's choice: `gemini-4-neon-xhigh`, `gemini-4-neon-high` and `gemini-4-carbon-high`. Each is agy's full slug with its effort in it, so `efforts` stays empty and the runner sends no `--effort`.
 
-`make agents-check` must then show `antigravity: installed <version> (tested), flags ok, login ok, profile ok`. A runner-driven planner run, and a developer run with its resume, prove it (ADR-0040 section 7). Then:
+`make agents-check` then showed `antigravity: installed 1.6.1 (tested), flags ok, login ok, profile ok`. A runner-driven planner run proved the planner role: `gemini-4-neon-xhigh` requested and reported, enforcement overlay, exit 0, no violation, and only the plan's Gemini quota spent. A developer run with its resume proves the developer role (ADR-0040 section 7), and none has run yet. Then:
 
 - A planner is `--planner antigravity[,model=M]`.
 - To make it the developer, the human sets `[developer]` to `agent = "antigravity"` with `max_budget_usd = 0.0`, because agy has no native cost cap.
