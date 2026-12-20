@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:27 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1256,6 +1256,24 @@ OUT="first=$WHY_FIRST_RC structure=$WHY_STRUCTURE_RC repeat=$WHY_REPEAT_RC"$'\n'
   && grep -qxF 'init: OK - nothing to change' <<<"$WHY_REPEAT_OUT" \
   && [ "$(fx_state "$F04WHY")" = "$WHY_BEFORE" ]
 check "04aa starter benefit branding becomes PRISM after rename; image-first link and public clone URL survive, structure passes and repeated init is unchanged" $?
+F04PUSH="$TMP/fx/init-prepush"
+cp -a "$FX1" "$F04PUSH"
+H04PUSH="$TMP/fx/h04push"
+mkdir -p "$H04PUSH"
+PUSH_MODE="$("$GIT" -C "$F04PUSH" ls-files -s .githooks/pre-push | cut -d' ' -f1)"
+(cd "$F04PUSH" && env -i PATH="$FPATH" HOME="$H04PUSH" LC_ALL=C "$MAKE" hooks >/dev/null 2>&1)
+DOC_MISS="$(cd "$F04PUSH" && env -i PATH="$FPATH" HOME="$H04PUSH" LC_ALL=C "$MAKE" doctor 2>&1 || true)"
+mkdir -p "$H04PUSH/.config/prism"
+printf 'initcopyterm99\n' >"$H04PUSH/.config/prism/private-terms"
+chmod 600 "$H04PUSH/.config/prism/private-terms"
+DOC_OK="$(cd "$F04PUSH" && env -i PATH="$FPATH" HOME="$H04PUSH" LC_ALL=C "$MAKE" doctor 2>&1 || true)"
+OUT="mode=$PUSH_MODE"$'\n'"$DOC_MISS"$'\n'"---"$'\n'"$DOC_OK"
+[ "$PUSH_MODE" = 100755 ] && [ -x "$F04PUSH/.githooks/pre-push" ] \
+  && grep -qE '^OK +hooks: \.githooks/pre-commit, pre-merge-commit and pre-push run$' <<<"$DOC_MISS" \
+  && grep -qE '^MISSING +push guard: ~/\.config/prism/private-terms' <<<"$DOC_MISS" \
+  && grep -qE '^OK +push guard: ~/\.config/prism/private-terms \(1 listed' <<<"$DOC_OK" \
+  && ! grep -qF 'initcopyterm99' <<<"$DOC_OK"
+check "04ab a copy made by make init keeps .githooks/pre-push at mode 100755 and doctor reports both the hook and push guard (ADR-0061)" $?
 group_end 04
 
 # --- 05 a second init with the same answers is a no-op -------------------------------

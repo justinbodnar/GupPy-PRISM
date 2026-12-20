@@ -1,6 +1,6 @@
 # Git hooks
 
-This directory holds the repository's tracked git hooks. There are two: `pre-commit`, which runs the gate, and `pre-merge-commit`, which sends a merge to it.
+This directory holds the repository's tracked git hooks. There are three: `pre-commit`, which runs the gate, `pre-merge-commit`, which sends a merge to it, and `pre-push`, which checks a push for secrets and private terms before it leaves the machine.
 
 ## Enable after cloning
 
@@ -46,6 +46,20 @@ git commit
 ```
 
 `docs/DOWNSTREAM.md` § "Take template updates" has the first merge, which adopts the template's history.
+
+## Before a push
+
+`pre-push` is the human's own safety net before objects leave the machine ([ADR-0061](../docs/adr/0061-check-a-push-before-it-leaves-the-machine.md)). It scrubs make's environment the same way `pre-commit` does, passes `$1` and `$2` as `PRISM_PUSH_REMOTE` and `PRISM_PUSH_URL` and git's stdin unchanged to `make -f Makefile push-check`, and aborts the push on any non-zero exit. It does not replace ADR-0023/ADR-0026 push authorization (`agent-run.py push` still requires a signed accept and still runs through this hook; only the runner's private `prism-local` checkpoints inside `.git` pass `--no-verify`).
+
+`make push-check` checks three things:
+
+1. **Secrets in content** through the same hardened full-history scan as `make secrets-history` (redacted, no baseline, merge diffs with `-m`, shallow-clone refusal), with its output filtered through `tools/prism/push-check.py` so any file path matching a private term is reported as `a file name` and home directory paths are replaced with `~`.
+2. **Secrets in messages** for the pushed commits and pushed annotated tags only, piping commit messages, taggers and tag messages to `gitleaks stdin` with the same version pin, config and flags.
+3. **Private terms in pushed changes** only (found with `git rev-list <local> --not <remote sha if present locally> --remotes=<remote>`, or full history on a first push to an empty remote): author and committer names and emails, commit messages, added or modified file names, added lines (including merges via `-m` and ASCII inside binaries via `--text`, with git config, attributes and replace refs neutralized), and annotated taggers, tag names and tag messages.
+
+The private-terms list lives outside every checkout at `~/.config/prism/private-terms`. Create it yourself with mode `0600` (`install -m 600 /dev/null ~/.config/prism/private-terms`) and edit it by hand: one literal term per line, at least 4 characters each (`#` comment lines and blank lines are ignored; matching is NFKC case-insensitive). Agents never create or read it. Your home directory path is always checked as a derived term even when the list has 0 terms. Missing or unsafe files (wrong mode, symlink, non-regular file, wrong owner, short term), missing or wrong-version `gitleaks`, or missing `python3` fail closed with a fix. Output never prints a term, matched line, secret, email or path that contains a term.
+
+Run `make push-check` by hand before pushing to check the full history for secrets in content and to check unpushed commits on the current branch (`@{upstream}..HEAD`) for private terms and message secrets. After a `git push --no-verify`, the remote-tracking ref already equals `HEAD`, so `make push-check` still runs the full-history content secret scan, while its unpushed private-term and message-secret range is empty. It refuses make's environment and flag channels (`DOCTOR_REFUSED` plus `-k`). `git push --no-verify` skips `pre-push` as git documents. The self-test is `tools/prism/push-gate-test.sh`.
 
 ## Why it scrubs make's environment
 

@@ -522,8 +522,9 @@ AGENT_CONFIG_DIRS = (".claude", ".codex", ".opencode")
 AGENT_CONFIG_FILES = (".mcp.json",)
 # The tracked hooks the runner accepts (ADR-0026). It runs pre-commit for its commit;
 # pre-merge-commit only refuses a merge git would commit by itself (ADR-0047), and the
-# runner never merges.
-KNOWN_HOOKS = ("pre-commit", "pre-merge-commit")
+# runner never merges; pre-push checks a push before it leaves the machine (ADR-0061)
+# and runs on hosted pushes, while private prism-local checkpoints pass --no-verify.
+KNOWN_HOOKS = ("pre-commit", "pre-merge-commit", "pre-push")
 # On resume these report the whole conversation, not this run (ADR-0023 M5, ADR-0026 R3).
 COST_IS_CUMULATIVE = ("claude-stream-json",)
 USAGE_IS_CUMULATIVE = ("codex-jsonl",)
@@ -6795,7 +6796,7 @@ def cmd_init_local(args: Sequence[str]) -> int:
             )
         path.parent.mkdir(mode=0o700, exist_ok=True)
         git_output("init", "--bare", f"--initial-branch={branch}", str(path))
-        git_output("push", LOCAL_REMOTE, f"{head}:refs/heads/{branch}")
+        git_output("push", "--no-verify", LOCAL_REMOTE, f"{head}:refs/heads/{branch}")
         git_output("fetch", LOCAL_REMOTE)
         git_output("config", f"branch.{branch}.remote", LOCAL_REMOTE)
         git_output("config", f"branch.{branch}.merge", f"refs/heads/{branch}")
@@ -17683,6 +17684,7 @@ def cmd_finish_local(args: Sequence[str]) -> int:
         if old_tip != head:
             git_output(
                 "push",
+                "--no-verify",
                 f"--force-with-lease=refs/heads/{branch}:{old_tip}",
                 LOCAL_REMOTE,
                 f"{head}:refs/heads/{branch}",

@@ -99,7 +99,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:11 01:4 02:53 03-04:198 05:7 06:26 07:11 08:12 09:10 10:13 11:12 12:3 13:33 14:17 guard:12 15:6"
+PLAN="00:11 01:4 02:53 03-04:198 05:15 06:26 07:11 08:12 09:10 10:13 11:12 12:3 13:33 14:17 guard:12 15:6"
 SELF_NAME="doctor-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -244,7 +244,7 @@ mkdir -p "$T/docs" "$T/tools/prism/graph-tool/node_modules/@colbymchenry/codegra
 cp "$MAKEFILE" "$T/Makefile"
 cp "$GUIDE" "$T/INSTALL.md"
 cp "$ROOT/pyproject.toml" "$T/pyproject.toml"
-cp "$CHECKER" "$ROOT/tools/prism/graph-query.py" "$ROOT/tools/prism/e2e-check.py" "$ROOT/tools/prism/e2e.toml" "$T/tools/prism/"
+cp "$CHECKER" "$ROOT/tools/prism/push-check.py" "$ROOT/tools/prism/graph-query.py" "$ROOT/tools/prism/e2e-check.py" "$ROOT/tools/prism/e2e.toml" "$T/tools/prism/"
 for f in gitleaks.toml .markdownlint-cli2.jsonc importlinter.ini mypy.ini types-suppressions-check.py pytest.ini coverage.ini \
   coverage-floor coverage-floor-check.py audit-check.py security-check.py readme-sections-check.py; do
   : >"$T/tools/prism/$f"
@@ -256,7 +256,8 @@ printf '#!/bin/sh\n[ "$1" = --version ] && { echo "$(sed -n '"'"'s/^ *"version":
 chmod 755 "$T/$GT/bin/codegraph"
 printf '#!/bin/sh\nexit 0\n' >"$T/.githooks/pre-commit"
 printf '#!/bin/sh\nexit 1\n' >"$T/.githooks/pre-merge-commit"
-chmod 755 "$T/.githooks/pre-commit" "$T/.githooks/pre-merge-commit"
+printf '#!/bin/sh\nexit 0\n' >"$T/.githooks/pre-push"
+chmod 755 "$T/.githooks/pre-commit" "$T/.githooks/pre-merge-commit" "$T/.githooks/pre-push"
 stub "$T/.venv/bin/ruff" --version "ruff $P_RUFF"
 stub "$T/.venv/bin/lint-imports" --version "import-linter $P_IL"
 stub "$T/.venv/bin/mypy" --version "mypy $P_MYPY"
@@ -460,6 +461,7 @@ item_id() { # the id of a golden OK line
   second="$(cut -d' ' -f2 <<<"$rest")"
   case "$first" in
     CA | temp | graph | browser) printf '%s %s\n' "$first" "$second" ;;
+    push) echo "push guard" ;;
     git) if [ "$second" = identity ]; then echo "git identity"; else echo git; fi ;;
     *) printf '%s\n' "${first%:}" ;;
   esac
@@ -752,8 +754,82 @@ DHOME="$h"
 doc "$d"
 DHOME="$GOODHOME"
 expect_ok "05e set only in global config: the effective value counts"
+d="$(fixture push-hook-gone)"
+rm -f -- "$d/.githooks/pre-push"
+doc "$d"
+expect_bad "05h the push hook is gone, so a push leaves the machine unchecked (ADR-0061)" MISSING '\.githooks/pre-push' "git restore .githooks/pre-push"
+d="$(fixture push-hook-noexec)"
+chmod 644 "$d/.githooks/pre-push"
+doc "$d"
+expect_bad "05i a push hook git would skip, because it is not executable" "WRONG VALUE" '\.githooks/pre-push is not executable' "chmod 755 .githooks/pre-push"
+d="$(fixture push-local-only)"
+"$GIT" -C "$d" remote add prism-local "$d/.git/prism/checkpoint.git"
+doc "$d"
+expect_ok "05j push guard reports not needed when only prism-local exists"
+d="$(fixture push-missing)"
+"$GIT" -C "$d" remote add origin "https://example.invalid/repo.git"
+doc "$d"
+expect_bad "05k push guard reports MISSING with an external remote and no private-terms list" MISSING 'push guard: ~/\.config/prism/private-terms' "install -m 600 /dev/null ~/.config/prism/private-terms # then edit it by hand"
+d="$(fixture push-mode)"
+"$GIT" -C "$d" remote add origin "https://example.invalid/repo.git"
+h="$(home_copy push-mode)"
+mkdir -p "$h/.config/prism"
+printf 'docprivmarker99\n' >"$h/.config/prism/private-terms"
+chmod 644 "$h/.config/prism/private-terms"
+DHOME="$h"
+doc "$d"
+DHOME="$GOODHOME"
+if ! grep -qF 'docprivmarker99' <<<"$OUT"; then
+  expect_bad "05l push guard reports WRONG VALUE for mode 0644 and never prints a term" "WRONG VALUE" 'push guard:.*has mode 0644' "chmod 600 ~/.config/prism/private-terms"
+else
+  fail "05l push guard leaked a term on mode 0644"
+fi
+d="$(fixture push-symlink)"
+"$GIT" -C "$d" remote add origin "https://example.invalid/repo.git"
+h="$(home_copy push-symlink)"
+mkdir -p "$h/.config/prism"
+printf 'docprivsym99\n' >"$h/real-terms"
+chmod 600 "$h/real-terms"
+ln -s "$h/real-terms" "$h/.config/prism/private-terms"
+DHOME="$h"
+doc "$d"
+DHOME="$GOODHOME"
+if ! grep -qF 'docprivsym99' <<<"$OUT"; then
+  expect_bad "05m push guard reports WRONG VALUE for a symlink and never prints a term" "WRONG VALUE" 'push guard:.*is a symlink' "rm ~/.config/prism/private-terms && install -m 600 /dev/null ~/.config/prism/private-terms # then edit it by hand"
+else
+  fail "05m push guard leaked a term on symlink"
+fi
+d="$(fixture push-short)"
+"$GIT" -C "$d" remote add origin "https://example.invalid/repo.git"
+h="$(home_copy push-short)"
+mkdir -p "$h/.config/prism"
+printf 'x9z\n' >"$h/.config/prism/private-terms"
+chmod 600 "$h/.config/prism/private-terms"
+DHOME="$h"
+doc "$d"
+DHOME="$GOODHOME"
+if ! grep -qF 'x9z' <<<"$OUT"; then
+  expect_bad "05n push guard reports WRONG VALUE for a term shorter than 4 characters and never prints it" "WRONG VALUE" 'push guard:.*shorter than 4' "edit ~/.config/prism/private-terms so every term is at least 4 characters"
+else
+  fail "05n push guard leaked a short term"
+fi
+d="$(fixture push-ok)"
+"$GIT" -C "$d" remote add origin "https://example.invalid/repo.git"
+h="$(home_copy push-ok)"
+mkdir -p "$h/.config/prism"
+printf 'docprivok99\n' >"$h/.config/prism/private-terms"
+chmod 600 "$h/.config/prism/private-terms"
+DHOME="$h"
+doc "$d"
+DHOME="$GOODHOME"
+if ! grep -qF 'docprivok99' <<<"$OUT" && grep -qE '^OK +push guard: ~/\.config/prism/private-terms \(1 listed' <<<"$OUT"; then
+  expect_ok "05o push guard reports OK with a valid 0600 list and never prints a term"
+else
+  fail "05o push guard reports OK with a valid 0600 list and never prints a term"
+fi
 group_end 05
 cover hooks
+cover "push guard"
 
 # --- 06 .venv ---------------------------------------------------------------------
 d="$(fixture venv-py-gone)"

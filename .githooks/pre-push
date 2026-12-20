@@ -1,0 +1,12 @@
+#!/bin/sh
+# PRISM pre-push leak check (ADR-0061): runs `make -f Makefile push-check`
+# with make's environment cleared (ADR-0012) and passes git's remote ($1),
+# URL ($2) and stdin ref list unchanged. Any non-zero exit aborts the push.
+# Safety net for the human's own push, not a push-authorization control.
+# Enable once per clone with: make hooks   (sets core.hooksPath=.githooks)
+# Git runs hooks from the working-tree root, where the Makefile lives.
+# There is no skip path: without make, env exits 127 and the push is blocked.
+exec env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES -u MAKELEVEL \
+	-u MAKECMDGOALS -u .SHELLFLAGS -u .EXTRA_PREREQS \
+	PRISM_PUSH_REMOTE="${1-}" PRISM_PUSH_URL="${2-}" \
+	make -f Makefile push-check

@@ -140,7 +140,8 @@ Open the agent in your project checkout and type the task: "Add function X to mo
 ├── ledger/               ← session ledger
 ├── .githooks/
 │   ├── README.md         ← what the hook runs and why
-│   └── pre-commit        ← runs `make verify`
+│   ├── pre-commit        ← runs `make verify`
+│   └── pre-push          ← runs `make push-check`
 ├── .github/
 │   └── workflows/
 │       └── verify.yml    ← CI: the same `make verify` chain

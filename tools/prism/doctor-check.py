@@ -632,7 +632,52 @@ def check_hooks(args: Args) -> list[Item]:
                 "chmod 755 .githooks/pre-merge-commit",
             )
         ]
-    return [Item(OK, "hooks: .githooks/pre-commit and pre-merge-commit run")]
+    # Git skips a missing or non-executable pre-push too, and then a push leaves the
+    # machine unchecked (ADR-0061).
+    push = wanted / "pre-push"
+    if not push.is_file():
+        fix = "git restore .githooks/pre-push"
+        return [Item(MISSING, ".githooks/pre-push", fix)]
+    if not os.access(push, os.X_OK):
+        return [
+            Item(
+                WRONG_VALUE,
+                ".githooks/pre-push is not executable, so git skips it and a push"
+                " leaves the machine unchecked",
+                "chmod 755 .githooks/pre-push",
+            )
+        ]
+    return [Item(OK, "hooks: .githooks/pre-commit, pre-merge-commit and pre-push run")]
+
+
+def check_push_guard(args: Args) -> list[Item]:
+    script = ROOT / "tools" / "prism" / "push-check.py"
+    if not script.is_file():
+        return [
+            Item(
+                MISSING,
+                "tools/prism/push-check.py",
+                "git restore tools/prism/push-check.py",
+            )
+        ]
+    seen = probe(
+        [sys.executable, "-I", "-B", str(script), args.home, "--status"],
+        args.timeout,
+    )
+    line = first_line(seen.stdout).strip()
+    for status in (WRONG_VALUE, MISSING, OK):
+        if line.startswith(f"{status} "):
+            rest = line[len(status) :].strip()
+            text, sep, fix = rest.partition(" - fix: ")
+            return [Item(status, text, fix if sep else "")]
+    detail = seen.problem or "unexpected status output"
+    return [
+        Item(
+            WRONG_VALUE,
+            f"push guard: {detail}",
+            "git restore tools/prism/push-check.py",
+        )
+    ]
 
 
 def check_venv_python(args: Args) -> list[Item]:
@@ -965,6 +1010,7 @@ def run_checks(args: Args) -> list[Item]:
         *check_uv(args),
         *check_markdownlint(args),
         *check_hooks(args),
+        *check_push_guard(args),
         *check_venv_python(args),
         *check_venv_sync(args),
         *check_venv_tools(args),

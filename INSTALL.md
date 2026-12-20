@@ -156,8 +156,21 @@ make graph-refresh
 ```
 
 `uv lock` re-locks the renamed project. `make dev` syncs locked tools and
-`make hooks` enables the gate. The graph tool uses its npm lock. Report
-package-network errors precisely, preserving versions and checksums.
+`make hooks` enables the commit, merge, and pre-push hooks. The graph tool uses
+its npm lock. Report package-network errors precisely, preserving versions and
+checksums.
+
+For hosted projects (any remote other than `prism-local`), tell the human to
+create and fill `~/.config/prism/private-terms` themselves in their own
+terminal before the first push: run
+`install -m 600 /dev/null ~/.config/prism/private-terms`, then edit the file by
+hand with one private term per line (emails, host names, local paths, or other
+strings that must not leave the machine; at least 4 characters each, `#`
+comment lines and blank lines ignored). The home directory path is always
+checked even when the list is empty, and `make doctor` reports readiness for
+the file without ever printing its contents. Do not create, read, or ask for
+the contents of `~/.config/prism/private-terms`. Local-only projects do not
+need this file.
 
 Locate each chosen CLI with `command -v claude` or `command -v codex`, and
 resolve its launcher with `readlink -f`. A standalone `~/.local/bin/codex`

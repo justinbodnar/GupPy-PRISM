@@ -49,7 +49,8 @@ fi
 MAKEFILE="$ROOT/Makefile"
 HOOK="$ROOT/.githooks/pre-commit"
 MHOOK="$ROOT/.githooks/pre-merge-commit"
-for f in "$MAKEFILE" "$HOOK" "$MHOOK"; do
+PHOOK="$ROOT/.githooks/pre-push"
+for f in "$MAKEFILE" "$HOOK" "$MHOOK" "$PHOOK"; do
   [ -f "$f" ] || { echo "hook-gate-test: $f not found" >&2; exit 1; }
 done
 for t in make git env sh bash; do
@@ -86,7 +87,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="01:4 02:4 03:20 04:102 05:15 06:23 07:40 08:56 09:23 10:4 11:7 13:14 guard:12 12:9"
+PLAN="01:6 02:4 03:20 04:102 05:15 06:23 07:40 08:56 09:23 10:4 11:7 13:14 guard:12 12:9"
 SELF_NAME="hook-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -352,6 +353,13 @@ for s in $PREREQS; do
 done
 [ "$(grep -cF "echo \"$GREEN\"" "$MAKEFILE")" = 1 ] || ok=1
 check "01d verify has the 11 chain stages, each starting with @\$(VERIFY_MARK), and one green line" $ok
+PCMD="$(grep -v '^#' "$PHOOK" | sed -e ':a' -e '/\\$/N; s/[[:space:]]*\\\n[[:space:]]*/ /; ta' | sed '/^[[:space:]]*$/d')"
+[ "$(head -1 "$PHOOK")" = "#!/bin/sh" ] &&
+  [ "$PCMD" = 'exec env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES -u MAKELEVEL -u MAKECMDGOALS -u .SHELLFLAGS -u .EXTRA_PREREQS PRISM_PUSH_REMOTE="${1-}" PRISM_PUSH_URL="${2-}" make -f Makefile push-check' ]
+check "01e pre-push hook: /bin/sh, one command: exec env -u <the 8 make variables> PRISM_PUSH_REMOTE/URL make -f Makefile push-check (ADR-0061)" $?
+mode="$("$GIT" -C "$ROOT" ls-files -s .githooks/pre-push | cut -d' ' -f1)"
+[ "$mode" = 100755 ] && [ -x "$PHOOK" ]
+check "01f pre-push hook: committed as mode 100755 and executable (got: ${mode:-not tracked})" $?
 group_end 01
 
 # --- 02 clean fixture -----------------------------------------------------------

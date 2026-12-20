@@ -664,7 +664,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:35 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:46 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:23 79:65 guard:9 19:3"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69, 71 to 76 and 79 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
@@ -5399,7 +5399,7 @@ import glob, os, sys, tomllib
 tests = tomllib.load(open(sys.argv[1], "rb"))["self_tests"]
 names = {t["name"] for t in tests}
 disk = {os.path.basename(p)[: -len("-gate-test.sh")] for p in glob.glob(sys.argv[2] + "/*-gate-test.sh")}
-floor = {"structure": 255, "readme-sections": 143, "cs": 39, "imports": 36, "types": 103, "test": 98, "secrets": 79, "audit": 114, "security": 170, "hook": 320, "deploy": 510, "graph": 235, "doctor": 426, "context-stats": 398, "agent-run": 607, "e2e": 176, "canary": 42, "orchestrator": 200, "init": 119, "guard": 57}
+floor = {"structure": 255, "readme-sections": 143, "cs": 39, "imports": 36, "types": 103, "test": 98, "secrets": 79, "audit": 114, "security": 170, "hook": 320, "deploy": 510, "graph": 235, "doctor": 426, "context-stats": 398, "agent-run": 607, "e2e": 176, "canary": 42, "orchestrator": 200, "init": 119, "guard": 57, "push": 70}
 ok = names == disk == set(floor) and all(t["baseline"] >= floor[t["name"]] for t in tests)
 ok = ok and [t["name"] for t in tests if t.get("profile") == "gate"] == ["test"]
 sys.exit(0 if ok else 1)
@@ -5681,6 +5681,16 @@ state_edit "s['head_start'] = '$(git -C "$FX" rev-parse HEAD)'"
 ar_approve "$SID" prompt2
 [ "$RC" -eq 0 ] && [ -f "$SDIR/approvals/prompt2.txt" ] && ! grep -qF 'a hook the runner cannot run' <<<"$OUT"
 check "31x2 the merge hook, pre-merge-commit, is a hook the runner knows (ADR-0047): approve accepts the checkout" $?
+prompt2_ready
+printf '#!/bin/sh\nexit 0\n' >"$FX/.githooks/pre-push"
+chmod 755 "$FX/.githooks/pre-push"
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m push-hook
+git -C "$FX" config core.hooksPath .githooks
+state_edit "s['head_start'] = '$(git -C "$FX" rev-parse HEAD)'"
+ar_approve "$SID" prompt2
+[ "$RC" -eq 0 ] && [ -f "$SDIR/approvals/prompt2.txt" ] && ! grep -qF 'a hook the runner cannot run' <<<"$OUT"
+check "31x3 the push hook, pre-push, is a hook the runner knows (ADR-0061): approve accepts the checkout" $?
 prompt2_ready
 printf '#!/bin/sh\n' >"$FX/tools/prism/extra-gate-test.sh"
 git -C "$FX" add -A
@@ -7071,6 +7081,25 @@ good_cycle
 ar accept "$SID"
 [ "$RC" -eq 3 ] && grep -qF 'holds a password' <<<"$OUT" && ! grep -qF secret <<<"$OUT"
 check "39ao a URL with a password is refused, and never shown" $?
+new_impl_fixture
+cat >"$FX/.githooks/pre-push" <<EOF
+#!/bin/sh
+echo ran >"$TMP/pre-push-ran"
+echo "pre-push blocked" >&2
+exit 1
+EOF
+chmod 755 "$FX/.githooks/pre-push"
+git -C "$FX" add .githooks/pre-push
+git -C "$FX" -c core.hooksPath=/dev/null commit -q -m 'add pre-push hook'
+git -C "$FX" push -q --no-verify origin "$BRANCH"
+good_cycle
+bookkept
+before39au="$(git -C "$BARE" rev-parse "$BRANCH")"
+rm -f -- "$TMP/pre-push-ran"
+ar push "$SID"
+[ "$RC" -ne 0 ] && [ -f "$TMP/pre-push-ran" ] && [ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$before39au" ]
+check "39au the hosted push runs .githooks/pre-push and aborts if it fails (ADR-0061)" $?
+rm -f -- "$TMP/pre-push-ran"
 group_end 39
 
 # --- 40 detect-only -----------------------------------------------------------------
@@ -8714,10 +8743,10 @@ check "50a reported state keeps the closed schema-2 field set plus bound workflo
 import sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
 names = [item["name"] for item in t["self_tests"]]
-want = ["structure", "readme-sections", "cs", "imports", "types", "test", "secrets", "audit", "security", "hook", "deploy", "graph", "doctor", "context-stats", "agent-run", "e2e", "orchestrator", "guard", "init", "canary"]
+want = ["structure", "readme-sections", "cs", "imports", "types", "test", "secrets", "audit", "security", "hook", "deploy", "graph", "doctor", "context-stats", "agent-run", "e2e", "orchestrator", "guard", "init", "push", "canary"]
 sys.exit(0 if names == want else 1)
 PYEOF
-check "50b the [[self_tests]] names are the 20 approved, ADR-0056's guard among them" $?
+check "50b the [[self_tests]] names are the 21 approved, ADR-0056's guard and ADR-0061's push among them" $?
 group_end 50
 
 # --- 51 the close in one command (ADR-0032) -------------------------------------------
@@ -13216,9 +13245,9 @@ case "$*" in
 esac
 # Model a client interrupted after the private server accepted the push, before
 # its tracking-ref update completed. Native git push usually updates both itself.
-if [ "$#" -ge 6 ] && [ "$3" = push ] && [ "$5" = prism-local ] && [ -e "$gate_mode/fetch-interrupted" ]; then
+if [ "$#" -ge 7 ] && [ "$3" = push ] && [ "$4" = --no-verify ] && [ "$6" = prism-local ] && [ -e "$gate_mode/fetch-interrupted" ]; then
   /usr/bin/git "$@" || exit "$?"
-  old="${4##*:}"
+  old="${5##*:}"
   branch="$(/usr/bin/git -C "$2" symbolic-ref --short HEAD)" || exit "$?"
   /usr/bin/git -C "$2" update-ref "refs/remotes/prism-local/$branch" "$old" || exit "$?"
   exit 0
@@ -13281,6 +13310,31 @@ check "78n init-local cannot reset the autonomous run after item bookkeeping" $?
 local_finish right
 [ "$RC" -eq 0 ] && phase_is closed_local && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ]
 check "78o only final human acknowledgement advances an autonomous run's private checkpoint" $?
+new_impl_fixture
+printf 'workflow_mode = "local"\n' >"$FX/tools/prism/project.toml"
+printf '# Local completion needs no signing key.\n' >"$FX/tools/prism/approvers"
+cat >"$FX/.githooks/pre-push" <<EOF
+#!/bin/sh
+echo ran >"$TMP/local-pre-push-ran"
+exit 1
+EOF
+chmod 755 "$FX/.githooks/pre-push"
+git -C "$FX" add -A
+git -C "$FX" -c core.hooksPath=/dev/null commit -qm 'local setup with failing pre-push'
+git -C "$FX" remote remove origin
+LOCAL_CK="$FX/.git/prism/checkpoint.git"
+git -C "$FX" config remote.prism-local.url "$LOCAL_CK"
+git -C "$FX" config remote.prism-local.fetch '+refs/heads/*:refs/remotes/prism-local/*'
+rm -f -- "$TMP/local-pre-push-ran"
+ar init-local
+init78x_rc=$RC
+good_cycle
+close_ready
+local_finish right
+[ "$init78x_rc" -eq 0 ] && [ "$RC" -eq 0 ] && [ ! -e "$TMP/local-pre-push-ran" ] \
+  && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ]
+check "78x a failing .githooks/pre-push does not break init-local or finish-local pushes to prism-local (ADR-0061)" $?
+rm -f -- "$TMP/local-pre-push-ran"
 group_end 78
 
 # --- 79 Antigravity CLI, agy (ADR-0060) ---------------------------------------------

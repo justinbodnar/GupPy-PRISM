@@ -8,7 +8,7 @@
 # secrets-history and deploy before any recipe runs; and verify prints its green
 # line only when every stage's recipe actually ran.
 .PHONY: verify secrets structure markdown readme-sections cs imports types test audit security-gate e2e
-.PHONY: secrets-history security deploy hooks cs-fix dev graph-install graph-refresh doctor context-stats agents-check init
+.PHONY: secrets-history push-check security deploy hooks cs-fix dev graph-install graph-refresh doctor context-stats agents-check init
 
 # Run stages one at a time, in the order listed, even under `make -j`.
 .NOTPARALLEL:
@@ -623,14 +623,53 @@ e2e:
 # own default plus -m, so a merge is diffed against each parent: git log -p
 # shows no diff for a merge, and a copy takes template updates by merge
 # (ADR-0047), so content a merge's resolution adds is scanned too (ADR-0048).
-secrets-history: GITLEAKS_MODE := --log-opts="--full-history --all --diff-filter=tuxdb -m"
-secrets-history: GITLEAKS_WHAT := full history (every commit on every ref)
-secrets-history: GITLEAKS_HINT := a secret is in a commit. Rotate it first if it is real, then ask the human (history rewrite, or a superseding ADR); never add a baseline
-secrets-history:
-	@if [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then \
+SECRETS_HISTORY_MODE := --log-opts="--full-history --all --diff-filter=tuxdb -m"
+SECRETS_HISTORY_WHAT := full history (every commit on every ref)
+SECRETS_HISTORY_HINT := a secret is in a commit. Rotate it first if it is real, then ask the human (history rewrite, or a superseding ADR); never add a baseline
+SECRETS_HISTORY_SCAN = \
+	if [ "$$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then \
 		echo "$@: FAIL - this clone is shallow, so the scan would miss earlier commits; fetch the whole history (CI: actions/checkout fetch-depth: 0)" >&2; exit 1; \
 	fi; \
 	$(GITLEAKS_SCAN)
+
+secrets-history: GITLEAKS_MODE := $(SECRETS_HISTORY_MODE)
+secrets-history: GITLEAKS_WHAT := $(SECRETS_HISTORY_WHAT)
+secrets-history: GITLEAKS_HINT := $(SECRETS_HISTORY_HINT)
+secrets-history:
+	@$(SECRETS_HISTORY_SCAN)
+
+# Pre-push leak check (ADR-0061). Invoked by .githooks/pre-push on every plain
+# `git push`, and by hand as `make push-check`. Stays out of GATE_GOALS and
+# verify, and refuses make's environment/flag channels via DOCTOR_REFUSED plus
+# -k. Runs the exact hardened full-history scan shared with secrets-history,
+# then tools/prism/push-check.py (stdlib-only, system python3 -I -B under
+# env -i) for pushed commit/tag messages (gitleaks stdin) and private terms
+# (~/.config/prism/private-terms plus the derived home directory path).
+# Self-test: tools/prism/push-gate-test.sh
+override PUSH_CHECK := tools/prism/push-check.py
+override PUSH_CHECK_REFUSED = $(strip \
+	$(DOCTOR_REFUSED) \
+	$(if $(findstring k,$(firstword -$(MAKEFLAGS))),-k))
+
+push-check: override SHELL := /bin/sh
+push-check: override .SHELLFLAGS := -c
+push-check: GITLEAKS_MODE := $(SECRETS_HISTORY_MODE)
+push-check: GITLEAKS_WHAT := $(SECRETS_HISTORY_WHAT)
+push-check: GITLEAKS_HINT := $(SECRETS_HISTORY_HINT)
+push-check:
+	+@$(if $(PUSH_CHECK_REFUSED),$(error push-check: FAIL - refused: $(PUSH_CHECK_REFUSED). Run make push-check exactly as written: no -n/-i/-k/-q/-t/-e, no --eval, no VAR=value on the command line or in MAKEFLAGS, no MAKEFILES, no extra makefile (ADR-0061)))
+	@if ! command -v env >/dev/null 2>&1; then \
+		echo "$@: FAIL - env not found - fix: sudo apt-get install -y coreutils" >&2; exit 1; \
+	fi; \
+	py="$$(command -v python3 || true)"; \
+	if [ -z "$$py" ]; then \
+		echo "$@: FAIL - python3 not found - fix: sudo apt-get install -y python3" >&2; exit 1; \
+	fi; \
+	if [ ! -f "$(PUSH_CHECK)" ]; then echo "$@: FAIL - $(PUSH_CHECK) not found" >&2; exit 1; fi; \
+	hist_rc=0; \
+	hist_out="$$( ( $(SECRETS_HISTORY_SCAN) ) </dev/null 2>&1 )" || hist_rc=$$?; \
+	if ! printf '%s\n' "$$hist_out" | env -i PATH="$$PATH" HOME=/dev/null XDG_CACHE_HOME=/dev/null TMPDIR=/dev/null LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 GIT_OPTIONAL_LOCKS=0 "$$py" -I -B "$(PUSH_CHECK)" --filter-history "$(HOME)" "$$hist_rc"; then exit 1; fi; \
+	env -i PATH="$$PATH" HOME=/dev/null XDG_CACHE_HOME=/dev/null TMPDIR=/dev/null LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 GIT_OPTIONAL_LOCKS=0 PRISM_PUSH_REMOTE="$${PRISM_PUSH_REMOTE:-}" PRISM_PUSH_URL="$${PRISM_PUSH_URL:-}" "$$py" -I -B "$(PUSH_CHECK)" "$(HOME)" "$(GITLEAKS_VERSION)" "$(GITLEAKS_CONFIG)"
 
 # On-demand bandit + semgrep scan (ORCHESTRATOR.md m.1), Session 1.12: the
 # security-gate recipe in advisory mode (ADR-0011). Same tools, rules, scope
