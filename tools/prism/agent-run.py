@@ -2864,8 +2864,12 @@ def remove_tree(path: str) -> None:
             if not os.path.islink(target):
                 with contextlib.suppress(OSError):
                     os.chmod(target, 0o700)
-            with contextlib.suppress(OSError):
-                func(target)
+            # rmtree also reports os.open, os.scandir and os.close, which a bare path
+            # cannot retry: for those the chmod is the repair, and the loop below
+            # comes back for what was left.
+            if func in (os.rmdir, os.unlink):
+                with contextlib.suppress(OSError):
+                    func(target)
             return
         raise exc
 
@@ -5356,7 +5360,8 @@ def stop(proc: subprocess.Popen[bytes]) -> int:
     """SIGTERM to the group, then SIGKILL after a grace period, then reap. With a pid
     namespace, TERM alone removes a TERM-ignoring tree and a daemon (ADR-0024 M16).
     SIGKILL goes to the group only while the leader is still unreaped, so a reused pid
-    is never signalled."""
+    is never signalled. The reap polls under the lock and sleeps outside it, so a leader
+    slow to die never holds up another thread's exited()."""
     with _PROC_LOCK:
         code = _reaped_code(proc)
         if code is not None:
@@ -5381,7 +5386,12 @@ def stop(proc: subprocess.Popen[bytes]) -> int:
             return code
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        return proc.wait()
+    while True:
+        with _PROC_LOCK:
+            code = proc.poll()
+            if code is not None:
+                return code
+        time.sleep(POLL_S)
 
 
 def stop_runs(procs: Sequence[subprocess.Popen[bytes]]) -> None:
@@ -6649,7 +6659,11 @@ def cmd_supervise(args: Sequence[str]) -> int:
             overlay_dir = str(state.get("overlay_dir") or "")
             try:
                 active_run, salvaged = _salvage_active_attempt()
-                if implementing and state.get("phase") not in ("stopped", "reported"):
+                if implementing and state.get("phase") in ("stopped", "reported"):
+                    # It had already ended: a late failure leaves its record, commit
+                    # included, as it is, and never reopens the session for a redraft.
+                    pass
+                elif implementing:
                     impl = as_dict(state.get("implementation"))
                     impl.pop("attempt_started_at", None)
                     impl.pop("attempt_timeout_s", None)
@@ -6704,7 +6718,10 @@ def cmd_supervise(args: Sequence[str]) -> int:
                                 )
                         finish_session(sid, state, "the supervisor failed")
             finally:
-                remove_tree(overlay_dir)
+                # Only the developer's processes were stopped above. Planners and a
+                # judge are not, so the layers they may still be using stay.
+                if implementing:
+                    remove_tree(overlay_dir)
         if isinstance(exc, SystemExit):
             raise
         return EX_FAULT
@@ -14474,44 +14491,55 @@ def salvage_upper(run: DeveloperRun, n: int, attempt: Attempt) -> JsonObject | N
             for entry in landing.violations
             if isinstance(entry.get("path"), str)
         }
+        # A landing that failed once its edits were applied left them in the real tree:
+        # what is already there is not unlanded, and the patch leaves it out.
         writes: list[str] = []
         for path in sorted(landing.writes):
             if path not in run.artifacts or path in bad:
                 continue
             src = os.path.join(upper, path)
-            if not os.path.islink(src) and os.path.isfile(src):
+            if os.path.islink(src) or not os.path.isfile(src):
+                continue
+            if not same_file(src, os.path.join(str(ROOT), path)):
                 writes.append(path)
         deletes = sorted(
             path
             for path in landing.deletes
-            if path in run.artifacts and path not in bad
+            if path in run.artifacts
+            and path not in bad
+            and os.path.lexists(os.path.join(str(ROOT), path))
         )
         if not writes and not deletes:
             return None
+        # The patch is against the commit the attempt started from, never a HEAD that
+        # moved under it: applied later it conflicts in the open and reverts nothing.
+        base = str(run.impl.get("commit") or run.state.get("head_start") or "HEAD")
         with tempfile.TemporaryDirectory(
             prefix="prism-salvage.", dir=os.environ.get("TMPDIR") or None
         ) as td:
             tmp_index = os.path.join(td, "index")
             tmp_objs = os.path.join(td, "objects")
             os.mkdir(tmp_objs, 0o700)
-            git_env = tool_env(
-                {
-                    "GIT_INDEX_FILE": tmp_index,
-                    "GIT_OBJECT_DIRECTORY": tmp_objs,
-                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(ROOT / ".git" / "objects"),
-                }
-            )
+            # git_env() keeps the user's and the system's git settings out, and each
+            # call is bounded, so a stop is never held up here.
+            env = {
+                **git_env(),
+                "GIT_INDEX_FILE": tmp_index,
+                "GIT_OBJECT_DIRECTORY": tmp_objs,
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(ROOT / ".git" / "objects"),
+            }
 
             def git_tmp(*argv: str, stdin_bytes: bytes | None = None) -> bytes:
                 return subprocess.run(
                     [git_path(), "-C", str(ROOT), *argv],
                     input=stdin_bytes,
                     capture_output=True,
-                    env=git_env,
+                    env=env,
                     check=True,
+                    timeout=COMMAND_TIMEOUT_S,
                 ).stdout
 
-            git_tmp("read-tree", "HEAD")
+            git_tmp("read-tree", base)
             for path in deletes:
                 git_tmp("update-index", "--force-remove", "--", path)
             for path in writes:
@@ -14524,7 +14552,20 @@ def salvage_upper(run: DeveloperRun, n: int, attempt: Attempt) -> JsonObject | N
                     .strip()
                 )
                 git_tmp("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
-            patch = git_tmp("diff", "--cached", "--binary", "HEAD")
+            # No setting of the repository's own shapes the patch either: it is made
+            # for `git apply`.
+            patch = git_tmp(
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                base,
+            )
         if not patch or len(patch) > SALVAGE_MAX_BYTES:
             return None
         patch_path = session_dir(run.sid) / "implementation" / str(n) / "unlanded.patch"
@@ -14538,7 +14579,7 @@ def salvage_upper(run: DeveloperRun, n: int, attempt: Attempt) -> JsonObject | N
         attempt.record["salvaged"] = info
         run.impl["salvaged"] = info
         return info
-    except (OSError, subprocess.CalledProcessError, SnapshotFailed):
+    except (OSError, subprocess.SubprocessError, SnapshotFailed):
         return None
 
 

@@ -25,6 +25,10 @@
 #   - stub servers bind loopback only, on a port the kernel picks;
 #   - an EXIT trap removes the temp dir and every process it started.
 set -uo pipefail
+# A signal that comes before the EXIT trap below is set still ends this script through
+# exit, once the command it interrupts has ended: a part stopped that early leaves no
+# process behind (80c).
+trap 'exit 130' INT TERM HUP
 
 SELF_NAME="agent-run-gate-test"
 unset MAKEFLAGS GNUMAKEFLAGS MFLAGS MAKEFILES MAKELEVEL MAKEOVERRIDES MAKECMDGOALS BASH_ENV ENV LD_PRELOAD
@@ -764,7 +768,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:11 guard:9 19:3"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:14 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69, 71 to 76 and 79 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
@@ -14253,6 +14257,7 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location("ar", {script!r})
 ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
 t = ar.SelfTest("slow", ({stub!r},), (), "", 1, 60, "host", (), ())
+ar.eta_history = lambda: {{}}
 ar.self_tests_run(ar.replace(ar.load_table(), self_tests=(t,)), [])
 """
 p = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -14336,6 +14341,8 @@ while time.monotonic() < deadline and not os.path.exists(ready):
     time.sleep(0.05)
 try:
     os.environ["TMPDIR"] = td
+    # No history: the real tree's sessions and ledger are not this case's to read.
+    ar.eta_history = lambda: {}
     ar.self_tests_run(ar.replace(ar.load_table(), self_tests=()), [])
     ok = (
         (not os.path.exists(dead))
@@ -14554,6 +14561,8 @@ check "80h draft-prompt2 on stopped uncommitted session archives prior run, bind
 COMMITTED_FX="$FX"
 COMMITTED_SID="$SID"
 COMMITTED_SDIR="$SDIR"
+# The rest of that fixture: its home, TMPDIR, journal, PATH, runner and Prompt #2 files.
+COMMITTED_REST=("$FH" "$FT" "$FG" "$FP" "$SCRIPT_UNDER" "$ART" "$MSG" "$SUM")
 
 new_impl_fixture
 plans_ready
@@ -14586,6 +14595,8 @@ st = json.load(open(p)); st["phase"] = "stopped"
 open(p, "w").write(json.dumps(st, indent=2) + "\n")
 PYEOF
 FX="$COMMITTED_FX"; SID="$COMMITTED_SID"; SDIR="$COMMITTED_SDIR"
+FH="${COMMITTED_REST[0]}"; FT="${COMMITTED_REST[1]}"; FG="${COMMITTED_REST[2]}"; FP="${COMMITTED_REST[3]}"
+SCRIPT_UNDER="${COMMITTED_REST[4]}"; ART="${COMMITTED_REST[5]}"; MSG="${COMMITTED_REST[6]}"; SUM="${COMMITTED_REST[7]}"
 draft2
 [ "$RC" -eq 3 ] && grep -qF 'it has no plans to choose from' <<<"$OUT" || ok_80i=1
 # Planning-stopped session with no usable plan (without --override) still refused
@@ -14691,13 +14702,14 @@ ok2 = (
     st2["phase"] == "stopped"
     and st2["implementation"]["status"] == "commit_failed"
     and not ov2.exists()
-    and "failed-ok-80j" in p2
-    and st2["implementation"].get("salvaged", {}).get("paths") == ["docs/d.md"]
-    and "unlanded.patch" in (s2 / "report.md").read_text()
+    and p2 == ""
+    and "salvaged" not in st2["implementation"]
+    and "unlanded.patch" not in (s2 / "report.md").read_text()
+    and (repo / "docs" / "d.md").read_text() == "base\nfailed-ok-80j\n"
 )
 sys.exit(0 if ok1 and ok2 else 1)
 PYEOF
-check "80j violated and commit-failed overlay landings salvage approved edits to unlanded.patch before removing the overlay" $?
+check "80j a violated overlay landing salvages its approved edits to unlanded.patch before the overlay goes, and a commit-failed one, whose edits the real tree already holds, salvages nothing" $?
 
 T80K="$TMP/g80k"
 mkdir -p "$T80K"
@@ -14865,6 +14877,248 @@ ok2 = (
 sys.exit(0 if ok1 and ok2 else 1)
 PYEOF
 check "80k supervisor SIGTERM or crash mid-implement salvages approved overlay edits to unlanded.patch before removing overlay_dir" $?
+
+T80L="$TMP/g80l"
+mkdir -p "$T80L"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80L" "$TABLE_SRC" <<'PYEOF'
+import contextlib, importlib.util, io, json, os, subprocess, sys
+from pathlib import Path
+script, td, table_src = sys.argv[1:4]
+repo = Path(td) / "repo"
+(repo / "tools" / "prism").mkdir(parents=True)
+(repo / "tools" / "prism" / "agents.toml").write_bytes(Path(table_src).read_bytes())
+(repo / "README.md").write_text("readme\n")
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "master"], check=True, env=env)
+subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=env)
+subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, env=env)
+head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+ar.ROOT = repo
+ar.TABLE_PATH = repo / "tools" / "prism" / "agents.toml"
+ar.PRISM_DIR = repo / ".prism"
+ar.SESSIONS_DIR = ar.PRISM_DIR / "sessions"
+ar.LOCK_PATH = ar.PRISM_DIR / "lock"
+
+def seed(sid, phase, **extra):
+    sdir = repo / ".prism" / "sessions" / sid
+    sdir.mkdir(parents=True)
+    layers = Path(td) / "keep" / sid
+    (layers / "planner-1" / "upper").mkdir(parents=True)
+    (layers / "planner-1" / "upper" / "live").write_text("in use\n")
+    planner = {"n": 1, "agent": "stub", "status": "ok", "usable": True, "ended_at": "2026-01-01T00:00:00Z"}
+    state = {"schema": ar.STATE_SCHEMA, "id": sid, "phase": phase, "head_start": head, "overlay_dir": str(layers), "planners": [planner], **extra}
+    ar.write_json(sdir / "state.json", state)
+    return sdir, layers / "planner-1" / "upper" / "live"
+
+def supervise(sid):
+    lfd = os.open(str(Path(td) / f"{sid}.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    gr, gw = os.pipe()
+    os.write(gw, b"1"); os.close(gw)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            return ar.cmd_supervise([sid, str(lfd), str(gr)])
+        except SystemExit as exc:
+            return f"exit {exc.code}"
+
+def read(sdir):
+    return json.loads((sdir / "state.json").read_text())
+
+def signalled(sid):
+    raise SystemExit(143)
+
+def crash(sid):
+    raise RuntimeError("crash-80l")
+
+# An implementation that had already ended keeps its record through a late failure.
+ok_late = True
+for k, (phase, status, reason) in enumerate((("reported", "committed", None), ("stopped", "review_blocked", "a major is open"))):
+    sid = f"20260101-00001{k}-80001{k}"
+    ended = {"status": status, "commit": head, "attempts": [{"n": 1, "status": "ok"}]}
+    sdir, _ = seed(sid, "implementing", implementation={"status": "running", "commit": None, "attempts": []})
+    def late(sid, phase=phase, reason=reason, ended=ended):
+        state = ar.read_state(sid)
+        state.update(phase=phase, stop_reason=reason, implementation=ended)
+        ar.write_json(ar.session_dir(sid) / "state.json", state)
+        raise RuntimeError("late-80l")
+    ar.run_implementation = late
+    rc = supervise(sid)
+    st = read(sdir)
+    ok_late = ok_late and rc == ar.EX_FAULT and st["phase"] == phase and st.get("stop_reason") == reason and st["implementation"] == ended
+
+# Planners and a judge are not stopped by a failing supervisor, so their layers stay.
+s2, live2 = seed("20260101-000020-800020", "planning")
+ar.run_session = signalled
+ok_signal = supervise("20260101-000020-800020") == "exit 143" and live2.is_file() and read(s2)["phase"] == "planning"
+
+s3, live3 = seed("20260101-000030-800030", "planning")
+st = read(s3)
+st["planners"][0].update(status="running", usable=False, ended_at=None)
+ar.write_json(s3 / "state.json", st)
+ar.run_session = crash
+rc3 = supervise("20260101-000030-800030")
+st3 = read(s3)
+ok_crash = rc3 == ar.EX_FAULT and live3.is_file() and st3["phase"] == "stopped" and st3["planners"][0]["status"] == "crashed"
+
+s4, live4 = seed("20260101-000040-800040", ar.JUDGE_PHASE)
+ar.run_judge = signalled
+ok_judge = supervise("20260101-000040-800040") == "exit 143" and live4.is_file() and read(s4)["phase"] == ar.JUDGE_PHASE
+sys.exit(0 if ok_late and ok_signal and ok_crash and ok_judge else 1)
+PYEOF
+check "80l a failure after the implementation stopped or reported leaves its record and commit alone, and a planning or judging supervisor that fails or is signalled leaves the layers its agents may still use" $?
+
+T80M="$TMP/g80m"
+mkdir -p "$T80M"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80M" "$TABLE_SRC" <<'PYEOF'
+import importlib.util, json, os, subprocess, sys
+from pathlib import Path
+script, td, table_src = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+repo = Path(td) / "repo"
+(repo / "docs").mkdir(parents=True)
+(repo / "tools" / "prism").mkdir(parents=True)
+(repo / "tools" / "prism" / "agents.toml").write_bytes(Path(table_src).read_bytes())
+BASE = "".join(f"l{i}\n" for i in range(1, 10))
+(repo / "docs" / "d.md").write_text(BASE)
+(repo / "docs" / "e.md").write_text("e\n")
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+def git(*argv):
+    return subprocess.run(["git", "-C", str(repo), *argv], check=True, env=env, capture_output=True, text=True).stdout
+git("init", "-q", "-b", "master")
+git("add", ".")
+git("commit", "-q", "-m", "init")
+# Settings of the repository's own that would make a patch `git apply` cannot read.
+for key, value in (("diff.noprefix", "true"), ("color.ui", "always"), ("color.diff", "always")):
+    git("config", key, value)
+ar.ROOT = repo
+ar.TABLE_PATH = repo / "tools" / "prism" / "agents.toml"
+ar.PRISM_DIR = repo / ".prism"
+ar.SESSIONS_DIR = ar.PRISM_DIR / "sessions"
+ar.LOCK_PATH = ar.PRISM_DIR / "lock"
+table = ar.load_table()
+dev_agent = table.developer.agent
+ar.run_gate = lambda run, name, argv, sandbox=True: (0, 0, b"")
+ar.make_state_layers = lambda folder, agent, home: []
+ar.wait_for_login = lambda run, n, prompt, sref, att: att
+ar.replace_refused = lambda run, n, att, orig: att
+ar.receipt_review = lambda sid, state: "off"
+
+def stopped_attempt(sid, files, during):
+    """One attempt that ends crashed after `during` ran: (state, patch path, patch)."""
+    sdir = repo / ".prism" / "sessions" / sid
+    (sdir / "implementation" / "1").mkdir(parents=True)
+    (sdir / "approvals").mkdir(parents=True)
+    (sdir / "prompt2.md").write_text("prompt\n")
+    (sdir / "implementation" / "commit-message.txt").write_text("Valid subject\n")
+    (sdir / "approvals" / "prompt2.txt").write_text("review off\n")
+    keep = Path(td) / f"keep-{sid}"
+    ov = keep / sid / "attempt-1"
+    (ov / "work").mkdir(parents=True)
+    for rel, body in files.items():
+        (ov / "upper" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ov / "upper" / rel).write_text(body)
+    developer = {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_budget_usd": 0.0, "max_attempts": 1}
+    implementation = {"status": "running", "level": "overlay", "keep": str(keep), "bwrap": None, "artifacts": ["docs/d.md", "docs/e.md"], "developer": developer, "attempts": []}
+    state = {"schema": ar.STATE_SCHEMA, "id": sid, "phase": "implementing", "head_start": git("rev-parse", "HEAD").strip(), "overlay_dir": str(keep / sid), "choice": {"planner": 1, "agent": dev_agent, "override": False}, "implementation": implementation, "gates": {}}
+    ar.write_json(sdir / "state.json", state)
+    layout = ar.Layout(level="overlay", upper=str(ov / "upper"), work=str(ov / "work"), overlay_dir=str(ov))
+    def attempt(run, n, prompt, sref):
+        during()
+        return ar.Attempt(record={"n": 1, "status": "crashed", "detail": "stub", "mode": "fresh", "seconds": 1}, layout=layout)
+    ar.run_attempt = attempt
+    ar.run_implementation(sid)
+    patch = sdir / "implementation" / "1" / "unlanded.patch"
+    return json.loads((sdir / "state.json").read_text()), patch, patch.read_text() if patch.is_file() else ""
+
+EDIT = BASE.replace("l9\n", "dev-80m\n")
+# An edit the real tree already holds is not unlanded: only the other one is salvaged.
+st1, _, p1 = stopped_attempt("20260101-000050-800050", {"docs/d.md": EDIT, "docs/e.md": "e\nlanded-80m\n"}, lambda: (repo / "docs" / "e.md").write_text("e\nlanded-80m\n"))
+ok_landed = st1["phase"] == "stopped" and st1["implementation"].get("salvaged", {}).get("paths") == ["docs/d.md"] and "+dev-80m" in p1 and "landed-80m" not in p1
+git("checkout", "--", "docs/e.md")
+
+# HEAD moves on the host during the attempt: the patch is still the developer's edit
+# alone, against the commit the attempt started from, and no setting shapes it.
+def host_commit():
+    (repo / "docs" / "d.md").write_text(BASE.replace("l1\n", "host-80m\n"))
+    git("commit", "-q", "-a", "-m", "host")
+calls = []
+plain_run = subprocess.run
+def spy(*args, **kwargs):
+    if "GIT_INDEX_FILE" in (kwargs.get("env") or {}):
+        calls.append((kwargs.get("timeout"), kwargs["env"].get("GIT_CONFIG_GLOBAL"), kwargs["env"].get("HOME")))
+    return plain_run(*args, **kwargs)
+subprocess.run = spy
+try:
+    st2, path2, p2 = stopped_attempt("20260101-000060-800060", {"docs/d.md": EDIT}, host_commit)
+finally:
+    subprocess.run = plain_run
+ok_base = st2["phase"] == "stopped" and "+dev-80m" in p2 and "host-80m" not in p2 and "\x1b[" not in p2 and "--- a/docs/d.md" in p2 and "+++ b/docs/d.md" in p2
+ok_env = bool(calls) and all(isinstance(t, (int, float)) and t > 0 and cfg == os.devnull and home == os.devnull for t, cfg, home in calls)
+applied = subprocess.run(["git", "-C", str(repo), "apply", str(path2)], env=env, capture_output=True).returncode == 0
+ok_apply = applied and (repo / "docs" / "d.md").read_text() == EDIT.replace("l1\n", "host-80m\n")
+sys.exit(0 if ok_landed and ok_base and ok_env and ok_apply else 1)
+PYEOF
+check "80m the salvaged patch leaves out an edit the real tree already holds, is made against the commit the attempt started from when HEAD moved, and is shaped by no git setting and bounded in time" $?
+
+T80N="$TMP/g80n"
+mkdir -p "$T80N"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80N" <<'PYEOF'
+import importlib.util, os, shutil, signal, subprocess, sys, time
+script, td = sys.argv[1:3]
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+real = subprocess.Popen(["sleep", "30"], start_new_session=True)
+
+class Slow:
+    """A leader that takes three polls to be reaped."""
+    pid = real.pid
+    polls = 0
+    blocking_waits = 0
+    @property
+    def returncode(self):
+        return real.returncode
+    def poll(self):
+        Slow.polls += 1
+        return None if Slow.polls <= 3 else real.poll()
+    def wait(self, timeout=None):
+        Slow.blocking_waits += 1
+        return real.wait(timeout)
+
+held = []
+plain_sleep = time.sleep
+def spy_sleep(seconds):
+    held.append(ar._PROC_LOCK.locked())
+    plain_sleep(seconds)
+time.sleep = spy_sleep
+try:
+    code = ar.stop(Slow())
+finally:
+    time.sleep = plain_sleep
+    if real.poll() is None:
+        real.kill(); real.wait()
+ok_stop = code == -signal.SIGTERM and Slow.polls >= 4 and Slow.blocking_waits == 0 and bool(held) and not any(held)
+
+# rmtree also reports functions a bare path cannot retry.
+victim = os.path.join(td, "victim")
+os.makedirs(os.path.join(victim, "sub"))
+plain_rmtree = shutil.rmtree
+def odd_rmtree(path, onexc=None, **kwargs):
+    for func in (os.open, os.scandir, os.close):
+        onexc(func, os.path.join(path, "sub"), PermissionError(13, "denied"))
+    return plain_rmtree(path, onexc=onexc, **kwargs)
+shutil.rmtree = odd_rmtree
+try:
+    ar.remove_tree(victim)
+    ok_tree = not os.path.exists(victim)
+except TypeError:
+    ok_tree = False
+finally:
+    shutil.rmtree = plain_rmtree
+sys.exit(0 if ok_stop and ok_tree else 1)
+PYEOF
+check "80n stop() reaps by polling with the process lock free between polls, never a blocking wait under it, and remove_tree's retry never calls what a bare path cannot retry" $?
 group_end 80
 
 # --- guard: break a copy of this script on purpose ---------------------------------

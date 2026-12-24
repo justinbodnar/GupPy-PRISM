@@ -667,7 +667,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1951
+baseline = 1954
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
