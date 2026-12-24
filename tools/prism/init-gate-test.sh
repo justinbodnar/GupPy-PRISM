@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:24 13:21 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:26 13:21 15:6 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -588,21 +588,44 @@ if skip != "own":
     word = "|".join(f"(?i:{re.escape(n)})" if len(n) > 3 else re.escape(n) for n in selves)
     place = rf"(?:(?<![A-Za-z0-9_])|(?<=\\[nt]))(?:src|tests)/{re.escape(module)}(?=/)"
     bullet, logo = f"- `{module}`", re.compile(r"!\[[^\]]*\]\(docs/[A-Za-z0-9._-]+-logo\.png\)")
+    text_suffixes = (".py", ".pyi", ".md", ".ini", ".toml", ".txt", ".cfg", ".json")
+    ns = str(ids.get("adr_namespace", ""))
+    mod_roots = (f"src/{module}/", f"tests/{module}/")
+    mod_word = re.compile(rf"(?<![A-Za-z0-9_])(?:{word})(?![A-Za-z0-9_])")
+    adr_ns_alts = "|".join(part for part in (re.escape(ns) if ns else "", word) if part)
+    adr_ns = re.compile(
+        rf"(?<![A-Za-z0-9_])ADR-(?:{adr_ns_alts})-(?!0001(?![0-9]))([0-9]{{4}})(?![A-Za-z0-9_])"
+    )
 
     def plain(line, docs):
         keep = rf"--repo [A-Za-z0-9._-]+|{place}" if docs else place
         return re.sub(rf"({keep})|(?<![A-Za-z0-9_])(?:{word})(?![A-Za-z0-9_])", lambda m: m.group(1) or "copy", line)
 
+    def mod_line(line):
+        line = adr_ns.sub(r"ADR-copy-\1", line)
+        return mod_word.sub(lambda m: m.group(0) if m.group(0) == module else "copy", line)
+
     def kept(rel, text):
-        out, inside = [], False
+        out, inside, in_project = [], False, False
         lines = text.split("\n")
+        in_mod = rel == INI or (rel.startswith(mod_roots) and rel.endswith(text_suffixes))
+        first_body = next((i for i in range(1, len(lines)) if lines[i].strip()), -1) if rel == f"src/{module}/README.md" else -1
         for n, line in enumerate(lines):
             if rel == GUIDE and re.match(r"##? ", line):
                 inside = line == "## Module index"
-            if rel == "README.md" and (n == 0 or logo.fullmatch(line) or re.fullmatch(r"Created by .+\.", line)
+            if rel == "pyproject.toml" and line.startswith("["):
+                in_project = line.strip() == "[project]"
+            if in_mod:
+                if rel == f"src/{module}/__init__.py" and n == 0 and line.startswith('"""') and line.endswith('"""'):
+                    pass
+                elif n == first_body and ("Governing ADR:" in line or mod_word.search(line)):
+                    pass
+                else:
+                    line = mod_line(line)
+            elif rel == "README.md" and (n == 0 or logo.fullmatch(line) or re.fullmatch(r"Created by .+\.", line)
                     or line == bootstrap or (line == bootstrap_cd and n > 0 and lines[n - 1] == bootstrap)):
                 pass
-            elif rel == "pyproject.toml" and re.fullmatch(r'(?:name|description) = "[^"]*"', line):
+            elif rel == "pyproject.toml" and in_project and re.fullmatch(r'(?:name|description) = "[^"]*"', line):
                 pass
             elif rel == INDEX and re.match(r"\| \[(?:[a-z][a-z0-9]*-)?[0-9]{4}\]\(", line):
                 pass
@@ -615,11 +638,11 @@ if skip != "own":
 
     changed = 0
     for folder, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d != ".git")
+        dirs[:] = sorted(d for d in dirs if d not in (".git", "__pycache__"))
         for rel in (os.path.relpath(os.path.join(folder, n), root).replace(os.sep, "/") for n in sorted(names)):
-            inits = (*gone, f"src/{module}", f"tests/{module}")
+            inits = (*gone,)
             history = re.match(r"docs/adr/(?:[0-9]|[a-z].*-[0-9]{4}-)", rel) or (rel.startswith("ledger/") and rel != "ledger/README.md")
-            if history or rel in (ROADMAP, "LICENSE", PROJECT, "uv.lock", INI, *removes) or rel.startswith(tuple(f"{d}/" for d in inits)):
+            if history or rel in (ROADMAP, "LICENSE", PROJECT, "uv.lock", *removes) or rel.startswith(tuple(f"{d}/" for d in inits)):
                 continue
             if os.path.islink(path(rel)) or not os.path.isfile(path(rel)):
                 continue
@@ -2578,6 +2601,93 @@ grep -qx 04s <<<"$red" || odd="$odd control:$(tr '\n' ',' <<<"${red:-none}")"
 OUT="${odd:+wrong:$odd; }$OUT"
 [ -z "$odd" ]
 check "12x a copy's own text naming it shapes to copy, init's places keep the name, and the round trip is green there, red (04s) without that" $?
+# 12y: a copy whose own src/<M>/, tests/<M>/, importlinter.ini and non-TEXT_SUFFIXES files
+# name its repo, dist, mixed-case/upper-case module and namespaced ADRs shapes cleanly so
+# the round trip (04s/04t/04u) passes while keeping exact-case module renaming intact.
+t12="$TMP/x/rt-own-code"
+rm -rf "$t12"
+cp -a "$RT_RAW" "$t12"
+MOD2_UPPER="$(tr '[:lower:]' '[:upper:]' <<<"$MOD2")"
+MOD2_TITLE="$(tr '[:lower:]' '[:upper:]' <<<"${MOD2:0:1}")${MOD2:1}"
+cat >"$t12/src/$MOD2/named.py" <<EOF
+"""$REPO2 helper for $DIST2 ($MOD2_TITLE, $MOD2_UPPER, ADR-$NS2-0002)."""
+PACKAGE = "$MOD2"
+EOF
+cat >"$t12/tests/$MOD2/test_named.py" <<EOF
+"""Tests for $REPO2 ($DIST2, $MOD2_TITLE, $MOD2_UPPER, ADR-$NS2-0002)."""
+import $MOD2
+EOF
+cat >"$t12/tests/$MOD2/fixture.yaml" <<EOF
+name: $MOD2
+project: $REPO2
+path: src/$MOD2/named.py
+EOF
+printf '\n# %s (%s, %s, ADR-%s-0002)\n' "$REPO2" "$DIST2" "$MOD2_UPPER" "$NS2" >>"$t12/tools/prism/importlinter.ini"
+red="$(rt_results "" "$t12")"
+OUT="red: $(tr '\n' ' ' <<<"${red:-none}")"
+[ -z "$red" ]
+check "12y a copy naming itself in src/<M>/, tests/<M>/, importlinter.ini and a yaml fixture passes the round trip (04s/04u)" $?
+# 12z: same when lower(repo) == module (e.g. repo = Widgets, module = widgets).
+W12="$TMP/fx/w12/Widgets"
+rm -rf "$TMP/fx/w12"
+mkdir -p "$TMP/fx/w12"
+cp -a "$PRISTINE/." "$W12/"
+answers "$W12" \
+  'repo = "Widgets"' \
+  'remote = "https://github.com/birch-fixture/Widgets"' \
+  'visibility = "public"' \
+  'developer_agent = "codex"' \
+  'developer_model = "gpt-fixture"' \
+  'developer_effort = "medium"' \
+  'reviewer_agent = "codex"' \
+  'roadmap = []' \
+  'approval_key = ""' \
+  'fetch_key = false' \
+  'push_key = false' \
+  "dev_host = \"$HOST2\"" \
+  'confirmed = true'
+run_init "$W12"
+sed -i "s/^name = \"$OLD_DIST\"\$/name = \"widgets\"/" "$W12/uv.lock"
+cat >"$W12/src/widgets/named.py" <<'EOF'
+"""Widgets helper (WIDGETS, ADR-widgets-0002)."""
+PACKAGE = "widgets"
+EOF
+cat >"$W12/tests/widgets/fixture.yaml" <<'EOF'
+name: widgets
+project: Widgets
+path: src/widgets/named.py
+EOF
+g "$W12" add -A
+g "$W12" commit -q -m "Start Widgets"
+W12_RAW="$TMP/x/w12-raw"
+rm -rf "$W12_RAW"
+mkdir -p "$W12_RAW"
+template_of "$W12" "$W12_RAW"
+W12_T="$TMP/x/w12-shaped"
+rm -rf "$W12_T"
+cp -a "$W12_RAW" "$W12_T"
+OUT="$(template_shape "$W12_T" 2>&1)"
+rc_shape=$?
+W12_FX="$TMP/fx/w12-rt/$REPO1"
+rm -rf "$TMP/fx/w12-rt"
+mkdir -p "$W12_FX"
+cp -a "$W12_T/." "$W12_FX/"
+"$GIT" -C "$W12_FX" init -q -b master
+g "$W12_FX" add -A
+g "$W12_FX" commit -q -m "Initial commit"
+mkdir -p "$W12_FX/.prism"
+answers "$W12_FX" "${A1[@]}"
+run_init "$W12_FX"
+rc_init=$RC
+sed -i 's/^name = "widgets"$/name = "'"$DIST1"'"/' "$W12_FX/uv.lock"
+W12_STRUCT="$(bash "$W12_FX/tools/prism/check-structure.sh" "$W12_FX" 2>&1)"
+rc_struct=$?
+OUT="shape=$rc_shape init=$rc_init struct=$rc_struct"$'\n'"$W12_STRUCT"
+[ "$rc_shape" -eq 0 ] && [ "$rc_init" -eq 0 ] && [ "$rc_struct" -eq 0 ] \
+  && grep -qx 'structure: OK - all structure checks passed (1 module(s))' <<<"$W12_STRUCT" \
+  && grep -qF "PACKAGE = \"$MOD1\"" "$W12_FX/src/$MOD1/named.py" \
+  && grep -qF "path: src/$MOD1/named.py" "$W12_FX/tests/$MOD1/fixture.yaml"
+check "12z when lower(repo) == module, self-names in src/<M>/ and non-TEXT_SUFFIXES tests/<M>/ shape cleanly and keep exact-case module renaming" $?
 group_end 12
 
 # --- 13 the declared migration of a copy made before ADR-0046 ----------------------------
@@ -2891,6 +3001,131 @@ OUT="red: $(tr '\n' ' ' <<<"${red:-none}")"$'\n'"$(grep -E '^adr_migrated = |^# 
   && [ "$(grep -c "^# $MOD2 (ADR-0036): " "$RT_MIG/tools/prism/importlinter.ini")" = 1 ] && [ -z "$red" ]
 check "13u a copy with a declared migration and a module it added, a real copy's shape, shaped, gives the first init's results (12b's checks)" $?
 group_end 13
+
+# --- 15 default-answers copy proof across copy-sensitive self-tests (ROADMAP 1.01) ---
+# Build one real committed copy using init-repo.py's actual default answers (local mode,
+# no origin, no ROADMAP, [developer] and [judge] defaulting to the template's developer),
+# apply the documented downstream edits (raised guard.toml caps, named store in AGENTS.md
+# ritual 2, copy self-names in src/<M>/, tests/<M>/, yaml and importlinter.ini), and run
+# the copy-sensitive self-tests directly inside that copy.
+CP15="$TMP/fx/default-copy/$REPO1"
+H15="$TMP/home15"
+T15="$TMP/t15"
+rm -rf "$TMP/fx/default-copy" "$H15" "$T15"
+mkdir -p "$TMP/fx/default-copy" "$T15"
+stub_home "$H15" claude codex
+stub_agent "$H15/.local/bin/agy"
+cp "$FHOME/.gitconfig" "$H15/.gitconfig"
+cp -a "$PRISTINE/." "$CP15/"
+mkdir -p "$CP15/.prism"
+"$PYTHON3" -I - "$TEMPLATE/tools/prism/agents.toml" "$CP15/.prism/init-answers.toml" "$REPO1" "$HOST1" <<'PYEOF'
+import sys, tomllib
+t = tomllib.load(open(sys.argv[1], "rb"))
+d = t["developer"]
+r = t["reviewer"]
+lines = [
+    f'repo = "{sys.argv[3]}"',
+    f'developer_agent = "{d["agent"]}"',
+    f'developer_model = "{d["model"]}"',
+    f'developer_effort = "{d["effort"]}"',
+    f'reviewer_agent = "{r["agent"]}"',
+    f'dev_host = "{sys.argv[4]}"',
+    "confirmed = true",
+]
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PYEOF
+run_in "$CP15" "$H15"
+rc15_init=$RC
+sed -i "s/^name = \"$OLD_DIST\"\$/name = \"$DIST1\"/" "$CP15/uv.lock"
+"$PYTHON3" -I - "$CP15/tools/prism/guard.toml" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+t = re.sub(r"^usd = 150\.0$", "usd = 300.0", t, count=1, flags=re.MULTILINE)
+t = re.sub(r"^wall_hours = 12\.0$", "wall_hours = 24.0", t, count=1, flags=re.MULTILINE)
+t = re.sub(r"^files = 40$", "files = 80", t, count=1, flags=re.MULTILINE)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+sed -i 's/The base repo reports: "N\/A because the base repo writes to no store:.*"/This copy writes to SQLite (`sqlite3 app.db "SELECT * FROM items"`). Report "N\/A because ..." when a change writes nothing./' "$CP15/AGENTS.md"
+MOD1_UPPER="$(tr '[:lower:]' '[:upper:]' <<<"$MOD1")"
+MOD1_TITLE="$(tr '[:lower:]' '[:upper:]' <<<"${MOD1:0:1}")${MOD1:1}"
+cat >"$CP15/src/$MOD1/named.py" <<EOF
+"""$MOD1_TITLE helper ($MOD1_UPPER, ADR-$NS1-0002)."""
+PACKAGE = "$MOD1"
+EOF
+cat >"$CP15/tests/$MOD1/test_named.py" <<EOF
+"""Tests for $MOD1_TITLE ($MOD1_UPPER, ADR-$NS1-0002)."""
+import $MOD1
+EOF
+cat >"$CP15/tests/$MOD1/fixture.yaml" <<EOF
+name: $MOD1
+title: $MOD1_TITLE
+path: src/$MOD1/named.py
+EOF
+printf '\n# %s (%s, ADR-%s-0002)\n' "$MOD1_TITLE" "$MOD1_UPPER" "$NS1" >>"$CP15/tools/prism/importlinter.ini"
+g "$CP15" add -A
+g "$CP15" commit -q -m "Default-answers copy with downstream edits"
+CP15_RAW="$TMP/x/cp15-raw"
+CP15_SHAPED="$TMP/x/cp15-shaped"
+CP15_RT="$TMP/fx/cp15-rt/$REPO2"
+rm -rf "$CP15_RAW" "$CP15_SHAPED" "$TMP/fx/cp15-rt"
+mkdir -p "$CP15_RAW" "$CP15_RT"
+template_of "$CP15" "$CP15_RAW"
+ln -s "$ROOT/.venv" "$CP15/.venv"
+CP15_PATH="$(dirname "$MDL"):$(dirname "$NODE"):/usr/local/bin:/usr/bin:/bin"
+CP15_HOME="${HOME:-$FHOME}"
+OUT="$(cd "$CP15" && env -i PATH="$CP15_PATH" HOME="$CP15_HOME" TMPDIR="$T15" LANG=C.UTF-8 bash tools/prism/structure-gate-test.sh --group real 2>&1)"
+rc15a=$?
+[ "$rc15_init" -eq 0 ] && [ "$rc15a" -eq 0 ] && grep -qE '^structure-gate-test: GROUP real - [0-9]+/[0-9]+ cases passed$' <<<"$OUT"
+check "15a default-answers local copy passes structure-gate-test.sh --group real (126, 127, 127a)" $?
+OUT="$(cd "$CP15" && env -i PATH="$CP15_PATH" HOME="$CP15_HOME" TMPDIR="$T15" LANG=C.UTF-8 bash tools/prism/agent-run-gate-test.sh --groups 00,29,44,65 2>&1)"
+rc15b=$?
+[ "$rc15b" -eq 0 ] && grep -qE '^agent-run-gate-test: GROUPS 00,29,44,65 - [0-9]+/[0-9]+ cases passed$' <<<"$OUT"
+check "15b default-answers copy passes agent-run-gate-test.sh --groups 00,29,44,65 (00ac/ad, 29y, 44o, 65i)" $?
+OUT="$(cd "$CP15" && env -i PATH="$CP15_PATH" HOME="$CP15_HOME" TMPDIR="$T15" LANG=C.UTF-8 bash tools/prism/guard-gate-test.sh 2>&1)"
+rc15c=$?
+[ "$rc15c" -eq 0 ] && grep -qE '^guard-gate-test: OK - [0-9]+/[0-9]+ checks passed$' <<<"$OUT"
+check "15c default-answers copy with raised guard.toml caps passes guard-gate-test.sh" $?
+OUT="$(cd "$CP15" && env -i PATH="$CP15_PATH" HOME="$CP15_HOME" TMPDIR="$T15" LANG=C.UTF-8 bash tools/prism/deploy-gate-test.sh --group 00 2>&1)"
+rc15d=$?
+[ "$rc15d" -eq 0 ] && grep -qE '^deploy-gate-test: GROUP 00 - [0-9]+/[0-9]+ checks passed$' <<<"$OUT"
+check "15d default-answers copy naming its store in AGENTS.md ritual 2 passes deploy-gate-test.sh --group 00" $?
+cp -a "$CP15_RAW" "$CP15_SHAPED"
+CP15_SHAPE_OUT="$(template_shape "$CP15_SHAPED" 2>&1)"
+rc15e_shape=$?
+cp -a "$CP15_SHAPED/." "$CP15_RT/"
+"$GIT" -C "$CP15_RT" init -q -b master
+g "$CP15_RT" add -A
+g "$CP15_RT" commit -q -m "Initial commit"
+mkdir -p "$CP15_RT/.prism"
+answers "$CP15_RT" \
+  "repo = \"$REPO2\"" \
+  "remote = \"https://github.com/birch-fixture/$REPO2\"" \
+  'visibility = "public"' \
+  'developer_agent = "codex"' \
+  'developer_model = "gpt-fixture"' \
+  'developer_effort = "medium"' \
+  'reviewer_agent = "codex"' \
+  'roadmap = []' \
+  'approval_key = ""' \
+  'fetch_key = false' \
+  'push_key = false' \
+  "dev_host = \"$HOST2\"" \
+  'confirmed = true'
+run_init "$CP15_RT"
+rc15e_init=$RC
+CP15_INIT_OUT="$OUT"
+sed -i "s/^name = \"$DIST1\"\$/name = \"$DIST2\"/" "$CP15_RT/uv.lock"
+CP15_STRUCT="$(bash "$CP15_RT/tools/prism/check-structure.sh" "$CP15_RT" 2>&1)"
+rc15e_struct=$?
+OUT="shape=$rc15e_shape init=$rc15e_init struct=$rc15e_struct"$'\n'"$CP15_SHAPE_OUT"$'\n'"$CP15_INIT_OUT"$'\n'"$CP15_STRUCT"
+[ "$rc15e_shape" -eq 0 ] && [ "$rc15e_init" -eq 0 ] && [ "$rc15e_struct" -eq 0 ] \
+  && grep -qx 'structure: OK - all structure checks passed (1 module(s))' <<<"$CP15_STRUCT"
+check "15e default-answers copy naming itself in src/<M>/, tests/<M>/, yaml and importlinter.ini passes template_shape + make init + structure" $?
+OUT="$(ls -A "$T15" 2>/dev/null)"
+[ -z "$OUT" ]
+check "15f zero temp directories remain in the copy self-tests' TMPDIR after running them" $?
+group_end 15
 
 # guard: break a copy of this script on purpose. The copy keeps the real harness, ledger,
 # verdict and exit guard; only its case body is replaced, so it is fast and cannot recurse.

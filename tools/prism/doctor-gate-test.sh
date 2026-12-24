@@ -90,6 +90,7 @@ REAL_UV="$(command -v uv || true)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/doctor-gate-test.XXXXXX")" || exit 1
 cleanup() {
   if [ -n "${TMP:-}" ] && [ -d "$TMP" ]; then
+    chmod -R u+rwx -- "$TMP" 2>/dev/null || true
     rm -rf -- "$TMP"
   fi
 }

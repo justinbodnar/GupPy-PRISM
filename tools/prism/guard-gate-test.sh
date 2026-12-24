@@ -48,7 +48,7 @@ for t in git ssh-keygen setsid sha256sum; do
   fi
 done
 
-PLAN=66
+PLAN=69
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/guard.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
 N=0
@@ -87,15 +87,34 @@ real_sum() { if [ -e "$REAL_DIR" ]; then (cd "$REAL_DIR" && find . -type f -prin
 REAL_BEFORE="$(real_sum)"
 
 mkdir -p "$TMP/home" "$TMP/keys"
+BASELINE_TOML="$TMP/baseline-guard.toml"
+"$PY" -I -B - "$GUARD_SRC" "$BASELINE_TOML" <<'PYEOF'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["guard"] = g
+spec.loader.exec_module(g)
+sections = {}
+for flat, (sec, key) in g.LIMITS.items():
+    sections.setdefault(sec, {})[key] = g.DEFAULTS[flat]
+sections["assume_usd"] = dict(g.ASSUME_FLOOR)
+sections["protected"] = {"paths": []}
+out = ["schema = 1"]
+for sec, table in sections.items():
+    out.append(f"[{sec}]")
+    out += [f"{k} = {json.dumps(v)}" for k, v in table.items()]
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out) + "\n")
+PYEOF
 SEQ=0
-fixture() { # fixture: FX, a checkout with guard.py and the real guard.toml pushed to BARE; FG, its guard dir
+fixture_with() { # fixture_with <toml>: FX, a checkout with guard.py and <toml> pushed to BARE; FG, its guard dir
   SEQ=$((SEQ + 1))
   local d="$TMP/f$SEQ"
   FX="$d/ck"
   FG="$d/guard"
   BARE="$d/remote.git"
   mkdir -p "$FX/tools/prism"
-  cp "$GUARD_SRC" "$TOML_SRC" "$FX/tools/prism/"
+  cp "$GUARD_SRC" "$FX/tools/prism/guard.py"
+  cp "$1" "$FX/tools/prism/guard.toml"
   printf '/.prism/\n' >"$FX/.gitignore"
   printf 'a\n' >"$FX/a.txt"
   git -C "$FX" init -q -b master .
@@ -107,6 +126,8 @@ fixture() { # fixture: FX, a checkout with guard.py and the real guard.toml push
   git -C "$FX" remote add origin "$BARE"
   git -C "$FX" push -q origin master
 }
+fixture() { fixture_with "$BASELINE_TOML"; }
+fixture_real() { fixture_with "$TOML_SRC"; }
 up() { git -C "$FX" add -A && git -C "$FX" commit -qm "$1" && git -C "$FX" push -q origin master; }
 g() { # g <verb> [args]: guard.py in the fixture, scrubbed, on its own guard dir; sets OUT, RC
   OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$FX/tools/prism/guard.py" "$@" --checkout "$FX" 2>&1 </dev/null)"
@@ -122,8 +143,8 @@ d = json.loads(sys.stdin.read())
 for k in sys.argv[1].split("."):
     d = d[k]
 print(d)' "$1" <<<"$OUT" 2>/dev/null; }
-write_toml() { # write_toml <dest> [section.key=json...]: the real guard.toml's values with these changed
-  "$PY" -I - "$TOML_SRC" "$@" <<'PYEOF'
+write_toml() { # write_toml <dest> [section.key=json...]: the synthetic D6 baseline guard.toml with these changed
+  "$PY" -I - "$BASELINE_TOML" "$@" <<'PYEOF'
 import json, sys, tomllib
 data = tomllib.load(open(sys.argv[1], "rb"))
 for item in sys.argv[3:]:
@@ -164,12 +185,66 @@ sabotage() { # sabotage <case> <from> <to> <assertion...>: passes only if the as
 }
 
 # --- 01 the real guard.toml ----------------------------------------------------------
-fixture
+check_policy_bounds() { # check_policy_bounds <caps|landing|all>: check OUT from gp --check-remote against guard.py bounds
+  "$PY" -I -B - "$GUARD_SRC" "$1" "$OUT" <<'PYEOF'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["guard"] = g
+spec.loader.exec_module(g)
+mode = sys.argv[2]
+data = json.loads(sys.argv[3])
+upstream = str(data.get("upstream", ""))
+if not upstream.startswith("verified at "):
+    sys.exit(1)
+limits, sources, assume = data["limits"], data["sources"], data["assume_usd"]
+keys = [
+    k for k in g.LIMITS
+    if mode == "all" or (mode == "landing" and k.startswith("landing_")) or (mode == "caps" and not k.startswith("landing_"))
+]
+for k in keys:
+    val = float(limits[k])
+    if not (0 < val <= float(g.CEILINGS[k])) or sources.get(k) != "upstream":
+        sys.exit(1)
+if mode in ("caps", "all"):
+    for role, floor in g.ASSUME_FLOOR.items():
+        if float(assume[role]) < float(floor):
+            sys.exit(1)
+PYEOF
+}
+fixture_real
 gp --check-remote
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 150.0 ] && [ "$(field limits.session_spawns)" = 40.0 ] && [ "$(field limits.session_wall_hours)" = 12.0 ] && [ "$(field limits.run_usd)" = 400.0 ] && [ "$(field limits.run_items)" = 8.0 ] && [ "$(field limits.run_commits_ahead)" = 24.0 ] && [ "$(field limits.run_wall_hours)" = 48.0 ] && [ "$(field limits.day_usd)" = 300.0 ] && [ "$(field limits.day_spawns)" = 150.0 ]
-check "01a the real guard.toml parses, and its session, run and day caps are ADR-0056 D6's" $?
-[ "$(field limits.landing_files)" = 40.0 ] && [ "$(field limits.landing_added_lines)" = 6000.0 ] && [ "$(field limits.landing_removed_lines)" = 1000.0 ] && [ "$(field limits.landing_removed_files)" = 5.0 ] && [ "$(field sources.session_usd)" = upstream ] && grep -qF '"upstream": "verified at' <<<"$OUT"
-check "01b its landing limits are D6's, and the pushed copy is the upstream source, verified" $?
+[ "$RC" -eq 0 ] && check_policy_bounds caps
+check "01a the real guard.toml parses, its session/run/day caps stay within CEILINGS from upstream, and assume_usd meets floors" $?
+[ "$RC" -eq 0 ] && check_policy_bounds landing
+check "01b its landing limits stay within CEILINGS from upstream, and the pushed copy is verified" $?
+fixture
+write_toml "$FX/tools/prism/guard.toml" session.usd=300.0 session.wall_hours=24.0 landing.files=80
+up raised
+gp --check-remote
+[ "$RC" -eq 0 ] && check_policy_bounds all
+check "01c a guard.toml with caps raised within CEILINGS passes the policy bounds check" $?
+fixture
+write_toml "$FX/tools/prism/guard.toml" session.usd=1500.0
+up over-ceiling
+gp --check-remote
+[ "$RC" -eq 0 ] && ! check_policy_bounds all
+check "01d a guard.toml with a cap above CEILINGS fails the policy bounds check" $?
+"$PY" -I -B - "$GUARD_SRC" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("guard", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["guard"] = g
+spec.loader.exec_module(g)
+want = {
+    "session_usd": 150.0, "session_spawns": 40, "session_wall_hours": 12.0,
+    "run_usd": 400.0, "run_items": 8, "run_commits_ahead": 24, "run_wall_hours": 48.0,
+    "day_usd": 300.0, "day_spawns": 150,
+    "landing_files": 40, "landing_added_lines": 6000, "landing_removed_lines": 1000, "landing_removed_files": 5,
+}
+sys.exit(0 if g.DEFAULTS == want else 1)
+PYEOF
+check "01e guard.DEFAULTS still equals ADR-0056 D6 values" $?
 
 # --- 02 tighten-only ------------------------------------------------------------------
 policy_raise_capped() { # a worktree raise above the ceiling, with no upstream copy, stops at the ceiling

@@ -87,6 +87,7 @@ for name in ("opencode", "codex"):
     text = text.replace(old, f'process_names = ["{name}-{tag}"]')
 TEMPLATE = {
     "developer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "14400"), ("max_budget_usd", "50.0")),
+    "judge": (("agent", '"claude-code"'), ("model", '"claude-sonnet-5-5"'), ("effort", '"high"'), ("timeout_s", "1800"), ("max_budget_usd", "5.0")),
     "reviewer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"), ("max_budget_usd", "10.0")),
 }
 for section, pairs in TEMPLATE.items():
@@ -585,21 +586,114 @@ if [ "${1:-}" = --shard ]; then
     exit 2
   fi
   SHARD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ar-shard.XXXXXX")" || exit 1
-  trap 'rm -rf -- "$SHARD_DIR"' EXIT
+  SHARD_CHILD=""
+  shard_cleanup() {
+    if [ -n "${SHARD_CHILD:-}" ]; then
+      kill -TERM "$SHARD_CHILD" 2>/dev/null || true
+      wait "$SHARD_CHILD" 2>/dev/null || true
+    fi
+    if [ -n "${SHARD_DIR:-}" ] && [ -d "$SHARD_DIR" ]; then
+      chmod -R u+rwx -- "$SHARD_DIR" 2>/dev/null || true
+      rm -rf -- "$SHARD_DIR"
+    fi
+  }
+  trap shard_cleanup EXIT
+  trap 'exit 130' INT TERM HUP
   if ! shard_copy "${2%/*}" "${2#*/}" "${BASH_SOURCE[0]}" >"$SHARD_DIR/$SELF_NAME.sh"; then
     echo "$SELF_NAME: shard $2 owns no group" >&2
     exit 2
   fi
   # The copy runs from its temp folder, so it is told where this script is; a copy it
   # makes of itself, as 00ad does, finds its own folder again.
-  SHARD_HERE="$HERE" bash "$SHARD_DIR/$SELF_NAME.sh" </dev/null
+  SHARD_HERE="$HERE" bash "$SHARD_DIR/$SELF_NAME.sh" </dev/null &
+  SHARD_CHILD=$!
+  wait "$SHARD_CHILD"
+  exit $?
+fi
+groups_copy() { # groups_copy <g1,g2,...> <script>: print a copy that runs only those groups, keeping 03/19 muted and earlier defs
+  local req="$1" src="$2" full plan="" owned="" last_owned="" tok id seen_req=""
+  full="$(sed -n 's/^PLAN="\([^"]*\)"/\1/p' "$src" | head -1)"
+  IFS=',' read -r -a want_arr <<<"$req"
+  [ "${#want_arr[@]}" -gt 0 ] || return 1
+  for id in "${want_arr[@]}"; do
+    [ -n "$id" ] || return 1
+    case " $seen_req " in *" $id "*) return 1 ;; esac
+    seen_req="$seen_req $id"
+    case " $full " in *" $id:"*) ;; *) return 1 ;; esac
+  done
+  for tok in $full; do
+    id="${tok%%:*}"
+    case " $seen_req " in
+      *" $id "*)
+        plan="${plan:+$plan }$tok"
+        owned="$owned $id"
+        last_owned="$id"
+        ;;
+    esac
+  done
+  [ -n "$plan" ] || return 1
+  awk -v plan="$plan" -v full="$full" -v owned=" $owned " -v state=" $SHARD_STATE " -v label="$req" -v last_owned="$last_owned" '
+    function unmute() { if (mode == "mute") print "SHARD_MUTE=0" }
+    !h && /^HERE=/ { print; print "if [ -n \"${SHARD_HERE:-}\" ]; then HERE=\"$SHARD_HERE\"; unset SHARD_HERE; fi"; h = 1; next }
+    /^PLAN="/ && !p { print "PLAN=\"" plan "\""; p = 1; next }
+    $0 == "FULL_PLAN=\"$PLAN\"" { print "FULL_PLAN=\"" full "\""; next }
+    $0 == "GROUPS_LABEL=\"\"" { print "GROUPS_LABEL=\"" label "\""; next }
+    $0 == "SHARD_LAST=1" { print "SHARD_LAST=0"; next }
+    $0 == "# BEGIN cases" { cases = 1; mode = "keep"; print; next }
+    $0 == "# END cases" { cases = 0; print; next }
+    !cases { print; next }
+    /^# --- ([0-9][0-9]|guard)[ :]/ {
+      unmute()
+      if (was_last) past_last = 1
+      id = substr($0, 7, 2)
+      if (substr($0, 7, 5) == "guard") id = "guard"
+      was_last = (id == last_owned)
+      if (index(owned, " " id " ")) { mode = "keep" }
+      else if (id == "19" || (!past_last && index(state, " " id " "))) { mode = "mute"; print "SHARD_MUTE=1" }
+      else if (!past_last) mode = "defs"
+      else mode = "drop"
+      infn = 0
+      print
+      next
+    }
+    $0 == "BODY_ENDED=1" { unmute(); mode = "keep"; print; next }
+    mode == "keep" || mode == "mute" { print; next }
+    mode == "defs" && infn { print; if ($0 == "}") infn = 0; next }
+    mode == "defs" && /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { print; if ($0 !~ /\}[ \t]*$/) infn = 1; next }
+  ' "$src"
+}
+if [ "${1:-}" = --groups ]; then
+  if [ "$#" -ne 2 ] || [ -z "$2" ]; then
+    echo "$SELF_NAME: --groups takes a comma-separated list of group ids" >&2
+    exit 2
+  fi
+  GROUPS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ar-groups.XXXXXX")" || exit 1
+  GROUPS_CHILD=""
+  groups_cleanup() {
+    [ -n "${GROUPS_CHILD:-}" ] && kill -TERM "$GROUPS_CHILD" 2>/dev/null || true
+    [ -n "${GROUPS_CHILD:-}" ] && wait "$GROUPS_CHILD" 2>/dev/null || true
+    if [ -n "${GROUPS_DIR:-}" ] && [ -d "$GROUPS_DIR" ]; then
+      chmod -R u+rwx -- "$GROUPS_DIR" 2>/dev/null || true
+      rm -rf -- "$GROUPS_DIR"
+    fi
+  }
+  trap groups_cleanup EXIT
+  trap 'exit 130' INT TERM HUP
+  if ! groups_copy "$2" "${BASH_SOURCE[0]}" >"$GROUPS_DIR/$SELF_NAME.sh"; then
+    echo "$SELF_NAME: invalid --groups list: $2" >&2
+    exit 2
+  fi
+  SHARD_HERE="$HERE" GROUPS_SRC="$(realpath "${BASH_SOURCE[0]}")" bash "$GROUPS_DIR/$SELF_NAME.sh" </dev/null &
+  GROUPS_CHILD=$!
+  wait "$GROUPS_CHILD"
   exit $?
 fi
 # A full run checks the same here, before the tool and bubblewrap preflight, so every
 # stale target is named even where bubblewrap cannot start. It never ends the run: case
 # 00ac, the first, counts the result, and every other case still runs.
+TARGET_SELF="${GROUPS_SRC:-${BASH_SOURCE[0]}}"
 if [ -x "$PY" ]; then
-  TARGETS_OUT="$(check_targets "${BASH_SOURCE[0]}" "$SCRIPT_SRC" "$TABLE_SRC")"
+  TARGETS_OUT="$(check_targets "$TARGET_SELF" "$SCRIPT_SRC" "$TABLE_SRC")"
   TARGETS_RC=$?
 else
   TARGETS_OUT="targets: FAIL - $PY not found - run make dev first"
@@ -655,8 +749,14 @@ cleanup() {
   for pid in "${SERVERS[@]:-}"; do
     [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
   done
+  if [ -n "${FIXTURE_PROVIDER_PID:-}" ]; then
+    kill -9 "$FIXTURE_PROVIDER_PID" 2>/dev/null
+  fi
+  if [ -n "${TMP:-}" ]; then
+    pkill -9 -f -- "$TMP/" 2>/dev/null || true
+  fi
   if [ -n "${TMP:-}" ] && [ -d "$TMP" ]; then
-    chmod -R u+rwx -- "$TMP" 2>/dev/null
+    chmod -R u+rwx -- "$TMP" 2>/dev/null || true
     rm -rf -- "$TMP"
   fi
 }
@@ -664,12 +764,12 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:35 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:19 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:9 66:11 67:7 68:19 69:7 70:70 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 guard:9 19:3"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:11 guard:9 19:3"
 # GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
 # its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69, 71 to 76 and 79 are
 # estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
 # cuts by these; PLAN alone says what runs and is counted.
-GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 78:90 79:100 guard:4 19:1"
+GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 78:90 79:100 80:45 guard:4 19:1"
 FULL_PLAN="$PLAN"
 GUARD_ARGS=("$@")
 DONE=""
@@ -680,6 +780,7 @@ COMPLETE=0
 # A shard's copy sets these three (ADR-0041): which part it is, whether it is the last,
 # which counts the completion case, and, around a group it replays, that it is muted.
 SHARD_LABEL=""
+GROUPS_LABEL=""
 SHARD_LAST=1
 SHARD_MUTE=0
 group_end() { # group_end <id>: the group's last command; a muted replay records none
@@ -910,6 +1011,12 @@ emit_codex() {
       echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"first"}}'
       echo '{"type":"item.completed","item":{"id":"i2","type":"command_execution","aggregated_output":"stream-canary-7f3a","exit_code":1,"status":"failed"}}'
       echo '{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"plan text stream-canary-7f3a"}}'
+      echo '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":7,"reasoning_output_tokens":3}}'
+      ;;
+    reconnect)
+      echo '{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: Request blocked.)"}'
+      echo '{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: idle timeout waiting for websocket)"}'
+      echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"plan text stream-canary-7f3a"}}'
       echo '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":7,"reasoning_output_tokens":3}}'
       ;;
     auth) echo '{"type":"error","message":"unexpected status 401 Unauthorized"}' ;;
@@ -1852,7 +1959,7 @@ targets_count() { # targets_count <file>: how many helper names start a command 
 }
 targets_rc=$TARGETS_RC
 targets_seen="$(sed -n 's/^targets: \([0-9][0-9]*\) helper calls: .*/\1/p' <<<"$TARGETS_OUT")"
-targets_grep="$(targets_count "${BASH_SOURCE[0]}")"
+targets_grep="$(targets_count "$TARGET_SELF")"
 [ "$targets_rc" -eq 0 ] && [ -n "$targets_seen" ] && [ "$targets_seen" -eq "$targets_grep" ]
 check "00ac the targets check, run before the preflight: every sabotage target is in the file its helper edits, and it saw each helper call this file holds (${targets_seen:-none} of $targets_grep)" $?
 [ ! -x "$SCRIPT_SRC" ] && [ "$(head -c 2 "$SCRIPT_SRC")" != '#!' ] && [ -x "$HERE/agent-run-gate-test.sh" ]
@@ -1959,10 +2066,10 @@ TC="$TMP/targets/ck"
 mkdir -p "$TC/tools/prism"
 git -C "$TC" init -q .
 # guard.py too: the copy's own preflight needs it beside the runner (ADR-0056).
-cp "${BASH_SOURCE[0]}" "$TABLE_SRC" "$GUARD_SRC" "$TC/tools/prism/"
+cp "$TARGET_SELF" "$TABLE_SRC" "$GUARD_SRC" "$TC/tools/prism/"
 : >"$TC/Makefile"
 ln -s "$ROOT/.venv" "$TC/.venv"
-check_targets "${BASH_SOURCE[0]}" "$SCRIPT_SRC" "$TABLE_SRC" list >"$TMP/targets/list"
+check_targets "$TARGET_SELF" "$SCRIPT_SRC" "$TABLE_SRC" list >"$TMP/targets/list"
 "$PY" -I - "$TMP/targets/list" "$SCRIPT_SRC" "$TMP/targets" <<'PYEOF'
 import json, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
@@ -3349,6 +3456,11 @@ verdict_case "16af Codex: no completed turn is crashed" codex 'STREAM=none' cras
 verdict_case "16ag OpenCode: ProviderAuthError is auth_failed" opencode 'STREAM=auth' auth_failed
 verdict_case "16ah OpenCode: another error is crashed" opencode 'STREAM=error' crashed
 verdict_case "16ai OpenCode: a last step of tool-calls is crashed" opencode 'STREAM=toolcalls' crashed
+new_fixture
+set_conf codex 'STREAM=reconnect'
+run_to_end codex
+[ "$(pfield status)" = '"ok"' ] && [ "$(pfield usable)" = true ] && grep -qF 'plan text' "$SDIR/planners/1/plan.md"
+check "16aj Codex: recovered mid-turn Reconnecting notices ending in turn.completed are ok and keep the plan" $?
 group_end 16
 
 # --- 17 wiring ---------------------------------------------------------------------
@@ -5342,7 +5454,7 @@ check "29x an empty resume_argv loads: that agent's developer gets a fresh sessi
 # branch is rule 8m's (ADR-0048).
 developer_choice() {
   "$PY" -I - "$1" "$2" <<'PYEOF'
-import sys, tomllib
+import re, sys, tomllib
 table = tomllib.load(open(sys.argv[1], "rb"))
 ids = tomllib.load(open(sys.argv[2], "rb"))
 d = table["developer"]
@@ -5351,10 +5463,12 @@ if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
     sys.exit(0 if d == want else 1)
 agent = table.get("agents", {}).get(d.get("agent"), {})
 attempts = d.get("max_attempts", 3)
-ok = set(d) - {"max_attempts"} == {"agent", "model", "effort", "timeout_s", "max_budget_usd"} and d["model"] in agent.get("models", [])
+efforts = agent.get("efforts", [])
+effort_ok = (d.get("effort") in efforts) if efforts else (isinstance(d.get("effort"), str) and bool(re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,128}", d["effort"])))
+budget_ok = type(d.get("max_budget_usd")) is float and d["max_budget_usd"] >= 0 and (bool(agent.get("budget_flag")) == (d["max_budget_usd"] > 0))
+ok = agent.get("enabled") is True and set(d) - {"max_attempts"} == {"agent", "model", "effort", "timeout_s", "max_budget_usd"} and d["model"] in agent.get("models", [])
 ok = ok and type(attempts) is int and 1 <= attempts <= 5
-ok = ok and d["effort"] in agent.get("efforts", []) and type(d["timeout_s"]) is int and d["timeout_s"] > 0
-ok = ok and type(d["max_budget_usd"]) is float and d["max_budget_usd"] >= 0
+ok = ok and effort_ok and type(d.get("timeout_s")) is int and 0 < d["timeout_s"] <= 14400 and budget_ok
 sys.exit(0 if ok else 1)
 PYEOF
 }
@@ -7448,25 +7562,34 @@ new_real_fixture() { # new_real_fixture: FX, FH, FT, FP as new_fixture sets them
   # Every self-test a stub that passes, so only the hook and the gates are real.
   # [developer] is the template's Claude Code, whose stub the cases run, whatever agent
   # the human chose there (ADR-0048), as fixture_table does for the other fixtures.
-  "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+  "$PY" -I - "$FX/tools/prism/agents.toml" "$FX/tools/prism/project.toml" <<'PYEOF'
 import re, sys, tomllib
-path = sys.argv[1]
+path, proj = sys.argv[1:3]
 text = open(path, encoding="utf-8").read()
-mark = "\n[developer]\n"
-if text.count(mark) != 1:
-    raise SystemExit("agents.toml: want exactly one [developer]")
-before, sep, rest = text.partition(mark)
-body, nxt, tail = rest.partition("\n[")
-for key, value in (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("max_budget_usd", "50.0")):
-    body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
-    if found != 1:
-        raise SystemExit(f"agents.toml: [developer] has no {key}")
-text = before + sep + body + nxt + tail
+sections = (
+    ("developer", (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("max_budget_usd", "50.0"))),
+    ("judge", (("agent", '"claude-code"'), ("model", '"claude-sonnet-5-5"'), ("effort", '"high"'), ("timeout_s", "1800"), ("max_budget_usd", "5.0"))),
+    ("reviewer", (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"), ("max_budget_usd", "10.0"))),
+)
+for section, pairs in sections:
+    mark = f"\n[{section}]\n"
+    if text.count(mark) != 1:
+        raise SystemExit(f"agents.toml: want exactly one [{section}]")
+    before, sep, rest = text.partition(mark)
+    body, nxt, tail = rest.partition("\n[")
+    for key, value in pairs:
+        body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
+        if found != 1:
+            raise SystemExit(f"agents.toml: [{section}] has no {key}")
+    text = before + sep + body + nxt + tail
 names = [test["name"] for test in tomllib.loads(text)["self_tests"]]
 head = text[: text.index("\n[[self_tests]]\n") + 1]
 for name in names:
     head += f'\n[[self_tests]]\nname = "{name}"\nargv = ["tools/prism/{name}-gate-test.sh"]\nbaseline = 1\ntimeout_s = 60\ncovers = []\n'
 open(path, "w", encoding="utf-8").write(head)
+ptext = open(proj, encoding="utf-8").read()
+if re.search(r'^workflow_mode = "local"$', ptext, re.MULTILINE):
+    open(proj, "w", encoding="utf-8").write(re.sub(r'^workflow_mode = "local"$', 'workflow_mode = "hosted"', ptext, count=1, flags=re.MULTILINE))
 PYEOF
   for f in "$FX"/tools/prism/*-gate-test.sh; do
     printf '#!/bin/sh\necho "%s: OK - 1/1 checks passed"\n' "$(basename "$f" .sh)" >"$f"
@@ -7744,14 +7867,39 @@ new_impl_fixture
 plans_ready
 ar judge "$SID"
 expect_rc "44n nor one that is not reported" 3 "no report to judge"
-"$PY" -I - "$TABLE_SRC" <<'PYEOF'
-import sys, tomllib
+judge_choice() { # judge_choice <table> <project.toml>: pinned in template, table-valid in a copy
+  "$PY" -I - "$1" "$2" <<'PYEOF'
+import re, sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
-want = {"agent": "claude-code", "model": "claude-sonnet-5-5", "effort": "high", "timeout_s": 1800, "max_budget_usd": 5.0}
-paths = t["agents"]["claude-code"].get("transcript_paths", [])
-sys.exit(0 if t["judge"] == want and t["schema"] == 6 and "~/.claude/projects" in paths and "~/.claude/plans" in paths else 1)
+ids = tomllib.load(open(sys.argv[2], "rb"))
+if t.get("schema") != 6:
+    sys.exit(1)
+j = t.get("judge", {})
+if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
+    want = {"agent": "claude-code", "model": "claude-sonnet-5-5", "effort": "high", "timeout_s": 1800, "max_budget_usd": 5.0}
+    paths = t.get("agents", {}).get("claude-code", {}).get("transcript_paths", [])
+    sys.exit(0 if j == want and "~/.claude/projects" in paths and "~/.claude/plans" in paths else 1)
+agent = t.get("agents", {}).get(j.get("agent"), {})
+efforts = agent.get("efforts", [])
+effort_ok = (j.get("effort") in efforts) if efforts else (isinstance(j.get("effort"), str) and bool(re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,128}", j["effort"])))
+budget_ok = type(j.get("max_budget_usd")) is float and j["max_budget_usd"] >= 0 and (bool(agent.get("budget_flag")) == (j["max_budget_usd"] > 0))
+paths = agent.get("transcript_paths", [])
+claude_paths = True if j.get("agent") != "claude-code" else ("~/.claude/projects" in paths and "~/.claude/plans" in paths)
+ok = (
+    agent.get("enabled") is True
+    and set(j) == {"agent", "model", "effort", "timeout_s", "max_budget_usd"}
+    and j["model"] in agent.get("models", [])
+    and effort_ok
+    and type(j.get("timeout_s")) is int and 0 < j["timeout_s"] <= 14400
+    and budget_ok
+    and bool(paths)
+    and claude_paths
+)
+sys.exit(0 if ok else 1)
 PYEOF
-check "44o [judge] is pinned: claude-code, claude-sonnet-5-5, high, 1800 s, \$5; transcripts masked" $?
+}
+judge_choice "$TABLE_SRC" "$ROOT/tools/prism/project.toml"
+check "44o [judge] is pinned in the template (claude-code, claude-sonnet-5-5, high, 1800 s, \$5) and valid against the table in a copy; transcripts masked" $?
 new_impl_fixture
 good_cycle
 base_fp="$FP"
@@ -7765,6 +7913,51 @@ judge_run "$(judge_answer 2)"
 [ "$RC" -eq 0 ] && [ "$(jfield 'j["runs"][-1]["enforcement"]')" = '"detect-only"' ]
 FP="$FP_BASE"
 check "44q with no bubblewrap and the session's signed waiver, it runs detect-only and says so" $?
+JC="$TMP/judge-choice"
+mkdir -p "$JC"
+printf 'repo = "Jccopy"\ninherited_names = "Jctpl"\n' >"$JC/copy-project.toml"
+printf 'repo = "Jctpl"\ninherited_names = "Jctpl"\n' >"$JC/template-project.toml"
+set_section_toml() { # set_section_toml <src> <dst> <section> <agent> <model> <effort> <budget>
+  "$PY" -I - "$1" "$2" "$3" "$4" "$5" "$6" "$7" <<'PYEOF'
+import re, sys
+src, dst, sec, agent, model, effort, budget = sys.argv[1:8]
+text = open(src, encoding="utf-8").read()
+before, sep, rest = text.partition(f"\n[{sec}]\n")
+body, nxt, tail = rest.partition("\n[")
+for key, val in (("agent", f'"{agent}"'), ("model", f'"{model}"'), ("effort", f'"{effort}"'), ("max_budget_usd", budget)):
+    body = re.sub(rf"^{key} = .*$", lambda _: f"{key} = {val}", body, count=1, flags=re.MULTILINE)
+open(dst, "w", encoding="utf-8").write(before + sep + body + nxt + tail)
+PYEOF
+}
+set_section_toml "$TABLE_SRC" "$JC/judge-agy.toml" judge antigravity gemini-4-neon-xhigh xhigh 0.0
+set_section_toml "$TABLE_SRC" "$JC/judge-claude.toml" judge claude-code claude-opus-5-5 xhigh 5.0
+set_section_toml "$TABLE_SRC" "$JC/judge-codex.toml" judge codex gpt-6.1-sol high 0.0
+jc_fix_ok=0
+for tf in "$JC/judge-agy.toml" "$JC/judge-claude.toml" "$JC/judge-codex.toml"; do
+  fixture_table "$tf" "$JC/fx.toml"
+  "$PY" -I - "$JC/fx.toml" "$FIXTURE_TABLE" <<'PYEOF' || jc_fix_ok=1
+import sys, tomllib
+mine, real = (tomllib.load(open(p, "rb")) for p in sys.argv[1:3])
+sys.exit(0 if mine["judge"] == real["judge"] else 1)
+PYEOF
+done
+check "44t fixture_table resets a copy's [judge] (antigravity, claude-code, codex) back to template values" $jc_fix_ok
+set_section_toml "$TABLE_SRC" "$JC/judge-disabled.toml" judge opencode opencode/gpt-5 high 0.0
+set_section_toml "$TABLE_SRC" "$JC/judge-bad-budget.toml" judge codex gpt-6.1-sol high 5.0
+set_section_toml "$TABLE_SRC" "$JC/judge-bad-effort.toml" judge antigravity gemini-4-neon-xhigh "x;y" 0.0
+judge_choice "$JC/judge-agy.toml" "$JC/copy-project.toml" \
+  && judge_choice "$JC/judge-claude.toml" "$JC/copy-project.toml" \
+  && judge_choice "$JC/judge-codex.toml" "$JC/copy-project.toml" \
+  && ! judge_choice "$JC/judge-disabled.toml" "$JC/copy-project.toml" \
+  && ! judge_choice "$JC/judge-bad-budget.toml" "$JC/copy-project.toml" \
+  && ! judge_choice "$JC/judge-bad-effort.toml" "$JC/copy-project.toml"
+check "44u judge_choice accepts antigravity/claude-code/codex in a copy and rejects disabled, budget-mismatched or bad-effort judges" $?
+! judge_choice "$JC/judge-agy.toml" "$JC/template-project.toml" && ! judge_choice "$JC/judge-codex.toml" "$JC/template-project.toml"
+check "44v judge_choice still rejects a modified [judge] when project.toml is the template" $?
+set_section_toml "$TABLE_SRC" "$JC/dev-agy.toml" developer antigravity gemini-4-neon-xhigh xhigh 0.0
+set_section_toml "$TABLE_SRC" "$JC/dev-agy-bad.toml" developer antigravity gemini-4-neon-xhigh "x;y" 0.0
+developer_choice "$JC/dev-agy.toml" "$JC/copy-project.toml" && ! developer_choice "$JC/dev-agy-bad.toml" "$JC/copy-project.toml"
+check "44w developer_choice accepts antigravity (empty efforts) in a copy and rejects invalid effort syntax" $?
 group_end 44
 
 # --- 45 close-draft and the ROADMAP change (ADR-0030) ---------------------------------
@@ -11430,6 +11623,15 @@ ok = code == ar.EX_OK and os.path.isabs(path) and os.path.isdir(path) and not pa
 shutil.rmtree(path, ignore_errors=True)
 '
 check "65h self-tests --run with an empty TMPDIR keeps its logs in the system temp folder, never the checkout" $?
+armod '
+seeds = ar.SELF_TEST_SEED_SECONDS
+def test(name):
+    return ar.SelfTest(name, (), (), "", 1, 1800, "host", (), ())
+push = ar.TestRun(test("push"))
+ar.eta_history = lambda: {}
+ok = "push" in seeds and type(seeds["push"]) is int and seeds["push"] > 0 and ar.expected_seconds()(push) == float(seeds["push"])
+'
+check "65j push has a positive integer seed in SELF_TEST_SEED_SECONDS and expected_seconds uses it instead of timeout_s" $?
 group_end 65
 
 # --- 66 the review switched off at approval (ADR-0041) ------------------------------
@@ -12161,6 +12363,76 @@ start_planners claude-code claude-code,model=claude-fable-5-1
 wait_run 60
 [ "$RC" -eq 0 ] && phase_is plans_ready && nstatus_is 1 ok && nstatus_is 2 model_refused && nstatus_is 3 sandbox_failed && [ "$(nfield 2 replaced_by)$(nfield 2 exhausted)$(nfield 2 usable)$(nfield 3 replaces)" = '3"sandbox_failed"false2' ] && grep -qF 'no replacement left (sandbox_failed)' "$SDIR/events.jsonl"
 check "70br a replacement that cannot be prepared ends sandbox_failed, and its refused planner records the slot as exhausted, with an event" $?
+new_fixture
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000002"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: Request blocked.)"}' \
+  '{"type":"error","message":"Reconnecting... 2/5 (stream disconnected before completion: idle timeout waiting for websocket)"}' \
+  '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"plan text"}}' \
+  '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":0}}' >"$TMP/f$SEQ/codex-rec-ok.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-rec-ok.jsonl"
+[ "$RC" -eq 5 ] && grep -qxF 'agent-run: no refusal: ok' <<<"$OUT"
+check "70bs classify: Codex stream with mid-turn Reconnecting notices ending in turn.completed classifies ok" $?
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000003"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"Reconnecting... 5/5 (workspace routing discovery unauthorized (401))"}' \
+  '{"type":"error","message":"workspace routing discovery unauthorized (401)"}' \
+  '{"type":"turn.failed","error":{"message":"workspace routing discovery unauthorized (401)"}}' >"$TMP/f$SEQ/codex-rec-401.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-rec-401.jsonl"
+[ "$RC" -eq 5 ] && grep -qxF 'agent-run: no refusal: auth_failed' <<<"$OUT"
+check "70bt classify: Codex retries-exhausted 401 stream classifies auth_failed" $?
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000004"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"Reconnecting... 5/5 (stream disconnected)"}' \
+  '{"type":"turn.failed","error":{"message":"stream disconnected"}}' >"$TMP/f$SEQ/codex-rec-fail.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-rec-fail.jsonl"
+r1=$RC; o1="$OUT"
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000005"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"Reconnecting... 5/5 (stream disconnected)"}' >"$TMP/f$SEQ/codex-rec-eof.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-rec-eof.jsonl"
+r2=$RC; o2="$OUT"
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000006"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"Reconnecting... 5/5 (workspace routing discovery unauthorized (401))"}' >"$TMP/f$SEQ/codex-rec-eof401.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-rec-eof401.jsonl"
+r3=$RC; o3="$OUT"
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000009"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"Reconnecting... 5/5 (workspace routing discovery unauthorized (401))"}' \
+  '{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}' >"$TMP/f$SEQ/codex-rec-401-nonauth.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-rec-401-nonauth.jsonl"
+r4=$RC; o4="$OUT"
+[ "$r1" -eq 5 ] && grep -qxF 'agent-run: no refusal: crashed' <<<"$o1" \
+  && [ "$r2" -eq 5 ] && grep -qxF 'agent-run: no refusal: crashed' <<<"$o2" \
+  && [ "$r3" -eq 5 ] && grep -qxF 'agent-run: no refusal: auth_failed' <<<"$o3" \
+  && [ "$r4" -eq 5 ] && grep -qxF 'agent-run: no refusal: auth_failed' <<<"$o4"
+check "70bu classify: retries-exhausted or truncated Codex Reconnecting streams fail closed (crashed or auth_failed)" $?
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000007"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"error","message":"fatal error"}' \
+  '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"plan text"}}' \
+  '{"type":"turn.completed","usage":{"input_tokens":5,"cached_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":0}}' >"$TMP/f$SEQ/codex-nonrec.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-nonrec.jsonl"
+r1=$RC; o1="$OUT"
+printf '%s\n' \
+  '{"type":"thread.started","thread_id":"019a0000-0000-7000-8000-000000000008"}' \
+  '{"type":"turn.started"}' \
+  '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"plan text"}}' \
+  '{"type":"turn.completed","usage":{"input_tokens":5,"cached_input_tokens":0,"output_tokens":3,"reasoning_output_tokens":0}}' \
+  '{"type":"error","message":"Reconnecting... 1/5 (stream disconnected)"}' >"$TMP/f$SEQ/codex-trailing.jsonl"
+ar classify codex "$TMP/f$SEQ/codex-trailing.jsonl"
+r2=$RC; o2="$OUT"
+[ "$r1" -eq 5 ] && grep -qxF 'agent-run: no refusal: crashed' <<<"$o1" \
+  && [ "$r2" -eq 5 ] && grep -qxF 'agent-run: no refusal: crashed' <<<"$o2"
+check "70bv classify: non-reconnect error before turn.completed or trailing Reconnecting after turn.completed still classifies crashed" $?
 group_end 70
 
 # --- 71 the Orchestrator's own approval, --auto (ADR-0050) -------------------------------
@@ -13958,6 +14230,643 @@ armod "$(cat "$TMP/agy-rewrites.py")"
 check "79bm agy's measured rewrite of bin/agentapi is volatile, not guarded, and listed only when its bytes change; a developer attempt with denied actions is crashed, saying so" $?
 group_end 79
 
+# --- 80 scratch cleanup, remote-tracking refs, redraft & salvage (ROADMAP 1.01) -----
+# Every case runs in its own private TMPDIR and fixture repo; none signals, removes or
+# scans outside its own temp root, and none touches a ref in the real checkout.
+T80A="$TMP/g80a"
+mkdir -p "$T80A"
+cat >"$T80A/slow-test.sh" <<EOF
+#!/bin/sh
+echo \$\$ >"$T80A/child.pid"
+sleep 30
+echo "slow: OK - 1/1 checks passed"
+EOF
+chmod 755 "$T80A/slow-test.sh"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80A" <<'PYEOF'
+import os, signal, subprocess, sys, time
+script, td = sys.argv[1:3]
+stub = os.path.join(td, "slow-test.sh")
+marker = os.path.join(td, "child.pid")
+env = dict(os.environ, TMPDIR=td)
+code = f"""
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ar", {script!r})
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+t = ar.SelfTest("slow", ({stub!r},), (), "", 1, 60, "host", (), ())
+ar.self_tests_run(ar.replace(ar.load_table(), self_tests=(t,)), [])
+"""
+p = subprocess.Popen([sys.executable, "-I", "-B", "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline and not os.path.exists(marker):
+    time.sleep(0.05)
+if not os.path.exists(marker):
+    p.kill(); p.wait(); sys.exit(1)
+cpid = int(open(marker).read().strip())
+p.send_signal(signal.SIGTERM)
+p.wait(timeout=10)
+time.sleep(0.1)
+left = [x for x in os.listdir(td) if x.startswith("prism-self-test-")]
+alive = False
+try:
+    os.kill(cpid, 0); alive = True; os.kill(cpid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+# Verify stop() never signals a reaped pid (second call or run_logged finally)
+import importlib.util
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+orig_killpg = ar.os.killpg
+signals = []
+def spy_killpg(pid, sig):
+    signals.append((pid, sig))
+    return orig_killpg(pid, sig)
+ar.os.killpg = spy_killpg
+try:
+    sp = subprocess.Popen(["true"], start_new_session=True)
+    while not ar.exited(sp):
+        time.sleep(0.01)
+    rc1 = ar.stop(sp)
+    n1 = len(signals)
+    rc2 = ar.stop(sp)
+    n2 = len(signals)
+    signals.clear()
+    rc3 = ar.run_logged(["true"], Path(td) / "reap.log", os.environ, 10.0)
+    n3 = len(signals)
+finally:
+    ar.os.killpg = orig_killpg
+reap_ok = rc1 == 0 and rc2 == 0 and n1 == 1 and n2 == 1 and rc3 == 0 and n3 <= 1
+sys.exit(0 if not left and not alive and reap_ok else 1)
+PYEOF
+check "80a self-tests --run under SIGTERM kills the stub child, leaves zero prism-self-test-* dirs, and stop() never signals a reaped pid" $?
+
+T80B="$TMP/g80b"
+mkdir -p "$T80B"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80B" <<'PYEOF'
+import importlib.util, json, os, subprocess, sys, time
+from pathlib import Path
+script, td = sys.argv[1:3]
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+dead = os.path.join(td, "prism-self-test-dead.aaa")
+live = os.path.join(td, "prism-self-test-live.bbb")
+legacy = os.path.join(td, "prism-self-test-legacy.ccc")
+empty = os.path.join(td, "prism-self-test-empty.ddd")
+livepid = os.path.join(td, "prism-self-test-livepid.eee")
+deadnopgid = os.path.join(td, "prism-self-test-deadnopgid.fff")
+for d in (dead, live, legacy, empty, livepid, deadnopgid):
+    os.mkdir(d, 0o700)
+    os.mkdir(os.path.join(d, "tmp"), 0o700)
+short = subprocess.Popen(["true"], start_new_session=True)
+short.wait()
+open(os.path.join(dead, "lock"), "w").write(json.dumps({"pid": short.pid, "pgid": short.pid}))
+open(os.path.join(deadnopgid, "lock"), "w").write(json.dumps({"pid": short.pid, "pgid": None}))
+open(os.path.join(empty, "lock"), "w").close()
+open(os.path.join(livepid, "lock"), "w").write(json.dumps({"pid": os.getpid(), "pgid": None}))
+live_lock = os.path.join(live, "lock")
+open(live_lock, "w").close()
+ready = os.path.join(td, "live.ready")
+holder = subprocess.Popen(
+    [sys.executable, "-I", "-B", "-c",
+     f"import fcntl, os, time; fd = os.open({live_lock!r}, os.O_RDWR); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); open({ready!r}, 'w').write('1'); time.sleep(30)"],
+    start_new_session=True,
+)
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline and not os.path.exists(ready):
+    time.sleep(0.05)
+try:
+    os.environ["TMPDIR"] = td
+    ar.self_tests_run(ar.replace(ar.load_table(), self_tests=()), [])
+    ok = (
+        (not os.path.exists(dead))
+        and (not os.path.exists(deadnopgid))
+        and os.path.exists(live)
+        and os.path.exists(legacy)
+        and os.path.exists(empty)
+        and os.path.exists(livepid)
+    )
+    # Verify run_body publishes lock atomically after flock and cleans scratch on setup failure
+    td2 = os.path.join(td, "atomic")
+    os.mkdir(td2, 0o700)
+    os.environ["TMPDIR"] = td2
+    item = ar.TestRun(ar.SelfTest("boom", ("true",), (), "", 1, 10, "host", (), ()))
+    orig_replace = ar.os.replace
+    saw_atomic = []
+    def check_replace(src, dst):
+        if os.path.basename(dst) == ar.SCRATCH_LOCK_NAME and not os.path.exists(dst):
+            meta = json.loads(open(src).read())
+            saw_atomic.append(meta.get("pid") == os.getpid())
+        return orig_replace(src, dst)
+    ar.os.replace = check_replace
+    try:
+        ar.run_body(item, Path(td2) / "ok.log", os.environ.get("HOME", td2), None, whole=True)
+    finally:
+        ar.os.replace = orig_replace
+    ok = ok and saw_atomic == [True] and not [x for x in os.listdir(td2) if x.startswith("prism-self-test-")]
+    orig_flock = ar.fcntl.flock
+    def fail_flock(fd, op):
+        raise OSError("boom")
+    ar.fcntl.flock = fail_flock
+    raised = False
+    try:
+        ar.run_body(item, Path(td2) / "fail.log", os.environ.get("HOME", td2), None, whole=True)
+    except OSError:
+        raised = True
+    finally:
+        ar.fcntl.flock = orig_flock
+    ok = ok and raised and not [x for x in os.listdir(td2) if x.startswith("prism-self-test-")]
+finally:
+    holder.kill(); holder.wait()
+sys.exit(0 if ok else 1)
+PYEOF
+check "80b reap_stale_scratches spares live, legacy and empty locks, and run_body publishes locks atomically and cleans up on setup failure" $?
+
+T80C="$TMP/g80c"
+mkdir -p "$T80C"
+(TMPDIR="$T80C" exec bash "$HERE/$SELF_NAME.sh" --shard 1/6 >"$T80C/out.log" 2>&1) &
+p80c=$!
+seen_80c=0
+for _i in $(seq 1 200); do
+  kill -0 "$p80c" 2>/dev/null || break
+  if [ -n "$(find "$T80C" -maxdepth 1 -name 'ar-shard.*' 2>/dev/null)" ]; then
+    seen_80c=1
+    sleep 0.2
+    kill -TERM "$p80c" 2>/dev/null || true
+    break
+  fi
+  sleep 0.05
+done
+wait "$p80c" 2>/dev/null || true
+sleep 0.2
+left_80c="$(find "$T80C" -maxdepth 1 -name 'ar-shard.*' 2>/dev/null)"
+procs_80c="$(pgrep -f -c -- "$T80C" 2>/dev/null)" || true
+if [ "${procs_80c:-0}" != 0 ]; then
+  pkill -9 -f -- "$T80C" 2>/dev/null || true
+fi
+[ "$seen_80c" = 1 ] && [ -z "$left_80c" ] && [ "${procs_80c:-0}" = 0 ]
+check "80c --shard wrapper under SIGTERM removes ar-shard.* and leaves zero surviving shard processes" $?
+
+new_impl_fixture
+printf 'pre-80d\n' >>"$FX/README.md"
+git -C "$FX" commit -q --no-verify -am pre-80d
+git -C "$FX" push -q origin "$BRANCH"
+c1_80="$(git -C "$FX" rev-parse HEAD^)"
+c2_80="$(git -C "$FX" rev-parse HEAD)"
+git -C "$FX" update-ref "refs/remotes/origin/$BRANCH" "$c1_80"
+plans_ready
+draft2
+ar_approve "$SID" prompt2
+developer_does <<'EOF'
+sleep 2
+echo remote-ok-80d >>docs/d.md
+EOF
+ar implement "$SID"
+for _i in $(seq 1 150); do
+  [ -s "$(idir 1)/argv.json" ] && break
+  sleep 0.1
+done
+git -C "$FX" update-ref "refs/remotes/origin/$BRANCH" "$c2_80"
+printf '# pack-refs with: peeled fully-peeled sorted\n%s refs/remotes/origin/other\n' "$c1_80" >"$FX/.git/packed-refs"
+wait_impl
+impl_status_is ok && phase_is reported && grep -qF 'remote-ok-80d' "$FX/docs/d.md"
+check "80d moving loose and packed refs/remotes/* during an active overlay implement does not stop it and commits ok" $?
+
+new_impl_fixture
+printf 'sleep 1\n' >>"$FX/.githooks/pre-commit"
+git -C "$FX" commit -q --no-verify -am pre-80e
+git -C "$FX" push -q origin "$BRANCH"
+c1_80e="$(git -C "$FX" rev-parse HEAD^)"
+c2_80e="$(git -C "$FX" rev-parse HEAD)"
+git -C "$FX" update-ref "refs/remotes/origin/$BRANCH" "$c1_80e"
+plans_ready
+draft2
+ar_approve "$SID" prompt2
+git -C "$FX" update-ref "refs/remotes/origin/$BRANCH" "$c2_80e"
+developer_does <<'EOF'
+echo remote-ok-80e >>docs/d.md
+EOF
+ar implement "$SID"
+rc_80e_start=$RC
+for _i in $(seq 1 200); do
+  [ -f "$(idir 1)/commit.log" ] && break
+  sleep 0.05
+done
+git -C "$FX" update-ref "refs/remotes/origin/$BRANCH" "$c1_80e"
+wait_impl
+[ "$rc_80e_start" -eq 0 ] && impl_status_is ok && phase_is reported && grep -qF 'remote-ok-80e' "$FX/docs/d.md"
+check "80e moving refs/remotes/origin/* between approve and implement and during git commit hook both pass" $?
+
+new_impl_fixture
+printf 'pre-80f\n' >>"$FX/README.md"
+git -C "$FX" commit -q --no-verify -am pre-80f
+git -C "$FX" push -q origin "$BRANCH"
+c1_80f="$(git -C "$FX" rev-parse HEAD^)"
+plans_ready
+draft2
+ar_approve "$SID" prompt2
+developer_does <<'EOF'
+sleep 3
+echo local-80f >>docs/d.md
+EOF
+ar implement "$SID"
+for _i in $(seq 1 150); do
+  [ -s "$(idir 1)/argv.json" ] && break
+  sleep 0.1
+done
+git -C "$FX" update-ref refs/heads/other "$c1_80f"
+wait_impl
+ok_80f=0
+impl_status_is stopped && phase_is stopped || ok_80f=1
+git -C "$FX" update-ref -d refs/heads/other
+armod '
+import subprocess
+from pathlib import Path
+ar.ROOT = Path(args[0])
+snap0 = ar.real_tree_snapshot(skip_derived=True, skip_remote_refs=True)
+th0 = ar.tree_hash()
+subprocess.run(["git", "-C", args[0], "tag", "v1-80f", args[1]], check=True)
+ok_tag = ar.real_tree_snapshot(skip_derived=True, skip_remote_refs=True) != snap0 and ar.tree_hash() != th0
+subprocess.run(["git", "-C", args[0], "tag", "-d", "v1-80f"], check=True, stdout=subprocess.DEVNULL)
+(ar.ROOT / ".git" / "packed-refs").write_text(f"# pack-refs with: peeled fully-peeled sorted\n{args[1]} refs/tags/v2-80f\n")
+ok_packed = ar.real_tree_snapshot(skip_derived=True, skip_remote_refs=True) != snap0 and ar.tree_hash() != th0
+(ar.ROOT / ".git" / "packed-refs").unlink()
+ok = ok_tag and ok_packed
+' "$FX" "$c1_80f" || ok_80f=1
+check "80f moving a local branch, local tag or non-remote packed-refs line still stops overlay implement" $ok_80f
+
+new_impl_fixture
+plans_ready
+draft2
+ar_approve "$SID" prompt2
+developer_does <<'EOF'
+echo salvaged-80g >>docs/d.md
+echo out-of-scope-80g >>README.md
+ln -s /etc/passwd docs/bad-link-80g
+echo wrote-80g >&2
+sleep 4
+EOF
+ar implement "$SID"
+for _i in $(seq 1 200); do
+  grep -qF 'wrote-80g' "$(idir 1)/stderr.log" 2>/dev/null && break
+  sleep 0.1
+done
+printf 'human-80g\n' >>"$FX/README.md"
+wait_impl
+ok_80g=0
+impl_status_is stopped && phase_is stopped || ok_80g=1
+[ ! -e "$FT/prism-overlay-$UID_NOW"/*/"$SID" ] || ok_80g=1
+[ -f "$SDIR/implementation/1/unlanded.patch" ] || ok_80g=1
+grep -qF 'salvaged-80g' "$SDIR/implementation/1/unlanded.patch" || ok_80g=1
+! grep -qF 'out-of-scope-80g' "$SDIR/implementation/1/unlanded.patch" && ! grep -qF 'bad-link-80g' "$SDIR/implementation/1/unlanded.patch" || ok_80g=1
+grep -qF 'unlanded.patch' "$SDIR/report.md" || ok_80g=1
+ar implement "$SID"
+[ "$RC" -eq 3 ] && grep -qF 'already used: one start per approval. Draft it again' <<<"$OUT" || ok_80g=1
+check "80g stopped overlay attempt salvages only approved regular-file edits to unlanded.patch, removes overlay and keeps receipt single-use" $ok_80g
+
+git -C "$FX" checkout -- README.md
+draft2
+rc_80h_draft=$RC
+ok_80h=0
+[ "$rc_80h_draft" -eq 0 ] && phase_is compared || ok_80h=1
+[ -f "$SDIR/implementation/prior/1/attempts/1/unlanded.patch" ] && [ ! -e "$SDIR/implementation/1" ] && [ ! -e "$SDIR/gates" ] || ok_80h=1
+"$PY" -I - "$SDIR/state.json" "$SDIR/prompt2.md" <<'PYEOF' || ok_80h=1
+import json, sys
+st = json.load(open(sys.argv[1]))
+p2 = open(sys.argv[2]).read()
+ok = st.get("stop_reason") is None and "gates" not in st and "stop" not in (st.get("guard") or {})
+ok = ok and "## Salvaged edits from prior stopped attempt" in p2 and p2.index("## Salvaged edits from prior stopped attempt") < p2.index("## The chosen plan")
+si = (st.get("implementation") or {}).get("salvaged_input") or {}
+ok = ok and str(si.get("path", "")).endswith("/implementation/prior/1/attempts/1/unlanded.patch")
+sys.exit(0 if ok else 1)
+PYEOF
+PATCH_80H=".prism/sessions/$SID/implementation/prior/1/attempts/1/unlanded.patch"
+ar_approve "$SID" prompt2 || ok_80h=1
+developer_does <<EOF
+[ -f "$PATCH_80H" ] || exit 41
+! touch "$PATCH_80H" 2>/dev/null || exit 42
+git apply "$PATCH_80H" || exit 43
+EOF
+ar implement "$SID"
+[ "$RC" -eq 0 ] || ok_80h=1
+wait_impl
+impl_status_is ok && phase_is reported && grep -qF 'salvaged-80g' "$FX/docs/d.md" || ok_80h=1
+check "80h draft-prompt2 on stopped uncommitted session archives prior run, binds salvaged patch read-only, and redrafted implement lands it ok" $ok_80h
+COMMITTED_FX="$FX"
+COMMITTED_SID="$SID"
+COMMITTED_SDIR="$SDIR"
+
+new_impl_fixture
+plans_ready
+draft2
+ar_approve "$SID" prompt2
+developer_does <<'EOF'
+echo salvaged-80i >>docs/d.md
+echo wrote-80i >&2
+sleep 4
+EOF
+ar implement "$SID"
+for _i in $(seq 1 200); do
+  grep -qF 'wrote-80i' "$(idir 1)/stderr.log" 2>/dev/null && break
+  sleep 0.1
+done
+printf 'human-80i\n' >>"$FX/README.md"
+wait_impl
+git -C "$FX" checkout -- README.md
+ok_80i=0
+draft2 && draft2 || ok_80i=1
+[ -d "$SDIR/implementation/prior/1" ] && [ ! -e "$SDIR/implementation/prior/2" ] || ok_80i=1
+grep -qF '## Salvaged edits from prior stopped attempt' "$SDIR/prompt2.md" || ok_80i=1
+draft2 --no-salvage || ok_80i=1
+! grep -qF '## Salvaged edits' "$SDIR/prompt2.md" && ! grep -qF 'salvaged_input' "$SDIR/state.json" || ok_80i=1
+# Committed session forced to stopped must still be refused by draft-prompt2
+"$PY" -I - "$COMMITTED_SDIR/state.json" <<'PYEOF'
+import json, sys
+p = sys.argv[1]
+st = json.load(open(p)); st["phase"] = "stopped"
+open(p, "w").write(json.dumps(st, indent=2) + "\n")
+PYEOF
+FX="$COMMITTED_FX"; SID="$COMMITTED_SID"; SDIR="$COMMITTED_SDIR"
+draft2
+[ "$RC" -eq 3 ] && grep -qF 'it has no plans to choose from' <<<"$OUT" || ok_80i=1
+# Planning-stopped session with no usable plan (without --override) still refused
+new_impl_fixture
+set_conf claude-code 'EXIT_CODE=7'
+plans_ready
+draft2
+[ "$RC" -eq 3 ] && grep -qF 'its plan is not usable' <<<"$OUT" || ok_80i=1
+check "80i double redraft makes no empty prior/2, --no-salvage omits salvage, and committed or planning-stopped sessions are still refused" $ok_80i
+
+T80J="$TMP/g80j"
+mkdir -p "$T80J"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80J" "$TABLE_SRC" <<'PYEOF'
+import importlib.util, json, os, subprocess, sys
+from pathlib import Path
+script, td, table_src = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+repo = Path(td) / "repo"
+(repo / "docs").mkdir(parents=True)
+(repo / "tools" / "prism").mkdir(parents=True)
+(repo / "tools" / "prism" / "agents.toml").write_bytes(Path(table_src).read_bytes())
+(repo / "docs" / "d.md").write_text("base\n")
+(repo / "README.md").write_text("readme\n")
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "master"], check=True, env=env)
+subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=env)
+subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, env=env)
+ar.ROOT = repo
+ar.TABLE_PATH = repo / "tools" / "prism" / "agents.toml"
+ar.PRISM_DIR = repo / ".prism"
+ar.SESSIONS_DIR = ar.PRISM_DIR / "sessions"
+ar.LOCK_PATH = ar.PRISM_DIR / "lock"
+table = ar.load_table()
+dev_agent = table.developer.agent
+
+def make_session(sid, msg, files):
+    sdir = repo / ".prism" / "sessions" / sid
+    (sdir / "implementation" / "1").mkdir(parents=True)
+    (sdir / "approvals").mkdir(parents=True)
+    (sdir / "prompt2.md").write_text("prompt\n")
+    (sdir / "implementation" / "commit-message.txt").write_text(msg)
+    (sdir / "approvals" / "prompt2.txt").write_text("review off\n")
+    keep = Path(td) / f"keep-{sid}"
+    ov = keep / sid / "attempt-1"
+    upper = ov / "upper"
+    work = ov / "work"
+    upper.mkdir(parents=True)
+    work.mkdir(parents=True)
+    for rel, body in files.items():
+        p = upper / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
+    state = {
+        "schema": ar.STATE_SCHEMA,
+        "id": sid,
+        "phase": "implementing",
+        "head_start": subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip(),
+        "overlay_dir": str(keep / sid),
+        "choice": {"planner": 1, "agent": dev_agent, "override": False},
+        "implementation": {
+            "status": "running",
+            "level": "overlay",
+            "keep": str(keep),
+            "bwrap": None,
+            "artifacts": ["docs/d.md"],
+            "developer": {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_budget_usd": 0.0, "max_attempts": 1},
+            "attempts": [],
+        },
+        "gates": {},
+    }
+    ar.write_json(sdir / "state.json", state)
+    return sdir, ov, ar.Layout(level="overlay", upper=str(upper), work=str(work), overlay_dir=str(ov))
+
+ar.run_gate = lambda run, name, argv, sandbox=True: (0, 0, b"")
+ar.make_state_layers = lambda folder, agent, home: []
+ar.wait_for_login = lambda run, n, prompt, sref, att: att
+ar.replace_refused = lambda run, n, att, orig: att
+ar.receipt_review = lambda sid, state: "off"
+
+s1, ov1, lay1 = make_session("20260101-000001-800001", "Valid subject\n", {"docs/d.md": "base\nviolated-ok-80j\n", "README.md": "outside-80j\n"})
+ar.run_attempt = lambda run, n, prompt, sref: ar.Attempt(record={"n": 1, "status": "ok", "detail": "", "mode": "fresh", "seconds": 1}, layout=lay1)
+ar.run_implementation("20260101-000001-800001")
+st1 = json.loads((s1 / "state.json").read_text())
+p1 = (s1 / "implementation" / "1" / "unlanded.patch").read_text() if (s1 / "implementation" / "1" / "unlanded.patch").is_file() else ""
+ok1 = (
+    st1["phase"] == "stopped"
+    and st1["implementation"]["status"] == "violated"
+    and not ov1.exists()
+    and "violated-ok-80j" in p1
+    and "outside-80j" not in p1
+    and st1["implementation"].get("salvaged", {}).get("paths") == ["docs/d.md"]
+    and "unlanded.patch" in (s1 / "report.md").read_text()
+    and (repo / "docs" / "d.md").read_text() == "base\n"
+)
+
+s2, ov2, lay2 = make_session("20260101-000002-800002", "", {"docs/d.md": "base\nfailed-ok-80j\n"})
+ar.run_attempt = lambda run, n, prompt, sref: ar.Attempt(record={"n": 1, "status": "ok", "detail": "", "mode": "fresh", "seconds": 1}, layout=lay2)
+ar.run_implementation("20260101-000002-800002")
+st2 = json.loads((s2 / "state.json").read_text())
+p2 = (s2 / "implementation" / "1" / "unlanded.patch").read_text() if (s2 / "implementation" / "1" / "unlanded.patch").is_file() else ""
+ok2 = (
+    st2["phase"] == "stopped"
+    and st2["implementation"]["status"] == "commit_failed"
+    and not ov2.exists()
+    and "failed-ok-80j" in p2
+    and st2["implementation"].get("salvaged", {}).get("paths") == ["docs/d.md"]
+    and "unlanded.patch" in (s2 / "report.md").read_text()
+)
+sys.exit(0 if ok1 and ok2 else 1)
+PYEOF
+check "80j violated and commit-failed overlay landings salvage approved edits to unlanded.patch before removing the overlay" $?
+
+T80K="$TMP/g80k"
+mkdir -p "$T80K"
+"$PY" -I -B - "$SCRIPT_SRC" "$T80K" "$TABLE_SRC" <<'PYEOF'
+import contextlib, importlib.util, io, json, os, signal, subprocess, sys, time
+from pathlib import Path
+script, td, table_src = sys.argv[1:4]
+repo = Path(td) / "repo"
+(repo / "docs").mkdir(parents=True)
+(repo / "tools" / "prism").mkdir(parents=True)
+(repo / "tools" / "prism" / "agents.toml").write_bytes(Path(table_src).read_bytes())
+(repo / "docs" / "d.md").write_text("base\n")
+(repo / "README.md").write_text("readme\n")
+env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t", TMPDIR=td, HOME=td)
+subprocess.run(["git", "-C", str(repo), "init", "-q", "-b", "master"], check=True, env=env)
+subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=env)
+subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True, env=env)
+head = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+spec = importlib.util.spec_from_file_location("ar", script)
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+ar.ROOT = repo
+ar.TABLE_PATH = repo / "tools" / "prism" / "agents.toml"
+ar.PRISM_DIR = repo / ".prism"
+ar.SESSIONS_DIR = ar.PRISM_DIR / "sessions"
+ar.LOCK_PATH = ar.PRISM_DIR / "lock"
+table = ar.load_table()
+dev_agent = table.developer.agent
+
+def seed(sid, keep):
+    sdir = repo / ".prism" / "sessions" / sid
+    (sdir / "approvals").mkdir(parents=True)
+    (sdir / "implementation").mkdir(parents=True)
+    (sdir / "prompt2.md").write_text("prompt\n")
+    (sdir / "implementation" / "commit-message.txt").write_text("Valid subject\n")
+    (sdir / "approvals" / "prompt2.txt").write_text("review off\n")
+    state = {
+        "schema": ar.STATE_SCHEMA,
+        "id": sid,
+        "phase": "implementing",
+        "head_start": head,
+        "overlay_dir": str(keep / sid),
+        "choice": {"planner": 1, "agent": dev_agent, "override": False},
+        "implementation": {
+            "status": "running",
+            "level": "overlay",
+            "keep": str(keep),
+            "bwrap": None,
+            "artifacts": ["docs/d.md"],
+            "developer": {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_budget_usd": 0.0, "max_attempts": 1},
+            "attempts": [],
+        },
+        "gates": {},
+    }
+    ar.write_json(sdir / "state.json", state)
+    return sdir
+
+# Subtest 1: SIGTERM mid-attempt inside cmd_supervise
+sid1 = "20260101-000003-800003"
+keep1 = Path(td) / "keep1"
+s1 = seed(sid1, keep1)
+cpid_file = Path(td) / "child.pid"
+runner_code = f"""
+import importlib.util, os, subprocess, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("ar", {script!r})
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+ar.ROOT = Path({str(repo)!r})
+ar.TABLE_PATH = ar.ROOT / "tools" / "prism" / "agents.toml"
+ar.PRISM_DIR = ar.ROOT / ".prism"
+ar.SESSIONS_DIR = ar.PRISM_DIR / "sessions"
+ar.LOCK_PATH = ar.PRISM_DIR / "lock"
+ar.run_gate = lambda run, name, argv, sandbox=True: (0, 0, b"")
+ar.make_state_layers = lambda folder, agent, home: []
+ar.scan_state = lambda *a, **kw: {{}}
+ar.rewrite_signatures = lambda *a, **kw: {{}}
+ar.receipt_review = lambda sid, state: "off"
+ar.guard_admit = lambda *a, **kw: None
+ar.guard_poll = lambda *a, **kw: None
+def fake_layout(level, keep, sid, n, agent, home, state=False):
+    ov = Path(keep) / sid / f"attempt-{{n}}"
+    upper = ov / "upper"
+    work = ov / "work"
+    (upper / "docs").mkdir(parents=True)
+    work.mkdir(parents=True)
+    (upper / "docs" / "d.md").write_text("base\\nsigterm-salvaged-80k\\n")
+    (upper / "README.md").write_text("sigterm-outside-80k\\n")
+    return ar.Layout(level="overlay", upper=str(upper), work=str(work), overlay_dir=str(ov))
+ar.build_layout = fake_layout
+ar.developer_argv = lambda run, cmd, layout, made: (["/bin/sh", "-c", "echo $$ >" + {str(cpid_file)!r} + "; sleep 30"], [], [])
+ar.guarded_popen = lambda ticket, argv, **kw: subprocess.Popen(argv, **kw)
+lfd = os.open({str(Path(td) / 'l1.lock')!r}, os.O_CREAT | os.O_RDWR, 0o600)
+gr, gw = os.pipe()
+os.write(gw, b"1"); os.close(gw)
+sys.exit(ar.cmd_supervise([{sid1!r}, str(lfd), str(gr)]))
+"""
+sup = subprocess.Popen([sys.executable, "-I", "-B", "-c", runner_code], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline and not cpid_file.exists():
+    time.sleep(0.05)
+if not cpid_file.exists():
+    sup.kill(); sup.wait(); sys.exit(1)
+cpid = int(cpid_file.read_text().strip())
+sup.send_signal(signal.SIGTERM)
+sup.wait(timeout=15)
+child_alive = False
+try:
+    os.kill(cpid, 0); child_alive = True; os.kill(cpid, signal.SIGKILL)
+except ProcessLookupError:
+    pass
+st1 = json.loads((s1 / "state.json").read_text())
+p1 = (s1 / "implementation" / "1" / "unlanded.patch").read_text() if (s1 / "implementation" / "1" / "unlanded.patch").is_file() else ""
+ok1 = (
+    not child_alive
+    and not (keep1 / sid1).exists()
+    and "sigterm-salvaged-80k" in p1
+    and "sigterm-outside-80k" not in p1
+    and st1["phase"] == "stopped"
+    and st1["implementation"]["status"] == "stopped"
+    and st1["implementation"].get("salvaged", {}).get("paths") == ["docs/d.md"]
+    and "attempt_started_at" not in st1["implementation"]
+    and "unlanded.patch" in (s1 / "report.md").read_text()
+)
+
+# Subtest 2: unhandled exception mid-implement inside cmd_supervise
+sid2 = "20260101-000004-800004"
+keep2 = Path(td) / "keep2"
+s2 = seed(sid2, keep2)
+ov2 = keep2 / sid2 / "attempt-1"
+(ov2 / "upper" / "docs").mkdir(parents=True)
+(ov2 / "work").mkdir(parents=True)
+(ov2 / "upper" / "docs" / "d.md").write_text("base\ncrash-salvaged-80k\n")
+(ov2 / "upper" / "README.md").write_text("crash-outside-80k\n")
+(s2 / "implementation" / "1").mkdir(parents=True)
+ar.run_gate = lambda run, name, argv, sandbox=True: (0, 0, b"")
+ar.make_state_layers = lambda folder, agent, home: []
+ar.receipt_review = lambda sid, state: "off"
+ar.wait_for_login = lambda run, n, prompt, sref, att: att
+ar.replace_refused = lambda run, n, att, orig: att
+def fake_attempt(run, n, prompt, sref):
+    att = ar.Attempt(record={"n": 1, "status": "ok", "detail": "", "mode": "fresh", "seconds": 1}, layout=ar.Layout(level="overlay", upper=str(ov2 / "upper"), work=str(ov2 / "work"), overlay_dir=str(ov2)))
+    ar._set_active_attempt(run, n, att)
+    return att
+def crash_land(*a, **kw):
+    raise RuntimeError("boom-80k")
+ar.run_attempt = fake_attempt
+ar.land_attempt = crash_land
+lfd2 = os.open(str(Path(td) / "l2.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+gr2, gw2 = os.pipe()
+os.write(gw2, b"1"); os.close(gw2)
+with contextlib.redirect_stderr(io.StringIO()):
+    rc2 = ar.cmd_supervise([sid2, str(lfd2), str(gr2)])
+st2 = json.loads((s2 / "state.json").read_text())
+p2 = (s2 / "implementation" / "1" / "unlanded.patch").read_text() if (s2 / "implementation" / "1" / "unlanded.patch").is_file() else ""
+ok2 = (
+    rc2 == ar.EX_FAULT
+    and not (keep2 / sid2).exists()
+    and "crash-salvaged-80k" in p2
+    and "crash-outside-80k" not in p2
+    and st2["phase"] == "stopped"
+    and st2["implementation"]["status"] == "crashed"
+    and st2["implementation"].get("salvaged", {}).get("paths") == ["docs/d.md"]
+    and "unlanded.patch" in (s2 / "report.md").read_text()
+)
+sys.exit(0 if ok1 and ok2 else 1)
+PYEOF
+check "80k supervisor SIGTERM or crash mid-implement salvages approved overlay edits to unlanded.patch before removing overlay_dir" $?
+group_end 80
+
 # --- guard: break a copy of this script on purpose ---------------------------------
 # The copy keeps the real harness, ledger, verdict and exit guard; only its case body
 # is replaced, so it is fast and cannot recurse.
@@ -14038,6 +14947,14 @@ BODY_ENDED=1
 REACHED_VERDICT=1
 want=0
 for g in $PLAN; do want=$((want + ${g##*:})); done
+if [ -n "$GROUPS_LABEL" ]; then
+  if [ "$BODY_ENDED" = 1 ] && [ "$DONE" = "$PLAN" ] && [ "$N" -eq "$want" ] && [ "$FAILED" -eq 0 ]; then
+    echo "$SELF_NAME: GROUPS $GROUPS_LABEL - ${N}/${N} cases passed"
+    exit 0
+  fi
+  echo "$SELF_NAME: GROUPS $GROUPS_LABEL FAILED - ${FAILED} of ${N} cases failed (plan: $PLAN; ran: $DONE)" >&2
+  exit 1
+fi
 if [ "$BODY_ENDED" = 1 ] && [ "$DONE" = "$PLAN" ] && [ "$N" -eq "$want" ]; then
   COMPLETE=1
   # A shard that is not the last still needs this, but counts it not (ADR-0041).

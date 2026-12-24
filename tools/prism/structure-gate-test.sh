@@ -33,6 +33,7 @@ REAL_ROOT="$(git -C "$HERE" rev-parse --show-toplevel 2>/dev/null || true)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/structure-gate-test.XXXXXX")" || exit 1
 cleanup() {
   if [ -n "${TMP:-}" ] && [ -d "$TMP" ]; then
+    chmod -R u+rwx -- "$TMP" 2>/dev/null || true
     rm -rf -- "$TMP"
   fi
 }
@@ -42,8 +43,19 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="base:27 rule8:66 rule9:65 rule8k:21 rule8l:11 rule8m:14 rule10:73 guard:12 real:13"
+PLAN="base:27 rule8:66 rule9:65 rule8k:21 rule8l:11 rule8m:14 rule10:73 guard:12 real:18"
 SELF_NAME="structure-gate-test"
+ONLY_GROUP=""
+if [ "${1:-}" = "--group" ]; then
+  if [ "$#" -ne 2 ] || [ "$2" != "real" ]; then
+    echo "$SELF_NAME: usage: structure-gate-test.sh [--group real]" >&2
+    exit 2
+  fi
+  ONLY_GROUP="$2"
+elif [ "$#" -ne 0 ]; then
+  echo "$SELF_NAME: usage: structure-gate-test.sh [--group real]" >&2
+  exit 2
+fi
 GUARD_ARGS=("$@")
 DONE=""
 GROUP_MARK=0
@@ -256,6 +268,20 @@ expect() {
   fi
 }
 
+ID=tools/prism/project.toml
+setkey() { # setkey <dir> <key> <value>: replace one line of the fixture's project.toml
+  local tmp
+  tmp="$(grep -v "^$2 = " "$1/$ID")"
+  printf '%s\n%s = "%s"\n' "$tmp" "$2" "$3" >"$1/$ID"
+}
+# A maintainer named for two common words (ADR-0040). The phrase is built from parts,
+# never written out, so case 127a's real-tree copy, which scans this file, finds it
+# only where a case puts it.
+MT_FIRST="Mark"
+MT_NAME="$MT_FIRST Test"
+MT_LOWER="$(printf '%s' "$MT_NAME" | tr '[:upper:]' '[:lower:]')"
+
+if [ -z "$ONLY_GROUP" ]; then
 d="$(fixture good)"
 expect "01 compliant tree passes (egg-info, __pycache__ and outside-index bullets ignored)" 0 "structure: OK" "$d"
 
@@ -358,13 +384,6 @@ expect "26 rule 7: prose and placeholders do not count" 0 "structure: OK" "$d"
 group_end base
 
 # --- rule 8: every name agrees with tools/prism/project.toml (ADR-0016) -------
-
-ID=tools/prism/project.toml
-setkey() { # setkey <dir> <key> <value>: replace one line of the fixture's project.toml
-  local tmp
-  tmp="$(grep -v "^$2 = " "$1/$ID")"
-  printf '%s\n%s = "%s"\n' "$tmp" "$2" "$3" >"$1/$ID"
-}
 
 d="$(fixture id-missing)"
 rm "$d/$ID"
@@ -666,12 +685,6 @@ d="$(fixture nine-person-last)"
 printf 'Ask Fxlast.\n' >>"$d/AGENTS.md"
 expect "96 rule 9: the other word too" 1 "names 'Fxlast'" "$d"
 
-# A maintainer named for two common words (ADR-0040). The phrase is built from parts,
-# never written out, so case 127a's real-tree copy, which scans this file, finds it
-# only where a case puts it.
-MT_FIRST="Mark"
-MT_NAME="$MT_FIRST Test"
-MT_LOWER="$(printf '%s' "$MT_NAME" | tr '[:upper:]' '[:lower:]')"
 vocab_fixture() { # vocab_fixture <name> <prose line>: maintainer MT_NAME, its credit, and one prose line
   local t
   t="$(fixture "$1")"
@@ -1385,7 +1398,7 @@ real_copy() {
   sed -i "s/--repo $(basename "$REAL_ROOT")/--repo $1/" "$t/AGENTS.md"
   cp "$REAL_ROOT/INSTALL.md" "$t/INSTALL.md"
   for f in GATES AGENT-REFERENCE DOWNSTREAM ROADMAP adr/README adr/template; do
-    cp "$REAL_ROOT/docs/$f.md" "$t/docs/$f.md"
+    [ -f "$REAL_ROOT/docs/$f.md" ] && cp "$REAL_ROOT/docs/$f.md" "$t/docs/$f.md"
   done
   printf '%s' "$t"
 }
@@ -1535,6 +1548,7 @@ else
   fail "guard-scan a pipeline into grep -q came back: $scan_found"
 fi
 group_end guard
+fi
 
 # --- the real tree --------------------------------------------------------------
 
@@ -1550,12 +1564,17 @@ import glob, os, re, sys, tomllib
 root = sys.argv[1]
 keys = {"repo", "maintainer", "copyright_holder", "dev_host", "dev_checkout", "chrome_profile", "inherited_names"}
 spaced = {"adr_namespace", "adr_migrated"}  # rule 8m (ADR-0046)
+optional = {"workflow_mode"}  # ADR-0059
 with open(os.path.join(root, "tools/prism/project.toml"), "rb") as handle:
     table = tomllib.load(handle)
-if set(table) != keys | spaced:
-    sys.exit(f"id_check: the keys differ by {sorted(set(table) ^ (keys | spaced))}")
+missing = (keys | spaced) - set(table)
+extra = set(table) - (keys | spaced | optional)
+if missing or extra:
+    sys.exit(f"id_check: the keys differ by {sorted(missing | extra)}")
 if not all(isinstance(v, str) for v in table.values()) or not all(table[k] for k in keys):
     sys.exit("id_check: a value is not a string, or a name is empty")
+if "workflow_mode" in table and table["workflow_mode"] not in {"local", "hosted"}:
+    sys.exit(f"id_check: workflow_mode '{table['workflow_mode']}' is not 'local' or 'hosted'")
 template = table["repo"] in table["inherited_names"].split()
 samples = glob.glob(os.path.join(glob.escape(root), "docs", "adr", "0001-*.md"))
 if len(samples) != 1:
@@ -1608,6 +1627,38 @@ id_case "126d a copy whose ADR-0001 is still accepted fails" 1 "ADR-0001's statu
 id_case "126e a copy with a namespace rule 8m refuses fails" 1 "the copy's adr_namespace 'Fx-1' is not" id-copy-badns superseded adr_namespace "Fx-1"
 id_case "126f an extra key fails" 1 "the keys differ by ['extra']" id-extra superseded extra "x"
 id_case "126g a template with both keys empty and ADR-0001 accepted passes" 0 passed id-tpl accepted repo oldrepo adr_namespace ""
+id_case "126h a copy with workflow_mode = local passes" 0 passed id-copy-local superseded workflow_mode local
+id_case "126i a copy with workflow_mode = hosted passes" 0 passed id-copy-hosted superseded workflow_mode hosted
+bad_wm_ok=0
+for bad_wm in "hybrid" "" "BOOL"; do
+  d="$(fixture "id-bad-wm-${bad_wm:-empty}")"
+  printf -- '---\nid: "0001"\ntitle: "Sample"\nstatus: superseded\n---\n\n# ADR-0001: Sample\n' >"$d/docs/adr/0001-sample.md"
+  if [ "$bad_wm" = BOOL ]; then
+    printf 'workflow_mode = true\n' >>"$d/$ID"
+  else
+    setkey "$d" workflow_mode "$bad_wm"
+  fi
+  if id_check "$d" >/dev/null 2>&1; then
+    bad_wm_ok=1
+  fi
+done
+if [ "$bad_wm_ok" -eq 0 ]; then
+  pass "126j workflow_mode outside local/hosted or non-string fails"
+else
+  fail "126j workflow_mode outside local/hosted or non-string fails"
+fi
+d="$(fixture id-missing-req-wm)"
+printf -- '---\nid: "0001"\ntitle: "Sample"\nstatus: superseded\n---\n\n# ADR-0001: Sample\n' >"$d/docs/adr/0001-sample.md"
+setkey "$d" workflow_mode local
+sed -i '/^dev_host = /d' "$d/$ID"
+out="$(id_check "$d" 2>&1)"
+rc=$?
+if [ "$rc" -eq 1 ] && grep -qF -- "the keys differ by ['dev_host']" <<<"$out"; then
+  pass "126k a missing required key still fails when workflow_mode is present"
+else
+  fail "126k a missing required key still fails when workflow_mode is present: got exit $rc"
+  printf '%s\n' "$out" | sed 's/^/        /'
+fi
 
 if [ -n "$REAL_ROOT" ]; then
   expect "127 the real tree passes" 0 "structure: OK" "$REAL_ROOT"
@@ -1619,7 +1670,7 @@ fi
 # README.md's credit changed to match: a fresh copy of the real tree must pass with a name
 # made of words its prose uses (ADR-0040). 127b proves the copy was scanned at all.
 real_copy() { # real_copy <dest>: the real worktree's tracked and untracked files, as a fresh repository
-  local dest="$1" f
+  local dest="$1" f mode
   mkdir -p "$dest"
   while IFS= read -r -d '' f; do
     [ -f "$REAL_ROOT/$f" ] || [ -L "$REAL_ROOT/$f" ] || continue
@@ -1627,7 +1678,10 @@ real_copy() { # real_copy <dest>: the real worktree's tracked and untracked file
     cp -P -p -- "$REAL_ROOT/$f" "$dest/$f"
   done < <(git -C "$REAL_ROOT" ls-files -co --exclude-standard -z)
   git -C "$dest" init -q -b master
-  git -C "$dest" remote add origin "git@example.invalid:fx/$(basename -- "$dest").git"
+  mode="$("$REAL_ROOT/.venv/bin/python" -I -B -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb")).get("workflow_mode", "hosted"))' "$dest/$ID" 2>/dev/null || echo hosted)"
+  if [ "$mode" != "local" ]; then
+    git -C "$dest" remote add origin "git@example.invalid:fx/$(basename -- "$dest").git"
+  fi
 }
 if [ -n "$REAL_ROOT" ]; then
   real_repo="$(sed -n 's/^repo = "\(.*\)"$/\1/p' "$REAL_ROOT/$ID")"
@@ -1641,6 +1695,20 @@ if [ -n "$REAL_ROOT" ]; then
 else
   fail "127a rule 9: a copy of the real tree with a maintainer named for common words passes (not inside a git worktree)"
   fail "127b rule 9: the same copy with the full name in prose blocks (not inside a git worktree)"
+fi
+d="$(fixture local-mode-copy)"
+setkey "$d" workflow_mode local
+git -C "$d" remote remove origin
+out1="$(bash "$CHECK" "$d" 2>&1)"
+rc1=$?
+git -C "$d" remote add origin "git@example.invalid:fx/local-mode-copy.git"
+out2="$(bash "$CHECK" "$d" 2>&1)"
+rc2=$?
+if [ "$rc1" -eq 0 ] && grep -qF "structure: OK" <<<"$out1" && [ "$rc2" -eq 1 ] && grep -qF "local-only setup must not retain an origin remote" <<<"$out2"; then
+  pass "127c a local-mode copy with no origin passes, and adding origin fails rule 8c"
+else
+  fail "127c a local-mode copy with no origin passes, and adding origin fails rule 8c (rc1=$rc1 rc2=$rc2)"
+  printf '%s\n---\n%s\n' "$out1" "$out2" | sed 's/^/        /'
 fi
 
 if [ -z "$REAL_ROOT" ]; then
@@ -1662,6 +1730,18 @@ BODY_ENDED=1
 
 # The verdict sits outside the body, so a discarded body still reaches it.
 REACHED_VERDICT=1
+if [ -n "$ONLY_GROUP" ]; then
+  want=0
+  for g in $PLAN; do
+    [ "${g%%:*}" = "$ONLY_GROUP" ] && want="${g##*:}"
+  done
+  if [ "$BODY_ENDED" = 1 ] && [ "$DONE" = "$ONLY_GROUP:$want" ] && [ "$N" -eq "$want" ] && [ "$FAILED" -eq 0 ]; then
+    echo "structure-gate-test: GROUP $ONLY_GROUP - ${N}/${N} cases passed"
+    exit 0
+  fi
+  echo "structure-gate-test: GROUP $ONLY_GROUP FAILED - ${FAILED} of ${N} cases failed (plan $ONLY_GROUP:$want, ran $DONE)"
+  exit 1
+fi
 want=0
 for g in $PLAN; do want=$((want + ${g##*:})); done
 if [ "$BODY_ENDED" = 1 ] && [ "$DONE" = "$PLAN" ] && [ "$N" -eq "$want" ]; then

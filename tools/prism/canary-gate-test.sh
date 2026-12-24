@@ -98,9 +98,25 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/canary.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
 REACHED_VERDICT=0
 on_exit() {
-  local rc=$?
+  local rc=$? pids tries=0
+  pids="$(jobs -rp)"
+  if [ -n "$pids" ]; then
+    # shellcheck disable=SC2086
+    kill -TERM $pids 2>/dev/null || true
+    while [ "$tries" -lt 30 ]; do
+      pids="$(jobs -rp)"
+      [ -z "$pids" ] && break
+      sleep 0.1
+      tries=$((tries + 1))
+    done
+    pids="$(jobs -rp)"
+    # shellcheck disable=SC2086
+    [ -n "$pids" ] && kill -KILL $pids 2>/dev/null || true
+    # shellcheck disable=SC2086
+    wait $pids 2>/dev/null || true
+  fi
   if [ -d "$TMP" ]; then
-    chmod -R u+rwx -- "$TMP" 2>/dev/null
+    chmod -R u+rwx -- "$TMP" 2>/dev/null || true
     rm -rf -- "$TMP"
   fi
   if [ "$REACHED_VERDICT" != 1 ]; then
@@ -215,7 +231,7 @@ git -C "$C" config core.hooksPath .githooks
 
 # The table, as the runner reads it: one line per self-test that runs on the host.
 cat >"$TMP/one.py" <<'PYEOF'
-import os, subprocess, sys, tomllib
+import contextlib, os, signal, subprocess, sys, time, tomllib
 clone, name, log, tmp = sys.argv[1:5]
 extra = sys.argv[5:]
 home = os.environ["HOME"]
@@ -225,12 +241,38 @@ tests = tomllib.load(open(os.path.join(clone, "tools/prism/agents.toml"), "rb"))
 test = next(item for item in tests if item["name"] == name)
 env = {"PATH": os.environ["PATH"], "HOME": home, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TMPDIR": tmp}
 env.update({key: expand(value) for key, value in test.get("env", {}).items()})
+proc = None
+def teardown():
+    if proc is None:
+        return
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    deadline = time.monotonic() + 2.0
+    while proc.poll() is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        proc.wait()
+def on_sig(signum, _frame):
+    teardown()
+    sys.exit(128 + signum)
+for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    signal.signal(sig, on_sig)
 with open(log, "wb") as out:
+    proc = subprocess.Popen(
+        [expand(word) for word in test["argv"]] + extra,
+        cwd=clone, env=env, stdin=subprocess.DEVNULL,
+        stdout=out, stderr=out, start_new_session=True,
+    )
     try:
-        code = subprocess.run([expand(word) for word in test["argv"]] + extra, cwd=clone, env=env, stdin=subprocess.DEVNULL,
-                              stdout=out, stderr=out, timeout=test["timeout_s"], check=False).returncode
+        code = proc.wait(timeout=test["timeout_s"])
     except subprocess.TimeoutExpired:
+        teardown()
         code = 124
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
 sys.exit(code)
 PYEOF
 HOST_TESTS="$("$PY" -I -B - "$TABLE" "$ONLY" <<'PYEOF'
@@ -253,9 +295,9 @@ reached_verdict() { # the last line is that self-test's own summary, pass or fai
   # shard's OK line names its part and groups after it (ADR-0041), and case 07d holds that
   tail -n 1 "$1" | grep -E ': (OK - [0-9]+/[0-9]+ (cases|checks) passed(, shard [1-9]/[1-9]: .+)?|FAILED - [0-9]+ of [0-9]+ (cases|checks) failed)$' >/dev/null
 }
-# Each gets the caller's own TMPDIR, as it would run directly: each makes its own mktemp dir
-# in it, and context-stats refuses one nested too deep.
-CALLER_TMP="${TMPDIR:-/tmp}"
+# Each nested self-test gets a short TMPDIR inside canary's own $TMP so removing $TMP
+# removes them on exit or signal while keeping paths short for context-stats.
+mkdir -p "$TMP/t"
 # What one process opens under a clone: an inotify watcher, stopped by SIGTERM.
 cat >"$TMP/watch.py" <<'PYEOF'
 import collections, ctypes, json, os, select, signal, struct, sys
@@ -493,8 +535,10 @@ settle_clones() { # settle_clones <name>...: so git's racy-entry recheck cannot 
   done
 }
 watched_run() { # watched_run <name or name@k>: that self-test, or its part k, in its own clone, watched
-  local dir="$TMP/clones/$1/$(basename "$ROOT")" w tries=0 extra=()
+  local dir="$TMP/clones/$1/$(basename "$ROOT")" w="" one_pid="" tries=0 extra=() subtmp
+  trap '[ -n "${one_pid:-}" ] && kill -TERM "$one_pid" 2>/dev/null || true; [ -n "${w:-}" ] && kill -TERM "$w" 2>/dev/null || true; wait 2>/dev/null || true; exit 130' INT TERM HUP
   case "$1" in *@*) extra=(--shard "${1##*@}/$(shard_count "${1%@*}")") ;; esac
+  subtmp="$(mktemp -d "$TMP/t/XXXX")"
   echo "start $1 $(date +%s%N)" >>"$TMP/pool.log"
   "$PY" -I -B "$TMP/watch.py" "$dir" "$TMP/$1.reads" "$TMP/$1.ready" &
   w=$!
@@ -502,9 +546,13 @@ watched_run() { # watched_run <name or name@k>: that self-test, or its part k, i
     sleep 0.2
     tries=$((tries + 1))
   done
-  "$PY" -I -B "$TMP/one.py" "$dir" "${1%@*}" "$TMP/$1.log" "$CALLER_TMP" "${extra[@]}"
-  kill -TERM "$w"
-  wait "$w"
+  "$PY" -I -B "$TMP/one.py" "$dir" "${1%@*}" "$TMP/$1.log" "$subtmp" "${extra[@]}" &
+  one_pid=$!
+  wait "$one_pid" || true
+  one_pid=""
+  kill -TERM "$w" 2>/dev/null || true
+  wait "$w" 2>/dev/null || true
+  w=""
   echo "end $1 $(date +%s%N)" >>"$TMP/pool.log"
 }
 # A self-test the runner shards, by SELF_TEST_SHARDS in the clone's own runner, runs as
@@ -896,12 +944,36 @@ printf 'schema = 1\n[opens]\n"tools/prism/agent-run.py" = []\n"tools/prism/no-su
 "$PY" -I -B "$TMP/map.py" "$GUARD_DIR" "$TMP/map-rows.toml" "$TMP" full >"$TMP/control.out" 2>&1
 grep -qF 'forbidden row: tools/prism/agent-run.py' "$TMP/control.out" && grep -qF 'extra row: tools/prism/no-such-file.sh' "$TMP/control.out" && grep -qF 'missing row: tools/prism/ruff.toml' "$TMP/control.out"
 check "05g control: a missing, an extra and a forbidden row are each caught" $?
-(cd "$ROOT" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$CALLER_TMP" LANG=C.UTF-8 "$HERE/canary-gate-test.sh" --only cs >"$TMP/only.log" 2>&1)
+only_tmp="$(mktemp -d "$TMP/t/XXXX")"
+(cd "$ROOT" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$only_tmp" LANG=C.UTF-8 "$HERE/canary-gate-test.sh" --only cs >"$TMP/only.log" 2>&1)
 only_rc=$?
 only_last="$(tail -n 1 "$TMP/only.log")"
 [ "$only_rc" -eq 0 ] && grep -qE '^canary-gate-test: OK - ([0-9]+)/\1 checks passed, only: cs$' <<<"$only_last" && grep -qF 'PASS  01 cs reached its verdict' "$TMP/only.log" && [ "$(grep -c '^PASS  01 [a-z-]* reached its verdict' "$TMP/only.log")" -eq 1 ]
 check "05h control: --only cs runs cs alone, and its OK line names exactly that set" $?
 [ "$only_rc" -eq 0 ] || tail -n 6 "$TMP/only.log" | cut -c1-200 | sed 's/^/        /'
+int_tmp="$(mktemp -d "$TMP/t/XXXX")"
+(cd "$ROOT" && exec env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$int_tmp" LANG=C.UTF-8 "$HERE/canary-gate-test.sh" --only cs >"$TMP/int.log" 2>&1) &
+int_pid=$!
+int_seen=0
+int_tries=0
+while [ "$int_tries" -lt 600 ] && kill -0 "$int_pid" 2>/dev/null; do
+  if [ -n "$(find "$int_tmp" -maxdepth 4 -name 'cs-gate-test.*' 2>/dev/null)" ]; then
+    int_seen=1
+    kill -TERM "$int_pid" 2>/dev/null || true
+    break
+  fi
+  sleep 0.05
+  int_tries=$((int_tries + 1))
+done
+wait "$int_pid" 2>/dev/null || true
+sleep 0.2
+int_left="$(ls -A "$int_tmp" 2>/dev/null)"
+int_procs="$(pgrep -f -c -- "$int_tmp" 2>/dev/null)" || true
+if [ "${int_procs:-0}" != 0 ]; then
+  pkill -9 -f -- "$int_tmp" 2>/dev/null || true
+fi
+[ "$int_seen" = 1 ] && [ -z "$int_left" ] && [ "${int_procs:-0}" = 0 ]
+check "07f SIGTERM mid-run tears down nested self-test processes and leaves zero temp dirs behind" $?
 fi
 
 # --- the real worktree ------------------------------------------------------------------
@@ -918,7 +990,7 @@ fi
 hosts=0
 for name in $HOST_TESTS; do hosts=$((hosts + 1)); done
 if [ -z "$ONLY" ]; then
-  want=$((hosts * 6 + 29 + sharded_hosts))
+  want=$((hosts * 6 + 30 + sharded_hosts))
 else
   want=$((hosts * 6 + 15 + sharded_hosts))
 fi

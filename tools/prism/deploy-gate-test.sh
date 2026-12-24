@@ -53,10 +53,11 @@ fi
 MAKEFILE="$ROOT/Makefile"
 CHECK="$ROOT/tools/prism/deploy-check.py"
 DECL="$ROOT/tools/prism/deploy.toml"
+PROJECT="$ROOT/tools/prism/project.toml"
 ORCH="$ROOT/ORCHESTRATOR.md"
 AGENTS="$ROOT/AGENTS.md"
 PY="$ROOT/.venv/bin/python"
-for f in "$MAKEFILE" "$CHECK" "$DECL" "$ORCH" "$AGENTS"; do
+for f in "$MAKEFILE" "$CHECK" "$DECL" "$PROJECT" "$ORCH" "$AGENTS"; do
   if [ ! -f "$f" ]; then
     echo "deploy-gate-test: $f not found" >&2
     exit 1
@@ -106,8 +107,19 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:6 01:3 02:68 03:6 04:4 05:9 06:18 07:20 08:14 09:10 10:40 11:14 12:252 13:6 14:11 15:5 guard:12 16:11"
+PLAN="00:8 01:3 02:68 03:6 04:4 05:9 06:18 07:20 08:14 09:10 10:40 11:14 12:252 13:6 14:11 15:5 guard:12 16:11"
 SELF_NAME="deploy-gate-test"
+ONLY_GROUP=""
+if [ "${1:-}" = "--group" ]; then
+  if [ "$#" -ne 2 ] || [ "$2" != "00" ]; then
+    echo "$SELF_NAME: usage: deploy-gate-test.sh [--group 00]" >&2
+    exit 2
+  fi
+  ONLY_GROUP="$2"
+elif [ "$#" -ne 0 ]; then
+  echo "$SELF_NAME: usage: deploy-gate-test.sh [--group 00]" >&2
+  exit 2
+fi
 GUARD_ARGS=("$@")
 DONE=""
 GROUP_MARK=0
@@ -502,15 +514,44 @@ for want in 'AGENTS.md' 'ritual 2' 'N/A because'; do
 done
 check "00e ORCHESTRATOR.md steps n and t.2 name the real target and the ritual" $ok
 
-ok=0
-for want in '**Side-effect inspection (ORCHESTRATOR.md t.2).**' '**The store:**' '**Two saves:**' '**A direct read after each save:**' '**The comparison:**' '**The evidence:**' 'N/A because the base repo writes to no store' '## After the commit: `make deploy`'; do
-  grep -qF -- "$want" "$AGENTS" || {
-    ok=1
-    echo "        AGENTS.md lacks: $want"
-  }
-done
-check "00f AGENTS.md holds ritual 2's five required items, the base repo's N/A and the deploy section" $ok
+ritual2_check() { # ritual2_check <agents.md> <project.toml>
+  local agents="$1" proj="$2" ok=0 want tpl
+  tpl="$("$PY" -I -B -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); print(1 if str(d.get("repo", "")) in str(d.get("inherited_names", "")).split() else 0)' "$proj" 2>/dev/null || echo 1)"
+  for want in '**Side-effect inspection (ORCHESTRATOR.md t.2).**' '**The store:**' '**Two saves:**' '**A direct read after each save:**' '**The comparison:**' '**The evidence:**' 'N/A because' '## After the commit: `make deploy`'; do
+    grep -qF -- "$want" "$agents" || {
+      ok=1
+      echo "        AGENTS.md lacks: $want"
+    }
+  done
+  if [ "$tpl" = 1 ]; then
+    grep -qF -- 'N/A because the base repo writes to no store' "$agents" || {
+      ok=1
+      echo "        AGENTS.md lacks: N/A because the base repo writes to no store"
+    }
+  fi
+  return "$ok"
+}
+ritual2_check "$AGENTS" "$PROJECT"
+check "00f AGENTS.md holds ritual 2's five required items, N/A guidance and the deploy section" $?
+R2="$TMP/r2"
+mkdir -p "$R2"
+sed 's/The base repo reports: "N\/A because the base repo writes to no store:.*"/This project writes to SQLite (`sqlite3 app.db "SELECT * FROM items"`). Report "N\/A because ..." when a change writes nothing./' "$AGENTS" >"$R2/copy-agents.md"
+printf 'repo = "R2copy"\ninherited_names = "R2tpl"\n' >"$R2/copy-project.toml"
+printf 'repo = "R2tpl"\ninherited_names = "R2tpl"\n' >"$R2/tpl-project.toml"
+ritual2_check "$R2/copy-agents.md" "$R2/copy-project.toml"
+check "00g a copy's AGENTS.md naming a store (without the base-repo N/A sentence) passes" $?
+r2_tpl=1
+ritual2_check "$R2/copy-agents.md" "$R2/tpl-project.toml" >/dev/null 2>&1 || r2_tpl=0
+sed '/\*\*The store:\*\*/d' "$R2/copy-agents.md" >"$R2/no-store.md"
+r2_nostore=1
+ritual2_check "$R2/no-store.md" "$R2/copy-project.toml" >/dev/null 2>&1 || r2_nostore=0
+sed 's/N\/A because/not applicable because/g' "$R2/copy-agents.md" >"$R2/no-na.md"
+r2_nona=1
+ritual2_check "$R2/no-na.md" "$R2/copy-project.toml" >/dev/null 2>&1 || r2_nona=0
+[ "$r2_tpl" -eq 0 ] && [ "$r2_nostore" -eq 0 ] && [ "$r2_nona" -eq 0 ]
+check "00h the template still requires the base-repo N/A sentence, and a copy still requires the five items and N/A because" $?
 group_end 00
+if [ -z "$ONLY_GROUP" ]; then
 
 # --- 01 no target -------------------------------------------------------------
 
@@ -1644,12 +1685,25 @@ else
   fail "16f the temp dir $TMP still exists"
 fi
 group_end 16
+fi
 # END cases
 BODY_ENDED=1
 }
 
 # The verdict sits outside the body, so a discarded body still reaches it.
 REACHED_VERDICT=1
+if [ -n "$ONLY_GROUP" ]; then
+  want=0
+  for g in $PLAN; do
+    [ "${g%%:*}" = "$ONLY_GROUP" ] && want="${g##*:}"
+  done
+  if [ "$BODY_ENDED" = 1 ] && [ "$DONE" = "$ONLY_GROUP:$want" ] && [ "$N" -eq "$want" ] && [ "$FAILED" -eq 0 ]; then
+    echo "deploy-gate-test: GROUP $ONLY_GROUP - ${N}/${N} checks passed"
+    exit 0
+  fi
+  echo "deploy-gate-test: GROUP $ONLY_GROUP FAILED - ${FAILED} of ${N} checks failed (plan $ONLY_GROUP:$want, ran $DONE)"
+  exit 1
+fi
 want=0
 for g in $PLAN; do want=$((want + ${g##*:})); done
 if [ "$BODY_ENDED" = 1 ] && [ "$DONE" = "$PLAN" ] && [ "$N" -eq "$want" ]; then

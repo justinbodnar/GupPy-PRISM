@@ -90,6 +90,7 @@ Self-test: tools/prism/agent-run-gate-test.sh
 import calendar
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import fnmatch
 import glob
@@ -113,6 +114,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import tomllib
 import traceback
@@ -288,6 +290,7 @@ SELF_TEST_SEED_SECONDS = {
     "deploy": 163,
     "test": 161,
     "doctor": 149,
+    "push": 128,
     "types": 99,
     "secrets": 93,
     "init": 84,
@@ -628,6 +631,7 @@ SESSION_REF_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
 AUTH_RE = re.compile(r"\b401\b|unauthori[sz]ed|not logged in", re.IGNORECASE)
+CODEX_RECONNECT_RE = re.compile(r"^Reconnecting\.\.\.\s+[1-9]\d*/[1-9]\d*(?:$|[:\s(])")
 # A message Claude Code writes itself has the model "<synthetic>": a client error, and a
 # /code-review answer too. Only a final top-level one whose first line reads as a client
 # error fails its call, authentication words making it auth (ADR-0054).
@@ -2262,12 +2266,53 @@ def status_derived(line: str) -> bool:
     return derived_path(name)
 
 
-def real_tree_snapshot(*, skip_derived: bool = False) -> list[str]:
+def packed_refs_signature(path: Path, *, skip_remote_refs: bool) -> str:
+    """packed-refs signature. With skip_remote_refs, ignore comments and refs/remotes/**
+    entries (plus any immediately following peeled ^oid lines) so host fetches/pushes do
+    not alter overlay snapshots, returning 'missing' when no other refs remain."""
+    if not skip_remote_refs:
+        return file_signature(str(path), None)
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return "missing"
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        return file_signature(str(path), None)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return "unreadable"
+    kept: list[bytes] = []
+    skip_peeled = False
+    for line in raw.splitlines(keepends=True):
+        if line.startswith(b"#"):
+            continue
+        if line.startswith(b"^"):
+            if not skip_peeled:
+                kept.append(line)
+            continue
+        parts = line.split(b" ", 1)
+        if len(parts) == 2 and parts[1].startswith(b"refs/remotes/"):
+            skip_peeled = True
+            continue
+        skip_peeled = False
+        kept.append(line)
+    if not kept:
+        return "missing"
+    return f"packed:{hashlib.sha256(b''.join(kept)).hexdigest()}"
+
+
+def real_tree_snapshot(
+    *, skip_derived: bool = False, skip_remote_refs: bool = False
+) -> list[str]:
     """The self-tests' two commands, minus the runner's own .prism/, plus .git's control
     files. .git/index is left out, because a human's `git status` rewrites it. With
     skip_derived, for the overlay level only, an untracked or ignored derived path is left
     out too (ADR-0037): there the sandbox cannot write the real tree, so the snapshot
-    guards only what a plan or a diff is based on."""
+    guards only what a plan or a diff is based on. With skip_remote_refs, remote-tracking
+    refs (.git/refs/remotes/** and matching packed-refs lines) are left out too."""
     exclude = ":(exclude).prism"
     lines = [
         "status " + os.fsdecode(line)
@@ -2290,12 +2335,28 @@ def real_tree_snapshot(*, skip_derived: bool = False) -> list[str]:
             signature = file_signature(str(ROOT / name), None)
             lines.append(f"file {signature} {json.dumps(name)}")
     git_dir = ROOT / ".git"
-    for name in ("HEAD", "config", "packed-refs"):
+    for name in ("HEAD", "config"):
         lines.append(
             f"git {file_signature(str(git_dir / name), None)} {json.dumps(name)}"
         )
+    lines.append(
+        f"git {packed_refs_signature(git_dir / 'packed-refs', skip_remote_refs=skip_remote_refs)} "
+        f"{json.dumps('packed-refs')}"
+    )
     for tree in ("refs", "hooks"):
-        for folder, dirs, files in os.walk(git_dir / tree):
+        tree_root = git_dir / tree
+        for folder, dirs, files in os.walk(tree_root):
+            if skip_remote_refs and tree == "refs" and folder == str(tree_root):
+                dirs[:] = [
+                    d
+                    for d in dirs
+                    if d != "remotes" or os.path.islink(os.path.join(folder, d))
+                ]
+                files = [
+                    f
+                    for f in files
+                    if f != "remotes" or os.path.islink(os.path.join(folder, f))
+                ]
             dirs.sort()
             for name in sorted(files):
                 path = os.path.join(folder, name)
@@ -2775,14 +2836,51 @@ def settle_state(
 
 
 def remove_tree(path: str) -> None:
-    """The kernel leaves `work/work` at mode 000, so rmtree alone fails."""
-    if not os.path.lexists(path):
+    """The kernel leaves `work/work` at mode 000, so rmtree alone fails. Never follow
+    symlinks when relaxing permissions, and retry boundedly on ENOTEMPTY/EBUSY."""
+    if not path or not os.path.lexists(path):
         return
-    for folder, dirs, _ in os.walk(path):
+    if os.path.islink(path) or not os.path.isdir(path):
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+    for folder, dirs, _ in os.walk(path, followlinks=False):
         for name in dirs:
+            target = os.path.join(folder, name)
+            if not os.path.islink(target):
+                with contextlib.suppress(OSError):
+                    os.chmod(target, 0o700)
+
+    def on_exc(func: Callable[..., Any], target: str, exc: BaseException) -> None:
+        if isinstance(exc, FileNotFoundError):
+            return
+        if isinstance(exc, PermissionError):
+            parent = os.path.dirname(target)
+            if parent and not os.path.islink(parent):
+                with contextlib.suppress(OSError):
+                    os.chmod(parent, 0o700)
+            if not os.path.islink(target):
+                with contextlib.suppress(OSError):
+                    os.chmod(target, 0o700)
             with contextlib.suppress(OSError):
-                os.chmod(os.path.join(folder, name), 0o700)
-    shutil.rmtree(path, ignore_errors=True)
+                func(target)
+            return
+        raise exc
+
+    for attempt in range(5):
+        try:
+            shutil.rmtree(path, onexc=on_exc)
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if exc.errno in (errno.ENOTEMPTY, errno.EBUSY) and attempt < 4:
+                time.sleep(0.05)
+                continue
+            shutil.rmtree(path, ignore_errors=True)
+            return
 
 
 # --- the sandbox -------------------------------------------------------------------
@@ -3639,6 +3737,7 @@ def parse_claude(rows: Sequence[JsonObject]) -> Parsed:
 def parse_codex(rows: Sequence[JsonObject]) -> Parsed:
     parsed = Parsed()
     totals: dict[str, int | None] = {}
+    reconnect_auth = False
     fields = (
         "input_tokens",
         "cached_input_tokens",
@@ -3660,16 +3759,28 @@ def parse_codex(rows: Sequence[JsonObject]) -> Parsed:
                 value = count_of(usage.get(key))
                 known = totals.get(key, 0)
                 totals[key] = None if value is None or known is None else known + value
-        elif kind in ("error", "turn.failed"):
+        elif kind == "error":
             message = row.get("message") or as_dict(row.get("error")).get("message")
-            auth = isinstance(message, str) and AUTH_RE.search(message)
+            is_reconnect = isinstance(message, str) and bool(
+                CODEX_RECONNECT_RE.match(message)
+            )
+            auth = isinstance(message, str) and bool(AUTH_RE.search(message))
+            if is_reconnect:
+                if auth:
+                    reconnect_auth = True
+            else:
+                parsed.failure = "auth" if auth else (parsed.failure or "error")
+        elif kind == "turn.failed":
+            message = row.get("message") or as_dict(row.get("error")).get("message")
+            auth = isinstance(message, str) and bool(AUTH_RE.search(message))
             parsed.failure = "auth" if auth else (parsed.failure or "error")
     if totals:
         parsed.usage = totals
         parsed.usage_source = "turn-completed"
-    parsed.success = (
-        bool(rows) and rows[-1].get("type") == "turn.completed" and not parsed.failure
-    )
+    completed = bool(rows) and rows[-1].get("type") == "turn.completed"
+    if not completed and reconnect_auth:
+        parsed.failure = "auth"
+    parsed.success = completed and not parsed.failure
     return parsed
 
 
@@ -5219,9 +5330,10 @@ def planning_lines(
 # --- the supervisor ----------------------------------------------------------------
 
 
-def exited(proc: subprocess.Popen[bytes]) -> bool:
-    """True once it has exited. It is not reaped, so its pid, also its group id, cannot
-    be reused before stop() reaps it (deploy-check.py's pattern)."""
+_PROC_LOCK = threading.Lock()
+
+
+def _exited_unlocked(proc: subprocess.Popen[bytes]) -> bool:
     if proc.returncode is not None:
         return True
     return (
@@ -5229,19 +5341,47 @@ def exited(proc: subprocess.Popen[bytes]) -> bool:
     )
 
 
+def exited(proc: subprocess.Popen[bytes]) -> bool:
+    """True once it has exited. It is not reaped, so its pid, also its group id, cannot
+    be reused before stop() reaps it (deploy-check.py's pattern)."""
+    with _PROC_LOCK:
+        return _exited_unlocked(proc)
+
+
+def _reaped_code(proc: subprocess.Popen[bytes]) -> int | None:
+    return proc.returncode
+
+
 def stop(proc: subprocess.Popen[bytes]) -> int:
     """SIGTERM to the group, then SIGKILL after a grace period, then reap. With a pid
-    namespace, TERM alone removes a TERM-ignoring tree and a daemon (ADR-0024 M16)."""
-    if proc.returncode is None:
-        if not exited(proc):
-            with contextlib.suppress(ProcessLookupError):
+    namespace, TERM alone removes a TERM-ignoring tree and a daemon (ADR-0024 M16).
+    SIGKILL goes to the group only while the leader is still unreaped, so a reused pid
+    is never signalled."""
+    with _PROC_LOCK:
+        code = _reaped_code(proc)
+        if code is not None:
+            return code
+        need_term = not _exited_unlocked(proc)
+        if need_term:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(proc.pid, signal.SIGTERM)
-            deadline = time.monotonic() + KILL_GRACE_S
-            while not exited(proc) and time.monotonic() < deadline:
-                time.sleep(POLL_S)
-        with contextlib.suppress(ProcessLookupError):
+    if need_term:
+        deadline = time.monotonic() + KILL_GRACE_S
+        while time.monotonic() < deadline:
+            with _PROC_LOCK:
+                code = _reaped_code(proc)
+                if code is not None:
+                    return code
+                if _exited_unlocked(proc):
+                    break
+            time.sleep(POLL_S)
+    with _PROC_LOCK:
+        code = _reaped_code(proc)
+        if code is not None:
+            return code
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-    return proc.wait()
+        return proc.wait()
 
 
 def stop_runs(procs: Sequence[subprocess.Popen[bytes]]) -> None:
@@ -5249,16 +5389,19 @@ def stop_runs(procs: Sequence[subprocess.Popen[bytes]]) -> None:
     N planners takes no longer than stopping one (ADR-0025)."""
     live = [proc for proc in procs if not exited(proc)]
     for proc in live:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
+        with _PROC_LOCK:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGTERM)
     deadline = time.monotonic() + KILL_GRACE_S
     while not all(exited(proc) for proc in live) and time.monotonic() < deadline:
         time.sleep(POLL_S)
     for proc in procs:
-        if proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+        with _PROC_LOCK:
+            if proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
 
 
 def finish(
@@ -5701,7 +5844,9 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
     watch = sup.watches[agent.name]
     try:
         scan_watch(sup, watch)
-        real_after = real_tree_snapshot(skip_derived=sup.skip_derived)
+        real_after = real_tree_snapshot(
+            skip_derived=sup.skip_derived, skip_remote_refs=sup.skip_derived
+        )
     except (SnapshotFailed, OSError):
         real_after = []
     watch.alive.discard(run.n)
@@ -6194,7 +6339,9 @@ def poll_real_tree(sup: Supervision) -> None:
     if now_s < sup.next_poll:
         return
     try:
-        real = real_tree_snapshot(skip_derived=sup.skip_derived)
+        real = real_tree_snapshot(
+            skip_derived=sup.skip_derived, skip_remote_refs=sup.skip_derived
+        )
     except (SnapshotFailed, OSError):
         sup.stop_reason = "a real-tree snapshot failed"
         return
@@ -6239,7 +6386,9 @@ def open_supervision(sid: str) -> Supervision | None:
         sup.keep = os.path.dirname(str(state.get("overlay_dir") or ""))
     append_event(session, "planning")
     try:
-        sup.real_before = real_tree_snapshot(skip_derived=sup.skip_derived)
+        sup.real_before = real_tree_snapshot(
+            skip_derived=sup.skip_derived, skip_remote_refs=sup.skip_derived
+        )
         for run in runs:
             if run.agent.name not in sup.watches:
                 sup.watches[run.agent.name] = StateWatch(
@@ -6479,50 +6628,90 @@ def cmd_supervise(args: Sequence[str]) -> int:
     os.close(go_fd)
     implementing = False
     judging = False
+    _RUN_CANCEL.clear()
     try:
-        phase = read_state(sid).get("phase")
-        implementing = phase == "implementing"
-        judging = phase == JUDGE_PHASE
-        if implementing:
-            run_implementation(sid)
-        elif judging:
-            run_judge(sid)
-        else:
-            run_session(sid)
-    except Exception:
-        traceback.print_exc()
+        with _signal_teardown(_RUN_CANCEL):
+            phase = read_state(sid).get("phase")
+            implementing = phase == "implementing"
+            judging = phase == JUDGE_PHASE
+            if implementing:
+                run_implementation(sid)
+            elif judging:
+                run_judge(sid)
+            else:
+                run_session(sid)
+    except BaseException as exc:
+        if not isinstance(exc, SystemExit):
+            traceback.print_exc()
+        _teardown_active()
         with contextlib.suppress(Exception):
             state = read_state(sid)
-            if judging:
-                judge = as_dict(state.get("judge"))
-                runs = [as_dict(item) for item in as_list(judge.get("runs"))]
-                if runs:
-                    runs[-1].update(
-                        {"outcome": "crashed", "detail": "the supervisor failed"}
-                    )
-                judge["runs"] = runs
-                judge.setdefault("outcome", "crashed")
-                state["judge"] = judge
-                state["phase"] = "reported"
-                write_json(session_dir(sid) / "state.json", state)
-                write_judge_record(sid, judge)
-                append_event(session_dir(sid), "judged", "the supervisor failed")
-            elif implementing:
-                impl = as_dict(state.get("implementation"))
-                impl["status"] = "crashed"
-                impl["detail"] = "the supervisor failed"
-                state["implementation"] = impl
-                state["phase"] = "stopped"
-                state["stop_reason"] = "the supervisor failed"
-                write_json(session_dir(sid) / "state.json", state)
-                append_event(session_dir(sid), "stopped", "the supervisor failed")
-            else:
-                for planner in planners_of(state):
-                    if planner.get("ended_at") is None:
-                        finish(sid, state, planner, "crashed", "the supervisor failed")
-                finish_session(sid, state, "the supervisor failed")
+            overlay_dir = str(state.get("overlay_dir") or "")
+            try:
+                active_run, salvaged = _salvage_active_attempt()
+                if implementing and state.get("phase") not in ("stopped", "reported"):
+                    impl = as_dict(state.get("implementation"))
+                    impl.pop("attempt_started_at", None)
+                    impl.pop("attempt_timeout_s", None)
+                    if salvaged is not None:
+                        impl["salvaged"] = salvaged
+                    if isinstance(exc, SystemExit):
+                        reason = "the supervisor was interrupted"
+                        impl["status"] = "stopped"
+                    else:
+                        reason = "the supervisor failed"
+                        impl["status"] = "crashed"
+                    impl["detail"] = reason
+                    state["implementation"] = impl
+                    state["phase"] = "stopped"
+                    state["stop_reason"] = reason
+                    write_json(session_dir(sid) / "state.json", state)
+                    if active_run is not None:
+                        active_run.state = state
+                        active_run.impl = impl
+                        with contextlib.suppress(Exception):
+                            write_report(active_run)
+                    append_event(session_dir(sid), "stopped", reason)
+                elif not isinstance(exc, SystemExit):
+                    if judging:
+                        judge = as_dict(state.get("judge"))
+                        runs = [as_dict(item) for item in as_list(judge.get("runs"))]
+                        if runs:
+                            runs[-1].update(
+                                {
+                                    "outcome": "crashed",
+                                    "detail": "the supervisor failed",
+                                }
+                            )
+                        judge["runs"] = runs
+                        judge.setdefault("outcome", "crashed")
+                        state["judge"] = judge
+                        state["phase"] = "reported"
+                        write_json(session_dir(sid) / "state.json", state)
+                        write_judge_record(sid, judge)
+                        append_event(
+                            session_dir(sid), "judged", "the supervisor failed"
+                        )
+                    else:
+                        for planner in planners_of(state):
+                            if planner.get("ended_at") is None:
+                                finish(
+                                    sid,
+                                    state,
+                                    planner,
+                                    "crashed",
+                                    "the supervisor failed",
+                                )
+                        finish_session(sid, state, "the supervisor failed")
+            finally:
+                remove_tree(overlay_dir)
+        if isinstance(exc, SystemExit):
+            raise
         return EX_FAULT
     finally:
+        _clear_active_attempt()
+        _teardown_active()
+        _RUN_CANCEL.clear()
         os.close(lock_fd)
     return EX_OK
 
@@ -7228,9 +7417,14 @@ def binding_bytes(
 
 def tree_hash() -> str:
     """The real tree's tracked and untracked files and .git's control files, by content.
-    It leaves out the status lines, so a new cache file invalidates nothing, and it
-    catches an edit HEAD cannot show: an uncommitted change to an instruction file."""
-    lines = [line for line in real_tree_snapshot() if not line.startswith("status ")]
+    It leaves out the status lines and remote-tracking refs, so a new cache file or a
+    host fetch/push invalidates nothing, and it catches an edit HEAD cannot show: an
+    uncommitted change to an instruction file."""
+    lines = [
+        line
+        for line in real_tree_snapshot(skip_remote_refs=True)
+        if not line.startswith("status ")
+    ]
     data = "\n".join(lines).encode("utf-8", "surrogateescape")
     return hashlib.sha256(data).hexdigest()
 
@@ -8997,6 +9191,7 @@ class Prompt2Options:
     artifacts: str = ""
     commit_message: str = ""
     override: bool = False
+    no_salvage: bool = False
     comparison: str | None = None
     timeout: int | None = None
     budget: float | None = None
@@ -9016,6 +9211,10 @@ def parse_prompt2(args: Sequence[str]) -> tuple[str, Prompt2Options]:
         seen.add(flag)
         if flag == "--override":
             options.override = True
+            index += 1
+            continue
+        if flag == "--no-salvage":
+            options.no_salvage = True
             index += 1
             continue
         if index + 1 >= len(rest):
@@ -9230,6 +9429,149 @@ def developer_version(table: Table) -> str | None:
     return match.group(0) if match else None
 
 
+SALVAGE_MAX_BYTES = 10 * 1024 * 1024
+
+
+def verify_salvaged_input(sid: str, salvaged: Mapping[str, object]) -> Path:
+    """Verify a bound salvaged patch lives under this session's implementation/prior/, is
+    a regular non-symlink file, and matches its approved SHA-256 digest."""
+    rel = salvaged.get("path")
+    want_sha = salvaged.get("sha256")
+    if not isinstance(rel, str) or not isinstance(want_sha, str) or not rel:
+        raise ReceiptRefused("changed salvaged patch: missing path or digest")
+    parts = Path(rel).parts
+    if os.path.isabs(rel) or any(part in ("", ".", "..") for part in parts):
+        raise ReceiptRefused("changed salvaged patch: invalid relative path")
+    prior_root = (session_dir(sid) / "implementation" / "prior").resolve()
+    target = ROOT / rel
+    if target.is_symlink() or not target.is_file():
+        raise ReceiptRefused("changed salvaged patch: file missing or not regular")
+    for parent in (target, *target.parents):
+        if parent == ROOT:
+            break
+        if parent.is_symlink():
+            raise ReceiptRefused("changed salvaged patch: path crosses a symlink")
+    if not target.resolve().is_relative_to(prior_root):
+        raise ReceiptRefused("changed salvaged patch: path outside session prior/")
+    try:
+        digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    except OSError:
+        raise ReceiptRefused("changed salvaged patch: cannot be read") from None
+    if digest != want_sha:
+        raise ReceiptRefused(
+            "changed salvaged patch: its digest differs from what was approved"
+        )
+    return target
+
+
+def salvage_block(info: Mapping[str, object]) -> bytes:
+    path = str(info["path"])
+    digest = str(info["sha256"])
+    paths = [str(item) for item in as_list(info.get("paths"))]
+    lines = [
+        "",
+        "## Salvaged edits from prior stopped attempt",
+        "",
+        f"A prior stopped attempt's in-scope edits were salvaged read-only at `{path}`",
+        f"(sha256 `{digest}`). Paths in this patch:",
+        "",
+        *[f"- {item}" for item in paths],
+        "",
+        f"You may inspect it or apply it with `git apply {path}` before continuing.",
+        "",
+    ]
+    return "\n".join(lines).encode("ascii")
+
+
+def latest_prior_salvage(sid: str, artifacts: Collection[str]) -> JsonObject | None:
+    """Return the latest archived run's salvaged patch info if all of its paths stay
+    within the newly drafted artifacts and the file passes integrity verification."""
+    prior_root = session_dir(sid) / "implementation" / "prior"
+    if not prior_root.is_dir():
+        return None
+    slots = sorted(
+        (p for p in prior_root.iterdir() if p.is_dir() and p.name.isdigit()),
+        key=lambda p: int(p.name),
+    )
+    if not slots:
+        return None
+    meta = read_object(slots[-1] / "implementation.json")
+    salvaged = as_dict(meta.get("salvaged"))
+    patch = salvaged.get("patch")
+    sha = salvaged.get("sha256")
+    paths = [str(item) for item in as_list(salvaged.get("paths"))]
+    if not (isinstance(patch, str) and isinstance(sha, str) and paths):
+        return None
+    if not set(paths) <= set(artifacts):
+        return None
+    candidate: JsonObject = {"path": patch, "sha256": sha, "paths": paths}
+    try:
+        verify_salvaged_input(sid, candidate)
+    except ReceiptRefused:
+        return None
+    return candidate
+
+
+def archive_stopped_implementation(sid: str, state: JsonObject) -> int:
+    """Move a stopped uncommitted implementation's directories, logs, gates, review, and
+    consumed receipt into implementation/prior/<k>/ before redrafting Prompt #2."""
+    session = session_dir(sid)
+    impl_dir = session / "implementation"
+    prior_root = impl_dir / "prior"
+    os.makedirs(prior_root, mode=0o700, exist_ok=True)
+    existing = [
+        int(p.name) for p in prior_root.iterdir() if p.is_dir() and p.name.isdigit()
+    ]
+    k = max(existing, default=0) + 1
+    slot = prior_root / str(k)
+    os.makedirs(slot, mode=0o700, exist_ok=True)
+
+    archived_impl = json.loads(json.dumps(as_dict(state.get("implementation"))))
+    numeric = sorted(
+        (p for p in impl_dir.iterdir() if p.is_dir() and p.name.isdigit()),
+        key=lambda p: int(p.name),
+    )
+    if numeric:
+        attempts_dst = slot / "attempts"
+        os.makedirs(attempts_dst, mode=0o700, exist_ok=True)
+        for item in numeric:
+            shutil.move(str(item), str(attempts_dst / item.name))
+
+    def remap_patch(entry: JsonObject) -> None:
+        patch = entry.get("patch")
+        if not isinstance(patch, str):
+            return
+        prefix = os.path.relpath(impl_dir, ROOT) + "/"
+        if patch.startswith(prefix):
+            rest = patch[len(prefix) :]
+            head, sep, tail = rest.partition("/")
+            if sep and head.isdigit():
+                entry["patch"] = os.path.relpath(slot / "attempts" / head / tail, ROOT)
+
+    if isinstance(archived_impl.get("salvaged"), dict):
+        remap_patch(archived_impl["salvaged"])
+    for att_entry in as_list(archived_impl.get("attempts")):
+        att = as_dict(att_entry)
+        att_salvaged = att.get("salvaged")
+        if isinstance(att_salvaged, dict):
+            remap_patch(att_salvaged)
+
+    for src, dst in (
+        (impl_dir / "refused", slot / "refused"),
+        (impl_dir / "commit-message.txt", slot / "commit-message.txt"),
+        (session / "prompt2.md", slot / "prompt2.md"),
+        (session / "report.md", slot / "report.md"),
+        (session / "gates", slot / "gates"),
+        (session / "review", slot / "review"),
+        (session / "login-waits", slot / "login-waits"),
+        (session / "approvals" / "prompt2.txt", slot / "prompt2-receipt.txt"),
+    ):
+        if src.exists() or src.is_symlink():
+            shutil.move(str(src), str(dst))
+    write_json(slot / "implementation.json", archived_impl)
+    return k
+
+
 def cmd_draft_prompt2(args: Sequence[str]) -> int:
     sid, options = parse_prompt2(args)
     table = load_table()
@@ -9237,9 +9579,17 @@ def cmd_draft_prompt2(args: Sequence[str]) -> int:
         raise Unreadable(f"{NAME}: FAIL - there is no such session")
     state = read_state(sid)
     phase = state.get("phase")
+    impl_prev = as_dict(state.get("implementation"))
     no_plan = phase == "stopped" and state.get("stop_reason") == "no usable plan"
+    stopped_impl = (
+        phase == "stopped"
+        and bool(impl_prev)
+        and not impl_prev.get("commit")
+        and not state.get("bookkept")
+        and not as_dict(state.get("approvals")).get("accept")
+    )
     if state.get("schema") != STATE_SCHEMA or not (
-        phase == "plans_ready" or phase in PROMPT2_PHASES or no_plan
+        phase == "plans_ready" or phase in PROMPT2_PHASES or no_plan or stopped_impl
     ):
         raise Refused(f"{NAME}: FAIL - session {sid}: it has no plans to choose from")
     planner, plan = choose_planner(sid, state, options)
@@ -9270,67 +9620,93 @@ def cmd_draft_prompt2(args: Sequence[str]) -> int:
                 f"of {budget}, never raise it"
             )
         budget = options.budget
-    listing = "".join(f"- {item}\n" for item in artifacts).encode("ascii")
-    prompt = (
-        read_prompt()
-        + IMPLEMENTER_NOTE
-        + summary_block(summary)
-        + b"\n## The approved artifacts\n\n"
-        + listing
-        + selection_block(select_self_tests(table.self_tests, artifacts))
-        + b"\n## The chosen plan\n\n"
-        + plan
-    )
-    if not prompt.endswith(b"\n"):
-        prompt += b"\n"
+    prompt_body = read_prompt()
     session = session_dir(sid)
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(session / "implementation", 0o700)
-    write_atomic(session / "prompt2.md", prompt)
-    write_atomic(session / "implementation" / "commit-message.txt", message)
-    if comparison is not None:
-        write_atomic(session / "comparison.md", comparison)
-        state["comparison_sha256"] = hashlib.sha256(comparison).hexdigest()
-    state["choice"] = {
-        "planner": planner.get("n"),
-        "agent": planner.get("agent"),
-        "why": options.why,
-        "override": options.override,
-        "status": planner.get("status"),
-        "plan_sha256": planner.get("plan_sha256"),
-        "summary": summary,
-    }
-    state["prompt2_sha256"] = hashlib.sha256(prompt).hexdigest()
-    state["implementation"] = {
-        "mode": None,
-        "status": "drafted",
-        "attempts": [],
-        "commit": None,
-        "session_id": None,
-        "seconds": None,
-        "tokens": None,
-        "cost_usd": None,
-        "cost_source": None,
-        "developer": {
-            "agent": dev.agent,
-            "model": dev.model,
-            "effort": dev.effort,
-            "timeout_s": options.timeout or dev.timeout_s,
-            "max_budget_usd": budget,
-            "max_attempts": dev.max_attempts,
-            "version": developer_version(table),
-        },
-        "artifacts": artifacts,
-        "commit_message_sha256": hashlib.sha256(message).hexdigest(),
-        "author": None,
-        "waiver_sha256": None,
-    }
-    approvals = as_dict(state.get("approvals"))
-    approvals.pop("prompt2", None)
-    state["approvals"] = approvals
-    state["phase"] = "compared"
-    write_json(session / "state.json", state)
-    append_event(session, "compared", f"planner {planner.get('n')}")
+    lock_fd: int | None = None
+    archived_k: int | None = None
+    try:
+        if stopped_impl:
+            lock_fd = take_lock()
+            if session_alive(state):
+                raise Refused(f"{NAME}: FAIL - session {sid} is still running")
+            archived_k = archive_stopped_implementation(sid, state)
+            state["stop_reason"] = None
+            state.pop("gates", None)
+            guard_block = state.get("guard")
+            if isinstance(guard_block, dict):
+                guard_block.pop("stop", None)
+        salvaged_input = (
+            None if options.no_salvage else latest_prior_salvage(sid, artifacts)
+        )
+        listing = "".join(f"- {item}\n" for item in artifacts).encode("ascii")
+        prompt = (
+            prompt_body
+            + IMPLEMENTER_NOTE
+            + summary_block(summary)
+            + b"\n## The approved artifacts\n\n"
+            + listing
+            + selection_block(select_self_tests(table.self_tests, artifacts))
+            + (salvage_block(salvaged_input) if salvaged_input is not None else b"")
+            + b"\n## The chosen plan\n\n"
+            + plan
+        )
+        if not prompt.endswith(b"\n"):
+            prompt += b"\n"
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(session / "implementation", 0o700)
+        write_atomic(session / "prompt2.md", prompt)
+        write_atomic(session / "implementation" / "commit-message.txt", message)
+        if comparison is not None:
+            write_atomic(session / "comparison.md", comparison)
+            state["comparison_sha256"] = hashlib.sha256(comparison).hexdigest()
+        state["choice"] = {
+            "planner": planner.get("n"),
+            "agent": planner.get("agent"),
+            "why": options.why,
+            "override": options.override,
+            "status": planner.get("status"),
+            "plan_sha256": planner.get("plan_sha256"),
+            "summary": summary,
+        }
+        state["prompt2_sha256"] = hashlib.sha256(prompt).hexdigest()
+        impl_state: JsonObject = {
+            "mode": None,
+            "status": "drafted",
+            "attempts": [],
+            "commit": None,
+            "session_id": None,
+            "seconds": None,
+            "tokens": None,
+            "cost_usd": None,
+            "cost_source": None,
+            "developer": {
+                "agent": dev.agent,
+                "model": dev.model,
+                "effort": dev.effort,
+                "timeout_s": options.timeout or dev.timeout_s,
+                "max_budget_usd": budget,
+                "max_attempts": dev.max_attempts,
+                "version": developer_version(table),
+            },
+            "artifacts": artifacts,
+            "commit_message_sha256": hashlib.sha256(message).hexdigest(),
+            "author": None,
+            "waiver_sha256": None,
+        }
+        if salvaged_input is not None:
+            impl_state["salvaged_input"] = salvaged_input
+        state["implementation"] = impl_state
+        approvals = as_dict(state.get("approvals"))
+        approvals.pop("prompt2", None)
+        state["approvals"] = approvals
+        state["phase"] = "compared"
+        write_json(session / "state.json", state)
+        if archived_k is not None:
+            append_event(session, "redrafted", f"archived prior run {archived_k}")
+        append_event(session, "compared", f"planner {planner.get('n')}")
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
     print(f"{NAME}: drafted Prompt #2 for session {sid}")
     print(f"{NAME}: check the screen with:")
     print(f"{WRAPPER} screen {sid} prompt2")
@@ -9970,6 +10346,7 @@ class Attempt:
     made: list[str] = field(default_factory=list)
     protected_before: dict[str, str] = field(default_factory=dict)
     final: str | None = None
+    landing: Landing | None = None
 
 
 def save_run(run: DeveloperRun) -> None:
@@ -10055,6 +10432,11 @@ def developer_argv(
     )
     protect, mounted = protected_args(run.artifacts, run.mounts)
     made.extend(mounted)
+    salvage_binds: list[str] = []
+    salvaged = as_dict(run.impl.get("salvaged_input"))
+    if salvaged:
+        patch_path = str(verify_salvaged_input(run.sid, salvaged))
+        salvage_binds = ["--ro-bind", patch_path, patch_path]
     argv = [
         run.bwrap,
         *base_args(
@@ -10070,6 +10452,7 @@ def developer_argv(
         layout.work,
         checkout,
         *protect,
+        *salvage_binds,
         "--chdir",
         checkout,
         "--json-status-fd",
@@ -10145,12 +10528,14 @@ def run_attempt(
     argv, ro_bound, rw_bound = developer_argv(
         run, command, attempt.layout, attempt.made
     )
+    if attempt.layout is not None:
+        _set_active_attempt(run, n, attempt)
     write_json(directory / "argv.json", argv)
     # At the overlay level the scan only records outside changes as external: the
     # developer's own state writes are in its private layer (ADR-0037).
     state_before = scan_state(run.agent, run.home)
     rewrites = {} if run.state_layers else rewrite_signatures(run.agent, run.home)
-    real_before = real_tree_snapshot(skip_derived=sandboxed)
+    real_before = real_tree_snapshot(skip_derived=sandboxed, skip_remote_refs=sandboxed)
     write_snapshot(directory / "snapshot-before.txt", real_before, state_before)
     ticket = guard_admit("developer", run.sid, who.budget)
     status_r, status_w = os.pipe()
@@ -10164,74 +10549,90 @@ def run_attempt(
     began = time.monotonic()
     timeout = who.timeout
     started_at = now()
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        feed = stdin_file(run.agent.output_parser, directory / "prompt.md", directory)
-        with feed.open("rb") as stdin:
-            proc = guarded_popen(
-                ticket,
-                argv,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                env=agent_env(run.table, run.home),
-                cwd=ROOT,
-                start_new_session=True,
-                pass_fds=pass_fds,
+        try:
+            feed = stdin_file(
+                run.agent.output_parser, directory / "prompt.md", directory
             )
-    finally:
-        if sandboxed:
-            os.close(STATUS_FD)
-        os.close(stdout)
-        os.close(stderr)
-    run.impl["pid"] = proc.pid
-    # Its start, which status reads while it runs, and only then (ADR-0039), and its
-    # own cap in seconds, which a replacement's may lower (ADR-0045 D7).
-    run.impl["attempt_started_at"] = started_at
-    run.impl["attempt_timeout_s"] = timeout
-    save_run(run)
-    append_event(session, "developer_started", f"attempt {n}")
-    deadline = began + timeout
-    next_poll = began + REAL_POLL_S
-    timed_out = False
-    stopped: str | None = None
-    guard_trip: GuardStop | None = None
-    watch = RefusalWatch(directory / "stdout.jsonl", run.agent.output_parser)
-    while not exited(proc):
-        moment = time.monotonic()
-        if moment >= deadline:
-            timed_out = True
-            break
-        if watch.due():
-            break
-        guard_trip = guard_poll(run.sid)
-        if guard_trip is not None:
-            timed_out = True
-            break
-        if sandboxed and moment >= next_poll:
-            try:
-                real = real_tree_snapshot(skip_derived=True)
-            except (SnapshotFailed, OSError):
-                real = []
-            if real != real_before:
-                stopped = real_tree_reason(real_before, real)
+            with feed.open("rb") as stdin:
+                proc = guarded_popen(
+                    ticket,
+                    argv,
+                    stdin=stdin,
+                    stdout=stdout,
+                    stderr=stderr,
+                    env=agent_env(run.table, run.home),
+                    cwd=ROOT,
+                    start_new_session=True,
+                    pass_fds=pass_fds,
+                )
+        finally:
+            if sandboxed:
+                os.close(STATUS_FD)
+            os.close(stdout)
+            os.close(stderr)
+        with _ACTIVE_LOCK:
+            _ACTIVE_PROCS.add(proc)
+        run.impl["pid"] = proc.pid
+        # Its start, which status reads while it runs, and only then (ADR-0039), and its
+        # own cap in seconds, which a replacement's may lower (ADR-0045 D7).
+        run.impl["attempt_started_at"] = started_at
+        run.impl["attempt_timeout_s"] = timeout
+        save_run(run)
+        append_event(session, "developer_started", f"attempt {n}")
+        deadline = began + timeout
+        next_poll = began + REAL_POLL_S
+        timed_out = False
+        stopped: str | None = None
+        guard_trip: GuardStop | None = None
+        watch = RefusalWatch(directory / "stdout.jsonl", run.agent.output_parser)
+        while not exited(proc):
+            moment = time.monotonic()
+            if moment >= deadline:
+                timed_out = True
                 break
-            ended = time.monotonic()
-            next_poll = ended + max(REAL_POLL_S, REAL_POLL_FACTOR * (ended - moment))
-        time.sleep(POLL_S)
-    code = stop(proc)
-    if guard_trip is None:
-        # A halt kills the developer's group from outside, so the loop sees an exit
-        # before its next poll: ask once more, or a killed attempt could read as a
-        # failure the next round reworks, or worse, as done (ADR-0056 D7).
-        guard_trip = guard_poll(run.sid, force=True)
-    run.impl.pop("attempt_started_at", None)
-    run.impl.pop("attempt_timeout_s", None)
-    os.set_blocking(status_r, False)
-    status_out = b""
-    with contextlib.suppress(BlockingIOError):
-        while chunk := os.read(status_r, 65536):
-            status_out += chunk
-    os.close(status_r)
+            if watch.due():
+                break
+            guard_trip = guard_poll(run.sid)
+            if guard_trip is not None:
+                timed_out = True
+                break
+            if sandboxed and moment >= next_poll:
+                try:
+                    real = real_tree_snapshot(skip_derived=True, skip_remote_refs=True)
+                except (SnapshotFailed, OSError):
+                    real = []
+                if real != real_before:
+                    stopped = real_tree_reason(real_before, real)
+                    break
+                ended = time.monotonic()
+                next_poll = ended + max(
+                    REAL_POLL_S, REAL_POLL_FACTOR * (ended - moment)
+                )
+            time.sleep(POLL_S)
+        code = stop(proc)
+        if guard_trip is None:
+            # A halt kills the developer's group from outside, so the loop sees an exit
+            # before its next poll: ask once more, or a killed attempt could read as a
+            # failure the next round reworks, or worse, as done (ADR-0056 D7).
+            guard_trip = guard_poll(run.sid, force=True)
+        run.impl.pop("attempt_started_at", None)
+        run.impl.pop("attempt_timeout_s", None)
+        os.set_blocking(status_r, False)
+        status_out = b""
+        with contextlib.suppress(BlockingIOError):
+            while chunk := os.read(status_r, 65536):
+                status_out += chunk
+    finally:
+        if proc is not None:
+            with _ACTIVE_LOCK:
+                _ACTIVE_PROCS.discard(proc)
+            if proc.returncode is None:
+                with contextlib.suppress(Exception):
+                    stop(proc)
+        with contextlib.suppress(OSError):
+            os.close(status_r)
     started = not sandboxed or b'"child-pid"' in status_out
     parsed = parse_stream(run.agent.output_parser, directory / "stdout.jsonl")
     state_after = scan_state(run.agent, run.home)
@@ -10255,7 +10656,9 @@ def run_attempt(
             handle.write(line + "\n")
     real_after: list[str] = []
     with contextlib.suppress(SnapshotFailed, OSError):
-        real_after = real_tree_snapshot(skip_derived=sandboxed)
+        real_after = real_tree_snapshot(
+            skip_derived=sandboxed, skip_remote_refs=sandboxed
+        )
     write_snapshot(directory / "snapshot-after.txt", real_after, state_after)
     if sandboxed and stopped is None and real_after != real_before:
         stopped = real_tree_reason(real_before, real_after)
@@ -10312,11 +10715,178 @@ def run_attempt(
     return attempt
 
 
+_ACTIVE_LOCK = threading.Lock()
+_ACTIVE_PROCS: set[subprocess.Popen[bytes]] = set()
+_ACTIVE_SCRATCHES: set[str] = set()
+_ACTIVE_ATTEMPT: list[tuple[DeveloperRun, int, Attempt]] = []
+_RUN_CANCEL = threading.Event()
+SCRATCH_PREFIX = "prism-self-test-"
+SCRATCH_LOCK_NAME = "lock"
+SCRATCH_TMP_NAME = "tmp"
+
+
+def _set_active_attempt(run: DeveloperRun, n: int, attempt: Attempt) -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_ATTEMPT[:] = [(run, n, attempt)]
+
+
+def _clear_active_attempt() -> None:
+    with _ACTIVE_LOCK:
+        _ACTIVE_ATTEMPT.clear()
+
+
+def _salvage_active_attempt() -> tuple[DeveloperRun | None, JsonObject | None]:
+    with _ACTIVE_LOCK:
+        active = _ACTIVE_ATTEMPT[0] if _ACTIVE_ATTEMPT else None
+        _ACTIVE_ATTEMPT.clear()
+    if active is None:
+        return None, None
+    run, n, attempt = active
+    if attempt.layout is None:
+        return run, None
+    existing = attempt.record.get("salvaged")
+    if isinstance(existing, dict):
+        return run, existing
+    return run, salvage_upper(run, n, attempt)
+
+
+def _teardown_active() -> None:
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE_PROCS)
+        scratches = list(_ACTIVE_SCRATCHES)
+    for proc in procs:
+        if proc.returncode is None:
+            with contextlib.suppress(Exception):
+                stop(proc)
+    for scratch in scratches:
+        with contextlib.suppress(Exception):
+            remove_tree(scratch)
+
+
+@contextlib.contextmanager
+def _signal_teardown(cancel: threading.Event) -> Iterator[None]:
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    sigs = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    previous: dict[signal.Signals, Any] = {}
+
+    def handler(signum: int, _frame: Any) -> None:
+        cancel.set()
+        raise SystemExit(128 + signum)
+
+    for sig in sigs:
+        previous[sig] = signal.getsignal(sig)
+        signal.signal(sig, handler)
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, old)
+
+
+def reap_stale_scratches(base: str | None = None) -> list[str]:
+    """Remove orphaned prism-self-test-* directories left behind by SIGKILL, only when
+    owned by this user, mode 0700, carrying a lock file whose flock succeeds and whose
+    recorded pgid is dead. Lockless dirs (older copies) and live dirs are untouched."""
+    root = base or os.environ.get("TMPDIR") or tempfile.gettempdir()
+    reaped: list[str] = []
+    uid = os.getuid()
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return reaped
+    for name in names:
+        if not name.startswith(SCRATCH_PREFIX):
+            continue
+        entry = os.path.join(root, name)
+        try:
+            st = os.lstat(entry)
+        except OSError:
+            continue
+        if (
+            not stat.S_ISDIR(st.st_mode)
+            or stat.S_ISLNK(st.st_mode)
+            or st.st_uid != uid
+            or stat.S_IMODE(st.st_mode) != 0o700
+        ):
+            continue
+        lock_path = os.path.join(entry, SCRATCH_LOCK_NAME)
+        try:
+            lst = os.lstat(lock_path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(lst.st_mode) or lst.st_uid != uid:
+            continue
+        try:
+            fd = os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fst = os.fstat(fd)
+            if fst.st_dev != lst.st_dev or fst.st_ino != lst.st_ino:
+                continue
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue
+            raw = os.pread(fd, 4096, 0)
+            pid: int | None = None
+            pgid: int | None = None
+            pgid_valid = True
+            with contextlib.suppress(ValueError, UnicodeDecodeError, TypeError):
+                meta = json.loads(raw.decode("utf-8"))
+                if isinstance(meta, dict):
+                    if type(meta.get("pid")) is int:
+                        pid = meta["pid"]
+                    raw_pgid = meta.get("pgid")
+                    if raw_pgid is None:
+                        pgid = None
+                    elif type(raw_pgid) is int and raw_pgid > 1:
+                        pgid = raw_pgid
+                    else:
+                        pgid_valid = False
+            if pid is None or pid <= 1 or not pgid_valid:
+                continue
+            try:
+                os.kill(pid, 0)
+                continue
+            except PermissionError:
+                continue
+            except ProcessLookupError:
+                pass
+            if pgid is not None:
+                try:
+                    os.killpg(pgid, 0)
+                    continue
+                except PermissionError:
+                    continue
+                except ProcessLookupError:
+                    pass
+            remove_tree(entry)
+            reaped.append(entry)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    return reaped
+
+
 def run_logged(
-    argv: Sequence[str], log: Path, env: Mapping[str, str], timeout: float
+    argv: Sequence[str],
+    log: Path,
+    env: Mapping[str, str],
+    timeout: float,
+    *,
+    pass_fds: Sequence[int] = (),
+    on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
+    cancel: threading.Event | None = None,
 ) -> int | None:
-    """The exit status, or None on a timeout or a command that cannot start. Output is
-    appended to a file that exists already. Its group goes with it."""
+    """The exit status, or None on a timeout, cancellation or a command that cannot
+    start. Output is appended to a file that exists already. Its group goes with it."""
+    event = cancel if cancel is not None else _RUN_CANCEL
+    if event.is_set():
+        return None
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         proc = subprocess.Popen(
@@ -10327,18 +10897,33 @@ def run_logged(
             env=dict(env),
             cwd=ROOT,
             start_new_session=True,
+            pass_fds=tuple(pass_fds),
         )
     except OSError:
         return None
     finally:
         os.close(fd)
-    deadline = time.monotonic() + timeout
-    while not exited(proc):
-        if time.monotonic() >= deadline:
-            stop(proc)
-            return None
-        time.sleep(POLL_S)
-    return stop(proc)
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.add(proc)
+    try:
+        if on_start is not None:
+            on_start(proc)
+        deadline = time.monotonic() + timeout
+        while not exited(proc):
+            if event.is_set():
+                stop(proc)
+                return None
+            if time.monotonic() >= deadline:
+                stop(proc)
+                return None
+            time.sleep(POLL_S)
+        return stop(proc)
+    finally:
+        with _ACTIVE_LOCK:
+            _ACTIVE_PROCS.discard(proc)
+        if proc.returncode is None:
+            with contextlib.suppress(Exception):
+                stop(proc)
 
 
 def write_hook_wrapper(
@@ -10374,8 +10959,12 @@ def write_hook_wrapper(
     return folder
 
 
-def git_control_lines() -> list[str]:
-    return [line for line in real_tree_snapshot() if line.startswith("git ")]
+def git_control_lines(*, skip_remote_refs: bool = False) -> list[str]:
+    return [
+        line
+        for line in real_tree_snapshot(skip_remote_refs=skip_remote_refs)
+        if line.startswith("git ")
+    ]
 
 
 def commit_problem(
@@ -10392,7 +10981,8 @@ def commit_problem(
         return "the commit's message differs from what was approved"
     branch = current_branch()
     allowed = json.dumps(f"refs/heads/{branch}")
-    for line in sorted(set(before) ^ set(git_control_lines())):
+    after = git_control_lines(skip_remote_refs=run.level == "overlay")
+    for line in sorted(set(before) ^ set(after)):
         if not line.endswith(f" {allowed}"):
             return f"git's control files changed: {first_difference([line], [])}"
     return None
@@ -10408,6 +10998,7 @@ def land_attempt(
     upper = attempt.layout.upper if attempt.layout is not None else ""
     if attempt.layout is not None:
         landing = plan_apply(upper, run.artifacts, attempt.made)
+        attempt.landing = landing
     else:
         landing = plan_detected(run.artifacts, attempt.protected_before)
     with (directory / "writes.txt").open("a", encoding="utf-8") as handle:
@@ -10458,25 +11049,27 @@ def commit_attempt(
     create_empty(status)
     nonce = secrets.token_hex(16)
     hooks = write_hook_wrapper(run, f"hook-{n}", nonce, marker, status)
-    before = git_control_lines()
-    code = run_logged(
-        [
-            git_path(),
-            "-C",
-            str(ROOT),
-            "-c",
-            f"core.hooksPath={hooks}",
-            "commit",
-            *(["--amend"] if amend else []),
-            "--cleanup=verbatim",
-            "-F",
-            str(message_path),
-        ],
-        directory / "commit.log",
-        tool_env({"GIT_TERMINAL_PROMPT": "0"}),
-        GATE_TIMEOUT_S,
-    )
-    remove_tree(os.path.join(run.keep, run.sid, f"hook-{n}"))
+    before = git_control_lines(skip_remote_refs=run.level == "overlay")
+    try:
+        code = run_logged(
+            [
+                git_path(),
+                "-C",
+                str(ROOT),
+                "-c",
+                f"core.hooksPath={hooks}",
+                "commit",
+                *(["--amend"] if amend else []),
+                "--cleanup=verbatim",
+                "-F",
+                str(message_path),
+            ],
+            directory / "commit.log",
+            tool_env({"GIT_TERMINAL_PROMPT": "0"}),
+            GATE_TIMEOUT_S,
+        )
+    finally:
+        remove_tree(os.path.join(run.keep, run.sid, f"hook-{n}"))
     words = marker.read_text(encoding="ascii", errors="replace").split()
     if len(words) != 2 or words[0] != nonce:
         return "failed", "no proof the hook ran, so nothing counts as green or red"
@@ -10818,14 +11411,15 @@ def run_in_gate_profile(
     work = os.path.join(overlay, "work")
     os.makedirs(upper, mode=0o700)
     os.makedirs(work, mode=0o700)
-    code = run_logged(
-        gate_argv(run, upper, work, command),
-        log,
-        {"PATH": os.environ.get("PATH", os.defpath), "HOME": run.home},
-        timeout,
-    )
-    remove_tree(overlay)
-    return code
+    try:
+        return run_logged(
+            gate_argv(run, upper, work, command),
+            log,
+            {"PATH": os.environ.get("PATH", os.defpath), "HOME": run.home},
+            timeout,
+        )
+    finally:
+        remove_tree(overlay)
 
 
 def gate_record(
@@ -10921,6 +11515,7 @@ def run_body(
     gate: Callable[[list[str], str, int], int | None] | None,
     *,
     whole: bool,
+    cancel: threading.Event | None = None,
 ) -> JsonObject:
     """One body, as run_self_test describes: in the gate profile through `gate`, else on
     the host with its own TMPDIR, appended to `log`."""
@@ -10940,12 +11535,55 @@ def run_body(
         scratch = tempfile.mkdtemp(
             prefix=f"prism-{item.log_name}.", dir=os.environ.get("TMPDIR") or None
         )
+        lock_fd: int | None = None
         try:
-            env = tool_env({"TMPDIR": scratch})
+            with _ACTIVE_LOCK:
+                _ACTIVE_SCRATCHES.add(scratch)
+            tmp_dir = os.path.join(scratch, SCRATCH_TMP_NAME)
+            os.mkdir(tmp_dir, 0o700)
+            lock_stage = os.path.join(scratch, f".{SCRATCH_LOCK_NAME}.init")
+            lock_path = os.path.join(scratch, SCRATCH_LOCK_NAME)
+            held_fd = os.open(
+                lock_stage,
+                os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW,
+                0o600,
+            )
+            lock_fd = held_fd
+            fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            init_payload = json.dumps({"pid": os.getpid(), "pgid": None}).encode(
+                "utf-8"
+            )
+            os.pwrite(held_fd, init_payload, 0)
+            os.replace(lock_stage, lock_path)
+
+            def record_lock(proc: subprocess.Popen[bytes]) -> None:
+                payload = json.dumps({"pid": os.getpid(), "pgid": proc.pid}).encode(
+                    "utf-8"
+                )
+                with contextlib.suppress(OSError):
+                    os.ftruncate(held_fd, 0)
+                    os.pwrite(held_fd, payload, 0)
+
+            env = tool_env({"TMPDIR": tmp_dir})
             env.update({key: expand_word(value, home) for key, value in test.env})
-            code = run_logged(argv, log, env, test.timeout_s)
+            code = run_logged(
+                argv,
+                log,
+                env,
+                test.timeout_s,
+                pass_fds=(held_fd,),
+                on_start=record_lock,
+                cancel=cancel,
+            )
         finally:
-            remove_tree(scratch)
+            try:
+                remove_tree(scratch)
+            finally:
+                with _ACTIVE_LOCK:
+                    _ACTIVE_SCRATCHES.discard(scratch)
+                if lock_fd is not None:
+                    with contextlib.suppress(OSError):
+                        os.close(lock_fd)
     seconds = round(time.monotonic() - began)
     count: int | None = None
     # Only this run's output decides it: an earlier run's OK line is before offset, so a
@@ -12467,7 +13105,9 @@ def review_attempt(
     capless = not agent.budget_flag and cap == 0.0
     before = copy_digest(tree)
     derived_ok = level == "overlay"
-    real_before = real_tree_snapshot(skip_derived=derived_ok)
+    real_before = real_tree_snapshot(
+        skip_derived=derived_ok, skip_remote_refs=derived_ok
+    )
     raw = mode == "builtin" and bool(review.builtin_argv)
     values = {
         "{level}": review.level,
@@ -12611,7 +13251,10 @@ def review_attempt(
             outcome = "answered"
     if copy_digest(tree) != before:
         return "violated", "the reviewer changed its copy", cost, model, None
-    if real_tree_snapshot(skip_derived=derived_ok) != real_before:
+    if (
+        real_tree_snapshot(skip_derived=derived_ok, skip_remote_refs=derived_ok)
+        != real_before
+    ):
         return (
             "violated",
             "the real checkout changed during the review",
@@ -13320,6 +13963,7 @@ def run_self_test_pass(
     """The selected self-tests, `width` bodies at a time, the longest first by history,
     each through run_self_test on a worker thread. Only this thread writes state.json.
     A red result stays red: nothing is run again to turn it green (ADR-0041)."""
+    reap_stale_scratches()
     gates = as_dict(run.state.get("gates"))
     tests: JsonObject = {}
     gates["self_tests"] = tests
@@ -13391,6 +14035,8 @@ def schedule(
     body: Callable[[TestRun], JsonObject],
     started: Callable[[TestRun], None],
     ended: Callable[[TestRun, JsonObject], None],
+    *,
+    cancel: threading.Event | None = None,
 ) -> None:
     """Each body on a worker thread, at most `width` at once, in the order given. started
     and ended run on this thread alone, so only it writes state.json. A body the runner
@@ -13399,22 +14045,34 @@ def schedule(
     slots = max(1, width)
     with concurrent.futures.ThreadPoolExecutor(max_workers=slots) as pool:
         live: dict[concurrent.futures.Future[JsonObject], TestRun] = {}
-        while pending or live:
-            while pending and len(live) < slots:
-                item = pending.pop(0)
-                started(item)
-                live[pool.submit(body, item)] = item
-            done, _ = concurrent.futures.wait(
-                live, return_when=concurrent.futures.FIRST_COMPLETED
-            )
-            for future in done:
-                item = live.pop(future)
-                try:
-                    record = future.result()
-                except Exception:
-                    record = gate_record(None, 0, item.test.profile, green=False)
-                    record["detail"] = "the runner could not run it"
-                ended(item, record)
+        try:
+            while pending or live:
+                while (
+                    pending
+                    and len(live) < slots
+                    and not (cancel is not None and cancel.is_set())
+                ):
+                    item = pending.pop(0)
+                    started(item)
+                    live[pool.submit(body, item)] = item
+                if not live:
+                    break
+                done, _ = concurrent.futures.wait(
+                    live, return_when=concurrent.futures.FIRST_COMPLETED
+                )
+                for future in done:
+                    item = live.pop(future)
+                    try:
+                        record = future.result()
+                    except Exception:
+                        record = gate_record(None, 0, item.test.profile, green=False)
+                        record["detail"] = "the runner could not run it"
+                    ended(item, record)
+        except BaseException:
+            pending.clear()
+            if cancel is not None:
+                cancel.set()
+            raise
 
 
 def expected_seconds() -> Callable[[TestRun], float]:
@@ -13626,6 +14284,16 @@ def write_report(run: DeveloperRun) -> None:
             f"{ascii(str(as_dict(item).get('path')))[1:-1]}"
             for item in violations
         ]
+    salvaged = as_dict(impl.get("salvaged"))
+    if isinstance(salvaged.get("patch"), str):
+        lines += [
+            "",
+            "## Salvaged unlanded edits",
+            "",
+            f"- Patch: {ascii(str(salvaged.get('patch')))[1:-1]}",
+            f"- SHA-256: {ascii(str(salvaged.get('sha256')))[1:-1]}",
+            *[f"- {ascii(str(item))[1:-1]}" for item in as_list(salvaged.get("paths"))],
+        ]
     selection = as_dict(as_dict(state.get("gates")).get("selection"))
     table = table_lines(as_dict(state.get("gates")))
     if selection or table:
@@ -13676,7 +14344,11 @@ def write_report(run: DeveloperRun) -> None:
         ]
         lines.append("```")
     finals = sorted(
-        (session / "implementation").glob("*/final.md"),
+        (
+            path
+            for path in (session / "implementation").glob("*/final.md")
+            if path.parent.name.isdigit()
+        ),
         key=lambda path: int(path.parent.name),
     )
     if finals:
@@ -13782,6 +14454,94 @@ def close_lines(run: DeveloperRun) -> list[str]:
 # --- the implementation's supervisor ------------------------------------------------
 
 
+def salvage_upper(run: DeveloperRun, n: int, attempt: Attempt) -> JsonObject | None:
+    """Build a unified binary patch of strictly in-scope, non-violated edits from an
+    unlanded overlay upper layer into implementation/<n>/unlanded.patch without touching
+    .git or the real worktree."""
+    if attempt.layout is None:
+        return None
+    upper = attempt.layout.upper
+    if not os.path.isdir(upper):
+        return None
+    try:
+        landing = (
+            attempt.landing
+            if attempt.landing is not None
+            else plan_apply(upper, run.artifacts, attempt.made)
+        )
+        bad = {
+            str(entry.get("path"))
+            for entry in landing.violations
+            if isinstance(entry.get("path"), str)
+        }
+        writes: list[str] = []
+        for path in sorted(landing.writes):
+            if path not in run.artifacts or path in bad:
+                continue
+            src = os.path.join(upper, path)
+            if not os.path.islink(src) and os.path.isfile(src):
+                writes.append(path)
+        deletes = sorted(
+            path
+            for path in landing.deletes
+            if path in run.artifacts and path not in bad
+        )
+        if not writes and not deletes:
+            return None
+        with tempfile.TemporaryDirectory(
+            prefix="prism-salvage.", dir=os.environ.get("TMPDIR") or None
+        ) as td:
+            tmp_index = os.path.join(td, "index")
+            tmp_objs = os.path.join(td, "objects")
+            os.mkdir(tmp_objs, 0o700)
+            git_env = tool_env(
+                {
+                    "GIT_INDEX_FILE": tmp_index,
+                    "GIT_OBJECT_DIRECTORY": tmp_objs,
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(ROOT / ".git" / "objects"),
+                }
+            )
+
+            def git_tmp(*argv: str, stdin_bytes: bytes | None = None) -> bytes:
+                return subprocess.run(
+                    [git_path(), "-C", str(ROOT), *argv],
+                    input=stdin_bytes,
+                    capture_output=True,
+                    env=git_env,
+                    check=True,
+                ).stdout
+
+            git_tmp("read-tree", "HEAD")
+            for path in deletes:
+                git_tmp("update-index", "--force-remove", "--", path)
+            for path in writes:
+                src = os.path.join(upper, path)
+                mode = "100755" if executable_mode(os.lstat(src)) == 0o755 else "100644"
+                data = Path(src).read_bytes()
+                oid = (
+                    git_tmp("hash-object", "-w", "--stdin", stdin_bytes=data)
+                    .decode("ascii")
+                    .strip()
+                )
+                git_tmp("update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}")
+            patch = git_tmp("diff", "--cached", "--binary", "HEAD")
+        if not patch or len(patch) > SALVAGE_MAX_BYTES:
+            return None
+        patch_path = session_dir(run.sid) / "implementation" / str(n) / "unlanded.patch"
+        write_atomic(patch_path, patch)
+        os.chmod(patch_path, 0o600)
+        info: JsonObject = {
+            "patch": os.path.relpath(patch_path, ROOT),
+            "paths": sorted({*writes, *deletes}),
+            "sha256": hashlib.sha256(patch).hexdigest(),
+        }
+        attempt.record["salvaged"] = info
+        run.impl["salvaged"] = info
+        return info
+    except (OSError, subprocess.CalledProcessError, SnapshotFailed):
+        return None
+
+
 def stop_implementation(run: DeveloperRun, status: str, detail: str) -> None:
     run.impl["status"] = status
     run.impl["detail"] = detail
@@ -13866,6 +14626,7 @@ def wait_for_login(
         and time.monotonic() - began < LOGIN_WAIT_S
     ):
         tries += 1
+        _clear_active_attempt()
         if attempt.layout is not None:
             remove_tree(attempt.layout.overlay_dir)
         os.makedirs(waits, mode=0o700, exist_ok=True)
@@ -13972,6 +14733,7 @@ def replace_refused(
             "mode": record.get("mode"),
             **landing_counts(run, attempt),
         }
+        _clear_active_attempt()
         if attempt.layout is not None:
             remove_tree(attempt.layout.overlay_dir)
         refused = session / "implementation" / "refused"
@@ -14106,6 +14868,8 @@ def run_implementation(sid: str) -> None:
         if record.get("exhausted") is None:
             add_up(run, record)
         if record["status"] != "ok":
+            salvage_upper(run, n, attempt)
+            _clear_active_attempt()
             stop_implementation(run, str(record["status"]), str(record["detail"]))
             return
         review = as_dict(as_dict(state.get("gates")).get("review"))
@@ -14118,7 +14882,12 @@ def run_implementation(sid: str) -> None:
         outcome, detail = land_attempt(run, n, attempt, amend=after_commit)
         record["outcome"] = outcome
         if attempt.layout is not None:
+            if outcome in ("violated", "failed"):
+                salvage_upper(run, n, attempt)
+            _clear_active_attempt()
             remove_tree(attempt.layout.overlay_dir)
+        else:
+            _clear_active_attempt()
         save_run(run)
         reviewed = outcome == "no_changes" and review_pending
         if reviewed:
@@ -14375,6 +15144,9 @@ def implement_checks(
             "changed screen: what approve showed differs now. Approve it again"
         )
     check_bound_inputs(sid, state, fields)
+    salvaged = as_dict(impl.get("salvaged_input"))
+    if salvaged:
+        verify_salvaged_input(sid, salvaged)
     return level, bwrap, found, keep, review
 
 
@@ -19078,6 +19850,7 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
             shard = (int(part), int(count))
         else:
             raise Usage
+    reap_stale_scratches()
     home = home_dir()
     items: list[TestRun] = []
     problems: list[str] = []
@@ -19103,11 +19876,12 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
     print(f"{SELF_TESTS_NAME}: logs in {logs}")
     results: dict[str, list[tuple[TestRun, JsonObject]]] = {}
     began = time.monotonic()
+    cancel = threading.Event()
 
     def body(item: TestRun) -> JsonObject:
         log = logs / f"{item.log_name}.log"
         create_empty(log)
-        return run_body(item, log, home, None, whole=not item.shards)
+        return run_body(item, log, home, None, whole=not item.shards, cancel=cancel)
 
     def started(item: TestRun) -> None:
         print(f"{SELF_TESTS_NAME}: started {item.log_name}", flush=True)
@@ -19121,7 +19895,12 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
             flush=True,
         )
 
-    schedule(items, width, body, started, ended)
+    try:
+        with _signal_teardown(cancel):
+            schedule(items, width, body, started, ended, cancel=cancel)
+    finally:
+        cancel.set()
+        _teardown_active()
     wall = round(time.monotonic() - began)
     red = list(problems)
     for test in table.self_tests:
