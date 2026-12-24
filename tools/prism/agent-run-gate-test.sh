@@ -3463,7 +3463,7 @@ verdict_case "16ai OpenCode: a last step of tool-calls is crashed" opencode 'STR
 new_fixture
 set_conf codex 'STREAM=reconnect'
 run_to_end codex
-[ "$(pfield status)" = '"ok"' ] && [ "$(pfield usable)" = true ] && grep -qF 'plan text' "$SDIR/planners/1/plan.md"
+[ "$(pfield status)" = '"ok"' ] && [ "$(pfield usable)" = true ] && grep -qxF 'plan text stream-canary-7f3a' "$PDIR/plan.md"
 check "16aj Codex: recovered mid-turn Reconnecting notices ending in turn.completed are ok and keep the plan" $?
 group_end 16
 
