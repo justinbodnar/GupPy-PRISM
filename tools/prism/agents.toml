@@ -501,11 +501,11 @@ isolate_args = []
 extract_args = []
 
 [developer]
-agent = "claude-code"
-model = "claude-opus-5-5"
+agent = "antigravity"
+model = "gemini-4-neon-xhigh"
 effort = "xhigh"
 timeout_s = 14400
-max_budget_usd = 50.0
+max_budget_usd = 0.0
 max_attempts = 5
 
 [judge]

@@ -5347,7 +5347,7 @@ table = tomllib.load(open(sys.argv[1], "rb"))
 ids = tomllib.load(open(sys.argv[2], "rb"))
 d = table["developer"]
 if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
-    want = {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 50.0, "max_attempts": 5}
+    want = {"agent": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 0.0, "max_attempts": 5}
     sys.exit(0 if d == want else 1)
 agent = table.get("agents", {}).get(d.get("agent"), {})
 attempts = d.get("max_attempts", 3)
@@ -7446,10 +7446,22 @@ new_real_fixture() { # new_real_fixture: FX, FH, FT, FP as new_fixture sets them
   conf_o="$FH/.config/opencode/stub.conf"
   SCRIPT_UNDER="$FX/tools/prism/agent-run.py"
   # Every self-test a stub that passes, so only the hook and the gates are real.
+  # [developer] is the template's Claude Code, whose stub the cases run, whatever agent
+  # the human chose there (ADR-0048), as fixture_table does for the other fixtures.
   "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
-import sys, tomllib
+import re, sys, tomllib
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
+mark = "\n[developer]\n"
+if text.count(mark) != 1:
+    raise SystemExit("agents.toml: want exactly one [developer]")
+before, sep, rest = text.partition(mark)
+body, nxt, tail = rest.partition("\n[")
+for key, value in (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("max_budget_usd", "50.0")):
+    body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
+    if found != 1:
+        raise SystemExit(f"agents.toml: [developer] has no {key}")
+text = before + sep + body + nxt + tail
 names = [test["name"] for test in tomllib.loads(text)["self_tests"]]
 head = text[: text.index("\n[[self_tests]]\n") + 1]
 for name in names:
