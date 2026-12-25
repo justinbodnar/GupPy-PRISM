@@ -1012,7 +1012,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:14 81:13 guard:9 19:3"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -2167,6 +2167,34 @@ PYEOF
 FILL_LINE="filler line for the delta check"
 FIX_LINE="the fixed line from the developer"
 SELF_SRC="$HERE/$SELF_NAME.sh"
+# State that groups share is set here, before the cases, so a group run alone has it.
+# The older runner of legacy_cycle, which groups 53 and 57 run.
+OLD_RUNNER="tools/prism/agent-run-old.py"
+# The stub provider and its answers, which groups 02 and 18 serve.
+cat >"$TMP/provider.py" <<'PYEOF'
+import http.server, sys
+status, body, log = int(sys.argv[1]), open(sys.argv[2], "rb").read(), sys.argv[3]
+location = sys.argv[4] if len(sys.argv) > 4 else ""
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open(log, "a") as f:
+            f.write("%s %s headers=%s\n" % (self.command, self.path, ",".join(sorted(k.lower() for k in self.headers.keys()))))
+        self.send_response(status)
+        if location:
+            self.send_header("Location", location)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_address[1], flush=True)
+s.serve_forever()
+PYEOF
+printf '%s' '{"object":"list","data":[{"id":"m","object":"model"}]}' >"$TMP/prov-models"
+printf '%s' '{"object":"list","data":[]}' >"$TMP/prov-empty"
+{ printf '%s' '{"object":"list","data":[{"id":"m"}]}'; head -c 1048576 /dev/zero | tr '\0' ' '; } >"$TMP/prov-huge"
 
 # BEGIN cases
 {
@@ -2230,7 +2258,7 @@ env -i PATH=/usr/bin:/bin "$PY" -I -B -S "$SCRIPT_SRC" --help >/dev/null 2>&1
 check "00c it runs under -I -B -S, with no site" $?
 ! grep -qE '^verify:.*\bagents-check\b' "$MAKEFILE"
 check "00d agents-check is not in the verify chain" $?
-! grep -E '^override GATE_GOALS' "$MAKEFILE" | grep -q agents-check
+! grep -q agents-check < <(grep -E '^override GATE_GOALS' "$MAKEFILE")
 check "00e agents-check is not a gate goal" $?
 ! grep -q 'agents-check\|agent-run' "$ROOT/.github/workflows/verify.yml"
 check "00f CI does not run it" $?
@@ -2622,30 +2650,6 @@ check "02ac one under /usr does not" $?
 # OpenCode's login is its providers' own answer (ADR-0040): a login_check of kind
 # "provider" runs no CLI, reads only each provider's options.baseURL from
 # ~/.config/opencode/opencode.json, and asks only plain http on a literal loopback name.
-cat >"$TMP/provider.py" <<'PYEOF'
-import http.server, sys
-status, body, log = int(sys.argv[1]), open(sys.argv[2], "rb").read(), sys.argv[3]
-location = sys.argv[4] if len(sys.argv) > 4 else ""
-class H(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        with open(log, "a") as f:
-            f.write("%s %s headers=%s\n" % (self.command, self.path, ",".join(sorted(k.lower() for k in self.headers.keys()))))
-        self.send_response(status)
-        if location:
-            self.send_header("Location", location)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    def log_message(self, *a):
-        pass
-s = http.server.HTTPServer(("127.0.0.1", 0), H)
-print(s.server_address[1], flush=True)
-s.serve_forever()
-PYEOF
-printf '%s' '{"object":"list","data":[{"id":"m","object":"model"}]}' >"$TMP/prov-models"
-printf '%s' '{"object":"list","data":[]}' >"$TMP/prov-empty"
-{ printf '%s' '{"object":"list","data":[{"id":"m"}]}'; head -c 1048576 /dev/zero | tr '\0' ' '; } >"$TMP/prov-huge"
 provider_serve() { # provider_serve <status> <body file> [location]: a stub provider on loopback; sets PROV_PORT, PROV_LOG, PROV_PID
   local dir="$TMP/prov$SEQ-$RANDOM"
   mkdir -p "$dir"
@@ -5450,7 +5454,7 @@ grep -qF 'requested asked/low, reported claude-reported-1/unknown' <<<"$OUT" && 
 check "27f status prints both, so a difference shows" $?
 [ "$(nfield 1 endpoint)$(nfield 2 endpoint)" = '"anthropic""openai"' ]
 check "27g each planner's endpoint is on record" $?
-sed -n 's/.*"event": "\([a-z0-9_]*\)".*/\1/p' "$SDIR/events.jsonl" | grep -v '^planner_\|^guard_' | tr '\n' ' ' | grep -qxF 'drafted planning plans_ready '
+grep -qxF 'drafted planning plans_ready ' < <(sed -n 's/.*"event": "\([a-z0-9_]*\)".*/\1/p' "$SDIR/events.jsonl" | grep -v '^planner_\|^guard_' | tr '\n' ' ')
 check "27h the phases run in order in events.jsonl" $?
 [ "$(sfield head_start)" = "\"$(git -C "$FX" rev-parse HEAD)\"" ]
 check "27i head_start is the HEAD that was drafted" $?
@@ -6598,7 +6602,7 @@ git -C "$FX" cat-file commit HEAD | sed '1,/^$/d' | cmp -s - "$MSG"
 check "35c the message is the approved bytes" $?
 [ "$(git -C "$FX" log -1 --format='%an <%ae>|%cn <%ce>')" = 'fixture <fixture@example.invalid>|fixture <fixture@example.invalid>' ]
 check "35d the author and committer are the human's identity" $?
-! git -C "$FX" log -1 --format=%B | grep -qiE 'co-authored|claude|generated'
+! grep -qiE 'co-authored|claude|generated' < <(git -C "$FX" log -1 --format=%B)
 check "35e no attribution reached the commit" $?
 [ "$(ifield commit)" = "\"$(git -C "$FX" rev-parse HEAD)\"" ]
 check "35f state.json names the commit" $?
@@ -7255,7 +7259,7 @@ line="$(grep -E 'execve\("[^"]*/git"' "$TMP/push-trace" | grep -F '"push"' | hea
 signed="$(sed -n 's/^upstream //p' "$SDIR/approvals/accept.txt")"
 [ -n "$line" ] && [ -n "$signed" ] && grep -qF ":refs/heads/$BRANCH\"" <<<"$line" && grep -qF "\"--force-with-lease=refs/heads/$BRANCH:$signed\"" <<<"$line" && ! grep -qE -- '"--force"|"--force-if-includes"|"-f"|"\+|--no-verify' <<<"$line"
 check "39e a lease on the signed upstream and no other force, no + in the refspec and no --no-verify, from the trace" $?
-grep -E 'execve\("/usr/bin/ssh-keygen"|execve\("/bin/ssh-keygen"' "$TMP/push-trace" | grep -qF '"-n", "prism-approval"'
+grep -qF '"-n", "prism-approval"' < <(grep -E 'execve\("/usr/bin/ssh-keygen"|execve\("/bin/ssh-keygen"' "$TMP/push-trace")
 check "39f the verifier is ssh-keygen at a fixed path, in the namespace" $?
 "$PY" -I - "$TMP/push-trace" <<'PYEOF'
 import sys
@@ -7675,7 +7679,7 @@ a_shape_refused() { good_cycle; accept_and_sign; printf 'x\n' >>"$FX/README.md";
 a_head_refused() { good_cycle; accept_and_sign; git -C "$FX" commit -q --allow-empty --no-verify -m unsigned; ar push "$SID"; [ "$RC" -eq 3 ] && grep -qF 'moved HEAD' <<<"$OUT"; }
 a_url_refused() { good_cycle; bookkept; git clone -q --bare "$BARE" "$TMP/f$SEQ/evil.git"; local before; before="$(git -C "$TMP/f$SEQ/evil.git" rev-parse "$BRANCH")"; git -C "$FX" config remote.origin.pushurl "$TMP/f$SEQ/evil.git"; ar push "$SID"; [ "$RC" -eq 3 ] && [ "$(git -C "$TMP/f$SEQ/evil.git" rev-parse "$BRANCH")" = "$before" ]; }
 a_upstream_refused() { good_cycle; accept_and_sign; git clone -q "$BARE" "$TMP/f$SEQ/other" 2>/dev/null; git -C "$TMP/f$SEQ/other" -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty -m moved; git -C "$TMP/f$SEQ/other" push -q origin "$BRANCH" 2>/dev/null; git -C "$FX" fetch -q origin; ar bookkeep "$SID"; [ "$RC" -eq 3 ] && grep -qF 'moved upstream' <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$(ifield commit | tr -d '"')" ]; }
-a_no_force() { good_cycle; bookkept; strace -f -qq -v -s 2048 -e trace=execve -o "$TMP/force-trace" env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" push "$SID" >/dev/null 2>&1; ! grep -E 'execve\("[^"]*/git"' "$TMP/force-trace" | grep -F '"push"' | grep -qE '"\+|"--force"|"-f"'; }
+a_no_force() { good_cycle; bookkept; strace -f -qq -v -s 2048 -e trace=execve -o "$TMP/force-trace" env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" push "$SID" >/dev/null 2>&1; ! grep -qE '"\+|"--force"|"-f"' < <(grep -E 'execve\("[^"]*/git"' "$TMP/force-trace" | grep -F '"push"'); }
 a_no_overlay_refused() { plans_ready; draft2; local base="$FP"; FP="$BW_NOOV:$base"; ar_approve "$SID" prompt2; FP="$base"; [ "$RC" -eq 3 ] && grep -qF '0.11.0 or newer' <<<"$OUT"; }
 a_waiver_absent_only() { local base="$FP"; draft_planners claude-code; FP="$BW_DEAD:$base"; ar waive "$SID"; FP="$base"; [ "$RC" -eq 3 ]; }
 a_gate_self_test() { table_edit 'baseline = 5' $'baseline = 5\nprofile = "gate"'; sed -i 's/^echo "stub-env=\$STUB_ENV"$/if [ -w .git ]; then echo stub-w; else echo stub-ro; fi/' "$FX/tools/prism/stub-gate-test.sh"; git -C "$FX" add -A; git -C "$FX" commit -q --no-verify -m g; git -C "$FX" push -q origin "$BRANCH"; good_cycle; grep -qxF stub-ro "$SDIR/gates/self-test-stub.log"; }
@@ -9731,7 +9735,6 @@ PYEOF
 # schema 5, the review was recorded not_declared, and its commit moved the table to 6.
 # The older runner here is this runner with exactly those two differences, at an ignored
 # path, and only the close is this runner's.
-OLD_RUNNER="tools/prism/agent-run-old.py"
 legacy_cycle() { # legacy_cycle: this fixture's table back at schema 5, then the older runner's cycle to a commit that moves it to 6; 2 if a step failed
   cp "$FX/tools/prism/agents.toml" "$FH/.claude/table6.toml"
   schema5_of "$FH/.claude/table6.toml" "$FX/tools/prism/agents.toml" || return 2
@@ -9806,7 +9809,7 @@ mv "$FH/.local/bin/claude.away" "$FH/.local/bin/claude"
 new_impl_fixture
 legacy_cycle
 legacy_rc=$?
-impl_status_is ok && [ "$(gfield 'g["table"]["status"]')" = '"green"' ] && [ "$(gfield 'g["review"]["status"]')" = '"not_declared"' ] && git -C "$FX" show "$(sfield head_start | tr -d '"'):tools/prism/agents.toml" | grep -qx 'schema = 5' && git -C "$FX" show HEAD:tools/prism/agents.toml | grep -qx 'schema = 6'
+impl_status_is ok && [ "$(gfield 'g["table"]["status"]')" = '"green"' ] && [ "$(gfield 'g["review"]["status"]')" = '"not_declared"' ] && grep -qx 'schema = 5' < <(git -C "$FX" show "$(sfield head_start | tr -d '"'):tools/prism/agents.toml") && grep -qx 'schema = 6' < <(git -C "$FX" show HEAD:tools/prism/agents.toml)
 check "53v a commit that moves the table to schema 6 keeps the table record green, under a schema-5 approval by the older runner" $?
 [ "$legacy_rc" -eq 0 ] && impl_status_is ok || printf '        legacy_cycle %s, last exit %s, phase %s, implementation %s, table %s, review %s\n' \
   "$legacy_rc" "$RC" "$(sfield phase)" "$(ifield status)" "$(gfield 'g.get("table", {}).get("status")')" "$(gfield 'g.get("review", {}).get("status")')"
@@ -12020,6 +12023,14 @@ check "67c meta.json says cut_off, apart from timed_out, and the grace is an eve
 ar status "$SID"
 grep -qF 'cut_off' <<<"$OUT"
 check "67d status names the cut planner cut_off" $?
+# This plain fixture drafts a Prompt #2, so its inputs are the fixture's own: when the
+# group runs alone, no earlier group has left any.
+ART="$TMP/f$SEQ/artifacts"
+MSG="$TMP/f$SEQ/message"
+SUM="$TMP/f$SEQ/summary"
+printf 'docs/d.md\n' >"$ART"
+printf 'Session 9.99: A change\n\n- One bullet.\n' >"$MSG"
+printf 'Appends one line to docs/d.md, the fixture doc.\nNothing else changes.\n' >"$SUM"
 ar_prompt "$PROMPT_TWO" draft-prompt2 "$SID" --choose 2 --why "the cut one" --summary "$SUM" --artifacts "$ART" --commit-message "$MSG"
 rc_67=$RC
 armod 'ok = [n for n, _ in ar.judged_plans(args[0], ar.read_state(args[0]))] == [1]' "$SID"
@@ -15816,6 +15827,7 @@ ok = cut is not None
 g16 = next(g for g in cut.groups if g.gid == "16")
 g03 = next(g for g in cut.groups if g.gid == "03")
 g19 = next(g for g in cut.groups if g.gid == "19")
+g00 = next(g for g in cut.groups if g.gid == "00")
 fn = next(f for f in cut.funcs if f.group == "63")
 # Pick a line in g16 outside any function
 case_line = next(L for L in range(g16.start + 1, g16.end) if not any(f.start <= L <= f.end for f in cut.funcs))
@@ -15831,10 +15843,10 @@ ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(case_line, 1, ("PLAN=\"x\"",), ("PL
 # 5) Shared group (03 or 19) selects all (None)
 ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(g03.start + 1, 1, ("x",), ("y",))]) is None
 ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(g19.start + 1, 1, ("x",), ("y",))]) is None
-# 6) Boundary deletion between two groups in different parts selects both parts
+# 6) Boundary deletion between two groups in different parts selects both parts, and the part of group 00
 pair = next((a, b) for a, b in zip(cut.groups, cut.groups[1:]) if a.part != b.part and a.gid not in cut.shared and b.gid not in cut.shared and not any(f.start <= a.end <= f.end for f in cut.funcs))
 res_del = ar.parts_for_hunks(cut, [ar.Hunk(pair[0].end, 0, ("gone",), ())])
-ok = ok and res_del is not None and set(res_del[0]) == {pair[0].part, pair[1].part}
+ok = ok and res_del is not None and set(res_del[0]) == {g00.part, pair[0].part, pair[1].part}
 # 7) Unreadable / binary / empty diff selects all (None)
 ok = ok and ar.parse_diff_u0(b"Binary files a/x and b/x differ\n") is None
 ok = ok and ar.parse_diff_u0(b"") is None
@@ -15878,6 +15890,32 @@ lines_r1 = ar.recorded_selection_lines({"gates": {"selection": r1.record(), "sel
 lines_r2 = ar.recorded_selection_lines({"gates": {"selection": r2.record(), "self_tests": {}}})
 ok = ok and any("canary --only agent-run --parts agent-run=1,2," in l for l in lines_r1)
 ok = ok and any("canary --only agent-run," in l and "--parts" not in l for l in lines_r2)
+# 10) A hunk in a group of another part selects that part and the part of group 00, whose cases check the whole file
+far = next(g for g in cut.groups if g.part != g00.part and g.gid not in cut.shared)
+far_line = next(L for L in range(far.start + 1, far.end) if not any(f.start <= L <= f.end for f in cut.funcs))
+ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(far_line, 1, ("old",), ("new",))]) == (tuple(sorted({g00.part, far.part})), (far.gid,))
+# 11) A here-document line the parts copy as a definition selects all (None); another line of that here-document narrows
+synth = "\n".join([
+    "PLAN=\"01:1 02:1\"",
+    "GROUP_SECONDS=\"01:1 02:1\"",
+    "# BEGIN " + "cases",
+    "# --" + "- 01 a",
+    "cat >stub <" + "<EOF",
+    "a plain line of the here-document",
+    "stub_entry" + "() {",
+    "  a body line",
+    "}",
+    "EOF",
+    "echo case",
+    "# --" + "- 02 b",
+    "echo case",
+    "BODY_ENDED=1",
+    "# END " + "cases",
+]) + "\n"
+sc = ar.compute_script_cut(synth, 2)
+ok = ok and sc is not None and sc.funcs == () and sc.copied == ((7, 9),)
+ok = ok and sc is not None and ar.parts_for_hunks(sc, [ar.Hunk(8, 1, ("x",), ("y",))]) is None
+ok = ok and sc is not None and ar.parts_for_hunks(sc, [ar.Hunk(6, 1, ("x",), ("y",))]) == ((1,), ("01",))
 ' "$SELF_SRC"
 g81_i_unit=$?
 # Real --range on a fixture repo editing one case line in agent-run-gate-test.sh,
@@ -15923,10 +15961,26 @@ PYEOF
 git -C "$FX" add tools/prism/agent-run-gate-test.sh
 git -C "$FX" commit -q --no-verify -m "81i edit group 16"
 ar self-tests --range HEAD~1..HEAD
-[ "$g81_i_unit" -eq 0 ] && [ "$RC" -eq 0 ] && [ ! -e "$g81_i_trap" ] \
+g81_i_near=1
+[ "$RC" -eq 0 ] \
   && grep -qE '^self-tests: Runs: agent-run \(part [1-6]/6\), because tools/prism/agent-run-gate-test\.sh hunks touch only group 16 \(part [1-6]/6\)$' <<<"$OUT" \
-  && grep -qE '^self-tests: Runs: canary --only agent-run --parts agent-run=[1-6], because ' <<<"$OUT"
-check "81i part-level selection narrows case-line hunks without executing the script, covers preamble helpers in early check, fails closed on functions/preamble/PLAN/shared/unreadable, spans boundary deletions, and --range prints the reason" $?
+  && grep -qE '^self-tests: Runs: canary --only agent-run --parts agent-run=[1-6], because ' <<<"$OUT" && g81_i_near=0
+# A line inside a group of another part: that part runs, and the part of group 00 with it.
+"$PY" -I - "$FX/tools/prism/agent-run-gate-test.sh" <<'PYEOF'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().splitlines(True)
+i = next(idx for idx, l in enumerate(lines) if l.startswith("# --- 40 "))
+lines.insert(i + 1, "# 81i-far-line-edit\n")
+open(p, "w", encoding="utf-8").write("".join(lines))
+PYEOF
+git -C "$FX" add tools/prism/agent-run-gate-test.sh
+git -C "$FX" commit -q --no-verify -m "81i edit group 40"
+ar self-tests --range HEAD~1..HEAD
+[ "$g81_i_unit" -eq 0 ] && [ "$g81_i_near" -eq 0 ] && [ "$RC" -eq 0 ] && [ ! -e "$g81_i_trap" ] \
+  && grep -qE '^self-tests: Runs: agent-run \(parts 1/6, [2-6]/6\), because tools/prism/agent-run-gate-test\.sh hunks touch only group 40, and group 00 checks the whole file \(parts 1/6, [2-6]/6\)$' <<<"$OUT" \
+  && grep -qE '^self-tests: Runs: canary --only agent-run --parts agent-run=1,[2-6], because ' <<<"$OUT"
+check "81i part-level selection narrows case-line hunks without executing the script, runs the part of group 00 with any other part, covers preamble helpers in early check, fails closed on functions/copied here-document definitions/preamble/PLAN/shared/unreadable, spans boundary deletions, and --range prints the reason" $?
 
 # 81j: a part with one case short is red.
 new_impl_fixture
@@ -16173,6 +16227,36 @@ g81_m_calls="$(grep -rlF 'probe review-stub-called' "$SDIR/review" 2>/dev/null |
 [ "$g81_m_calls" -ge 1 ] || g81_m_ok=1
 [ "$g81_m_ok" -eq 0 ]
 check "81m sabotage mutants of 81b, 81i and 81k are caught, with --check-targets coverage" $?
+
+# 81n: an early check still red on the last attempt keeps the review record. The major an
+# earlier round left open stays in state.json, review.json and report.md.
+review_fixture
+printf 'docs/d.md\ntools/prism/stub-gate-test.sh\n' >"$ART"
+"$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read().replace("\n[developer]\n", "\n[developer]\nmax_attempts = 2\n", 1)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+pass_commit
+review_dev "echo \"$DEV_LINE\" >>docs/d.md" 'echo "echo late; exit 1" >>tools/prism/stub-gate-test.sh'
+reviewer_says "$(findings_json "[$MAJOR_F]")" 2
+review_cycle "$TMP/dev-counted"
+impl_status_is red_gate && [ "$(attempts_made)" = 2 ] \
+  && grep -qF '"detail": "attempt 2: stub", "event": "red_early_check"' "$SDIR/events.jsonl" \
+  && [ "$(gfield '[g["review"]["status"], g["review"]["why"], g["review"]["open_major"], len(g["review"]["rounds"])]')" = "[\"not_run\", \"an earlier gate is red: early check (stub)\", [\"$MAJOR_ID\"], 1]" ] \
+  && [ "$(rfield "[r['status'], len(r['rounds']), r['findings']['$MAJOR_ID']['state']]")" = '["not_run", 1, "open"]' ] \
+  && [ "$(gfield 'g["review"]["review_sha256"]')" = "\"$(sha256sum <"$SDIR/review/review.json" | cut -d' ' -f1)\"" ] \
+  && grep -qF -- "- Finding $MAJOR_ID major correctness docs/d.md:2: the new line is wrong (open, round 1)" "$SDIR/report.md"
+check "81n an early check still red on the last attempt keeps the review record: the major an earlier round left open stays in state.json, review.json and report.md" $?
+
+# 81o: the guard group is green on its own. It was red in every --groups run, so an
+# early check that named it sent a false red back to the developer.
+g81_o_out="$(bash "$SELF_SRC" --groups guard 2>&1 </dev/null)"
+g81_o_rc=$?
+[ "$g81_o_rc" -eq 0 ] && grep -qE "^$SELF_NAME: GROUPS guard - ([0-9]+)/\\1 cases passed\$" <<<"$g81_o_out" && ! grep -q '^FAIL' <<<"$g81_o_out"
+check "81o --groups guard is green: the guard cases read the verdict lines of the mode they run in" $?
+[ "$g81_o_rc" -eq 0 ] || tail -n 6 <<<"$g81_o_out" | cut -c1-200 | sed 's/^/        /'
 group_end 81
 
 # --- guard: break a copy of this script on purpose ---------------------------------
@@ -16203,8 +16287,17 @@ guard_run() { # guard_run <name>, body on stdin: run the copy; sets OUT and RC
   OUT="$(bash "$m" "${GUARD_ARGS[@]}" 2>&1 </dev/null)"
   RC=$?
 }
+# A --groups run has verdict lines of its own, which hold its completion check, and a
+# copy made from it prints those: the cases below read the lines of the mode they run in.
+if [ -n "$GROUPS_LABEL" ]; then
+  GUARD_OK="$SELF_NAME: GROUPS $GROUPS_LABEL - "
+  GUARD_RED="$SELF_NAME: GROUPS $GROUPS_LABEL FAILED - "
+else
+  GUARD_OK="$SELF_NAME: OK"
+  GUARD_RED='FAIL  completion:'
+fi
 guard_blocks() { # guard_blocks <case>: the copy failed, named the case, printed no OK line
-  if [ "$RC" -ne 0 ] && grep -qF 'FAIL  completion:' <<<"$OUT" && ! grep -qF "$SELF_NAME: OK" <<<"$OUT"; then
+  if [ "$RC" -ne 0 ] && { grep -qF 'FAIL  completion:' <<<"$OUT" || grep -qF "$GUARD_RED" <<<"$OUT"; } && ! grep -qF "$GUARD_OK" <<<"$OUT"; then
     pass "$1"
   else
     fail "$1"
@@ -16212,7 +16305,7 @@ guard_blocks() { # guard_blocks <case>: the copy failed, named the case, printed
   fi
 }
 guard_run clean < <(guard_body "")
-if [ "$RC" -eq 0 ] && grep -qF "$SELF_NAME: OK" <<<"$OUT"; then
+if [ "$RC" -eq 0 ] && grep -qF "$GUARD_OK" <<<"$OUT"; then
   pass "guard-a control: a copy whose stub body satisfies PLAN prints OK"
 else
   fail "guard-a control: a copy whose stub body satisfies PLAN prints OK"
@@ -16234,6 +16327,16 @@ guard_run extra < <(printf 'pass "extra"\n'; guard_body "")
 guard_blocks "guard-h one case too many fails the completion case"
 guard_run noend < <(guard_body "" | grep -v '^BODY_ENDED=1$')
 guard_blocks "guard-i a body that never marks its end fails the completion case"
+# No pipeline into a quiet grep: under pipefail it is red whenever grep leaves at its
+# first match and the writer dies of SIGPIPE, as case 53v was on a loaded host.
+SCAN_RE='(^|[^|])\|[[:space:]]*(LC_ALL=[^[:space:]]+[[:space:]]+)?(command[[:space:]]+)?[ef]?grep[[:space:]]([^|)]*[[:space:]])?(-q[[:alpha:]]*|-[[:alpha:]]*[a-df-z]q[[:alpha:]]*|--quiet|--silent)([[:space:]]|$)'
+scan_found="$(awk '{ if (buf != "") $0 = buf " " $0; if ($0 ~ /\|[ \t]*\\?[ \t]*$/ && $0 !~ /\|\|[ \t]*\\?[ \t]*$/) { buf = $0; next } buf = ""; print }' "$SELF_SRC" | grep -vE '^[[:space:]]*#' | grep -E -- "$SCAN_RE")"
+scan_sample="a | gr""ep -qF b"
+if [ -z "$scan_found" ] && grep -qE -- "$SCAN_RE" <<<"$scan_sample"; then
+  pass "guard-scan no pipeline into grep -q in this file (and the scan matches a sample)"
+else
+  fail "guard-scan a pipeline into grep -q came back: $scan_found"
+fi
 group_end guard
 
 # --- 19 real tree ------------------------------------------------------------------

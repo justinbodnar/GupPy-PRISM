@@ -105,6 +105,12 @@ for f in "$TABLE" "$MAP"; do
   fi
 done
 
+# A run with no --only prints the full verdict, so it never takes --parts or --groups:
+# they leave the dead checks out for the self-test they narrow (ADR-0063).
+if [ -z "$ONLY" ] && { [ "${#PARTS_ARGS[@]}" -gt 0 ] || [ -n "$GROUPS_ARG" ]; }; then
+  echo "$SELF_NAME: --parts and --groups need --only: a full run checks every part" >&2
+  exit 2
+fi
 # Validate --only, --parts and --groups up front before cloning so bad flags exit 2 fast.
 HOST_TESTS="$("$PY" -I -B - "$TABLE" "$ONLY" <<'PYEOF'
 import sys, tomllib
@@ -941,6 +947,8 @@ check "07b --jobs refuses 0, junk and no number, and --only is given once, exit 
 ok_07i=0
 for bad in \
   "--parts bad" \
+  "--parts agent-run=1" \
+  "--groups 00" \
   "--parts cs=1" \
   "--parts agent-run=0" \
   "--parts agent-run=9" \
@@ -964,7 +972,7 @@ done
 "$HERE/canary-gate-test.sh" --allow-file "" >/dev/null 2>&1 </dev/null
 [ "$?" -eq 2 ] || ok_07i=1
 [ "$ok_07i" = 0 ]
-check "07i bad --parts, --groups or --allow-file exits 2" $?
+check "07i bad --parts, --groups or --allow-file exits 2, as --parts or --groups with no --only does" $?
 # A green shard's OK line is a verdict: before this case, only a red shard's line was, so
 # the canary went red on green parts and green on red ones (Session 1.46).
 ok_07d=0

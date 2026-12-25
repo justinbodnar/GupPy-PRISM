@@ -219,6 +219,9 @@ CANARY_OK_RE = re.compile(
 )
 AGENT_RUN_TEST_NAME = "agent-run"
 AGENT_RUN_TEST_REL = "tools/prism/agent-run-gate-test.sh"
+# The group of agent-run-gate-test.sh whose cases check the whole file: 00ac counts every
+# sabotage target and helper call in it, so a change to any group can turn it red.
+AGENT_RUN_WHOLE_FILE_GROUP = "00"
 # What a host says when bubblewrap is truly absent, the only case a waiver covers.
 NO_BUBBLEWRAP = "no bubblewrap"
 BWRAP_OVERLAY_VERSION = "0.11.0"
@@ -12076,6 +12079,10 @@ class ScriptCut:
     groups: tuple[GroupCut, ...]
     funcs: tuple[FuncSpan, ...]
     shared: frozenset[str]
+    # Line spans inside the cases that the parts copy as definitions and `funcs` leaves
+    # out, because they sit in a here-document body. --print-cut does not print them,
+    # so they are no part of the parity case 63m checks.
+    copied: tuple[tuple[int, int], ...] = field(default=(), compare=False)
 
     def part_cases(self, part: int) -> int:
         total = sum(g.cases for g in self.groups if g.part == part)
@@ -12224,6 +12231,41 @@ def _shard_partition(
     return part_of
 
 
+def copied_def_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """The line spans shard_copy and groups_copy of agent-run-gate-test.sh take for
+    definitions inside the cases: a column-0 `name() {` line through the next `}` line,
+    or to the end of its group. Their rule reads no here-document, so a here-document
+    body that holds such a line is copied into every later part as well (ADR-0063)."""
+    spans: list[tuple[int, int]] = []
+    in_cases = False
+    start = 0
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if raw == "# BEGIN cases":
+            in_cases = True
+            start = 0
+            continue
+        if not in_cases:
+            continue
+        ended = raw == "# END cases"
+        if ended or raw == "BODY_ENDED=1" or CUT_HEAD_RE.match(raw):
+            if start:
+                spans.append((start, lineno - 1))
+                start = 0
+            if ended:
+                break
+            continue
+        if start:
+            if raw == "}":
+                spans.append((start, lineno))
+                start = 0
+        elif CUT_DEF_RE.match(raw):
+            if re.search(r"\}[ \t]*$", raw):
+                spans.append((lineno, lineno))
+            else:
+                start = lineno
+    return tuple(spans)
+
+
 def compute_script_cut(text: str, n: int) -> ScriptCut | None:
     """Compute the N-part cut, group line ranges, and all top-level function spans
     (preamble and case-body, heredoc-aware) purely in Python without executing the
@@ -12323,7 +12365,9 @@ def compute_script_cut(text: str, n: int) -> ScriptCut | None:
         heredoc = _heredoc_tag(raw)
     if not groups:
         return None
-    return ScriptCut(n, tuple(groups), tuple(funcs), shared)
+    own = {(fn.start, fn.end) for fn in funcs}
+    copied = tuple(span for span in copied_def_spans(text) if span not in own)
+    return ScriptCut(n, tuple(groups), tuple(funcs), shared, copied)
 
 
 def read_script_cut(n: int, script_bytes: bytes | None = None) -> ScriptCut | None:
@@ -12375,7 +12419,9 @@ def parts_for_hunks(
 ) -> tuple[tuple[int, ...], tuple[str, ...]] | None:
     """Map diff hunks of agent-run-gate-test.sh onto part numbers. Returns (parts, groups)
     only when every hunk lies strictly inside non-shared group bodies and outside every
-    function definition, preamble, PLAN and GROUP_SECONDS; otherwise None (run all)."""
+    function definition, every line the parts copy as one, preamble, PLAN and
+    GROUP_SECONDS; otherwise None (run all). The parts are those that own the touched
+    groups, and the one that owns group 00, which checks the whole file."""
     if not hunks:
         return None
     picked_groups: set[str] = set()
@@ -12401,6 +12447,8 @@ def parts_for_hunks(
         for lo, hi in ranges:
             if any(f.start <= hi and lo <= f.end for f in cut.funcs):
                 return None
+            if any(start <= hi and lo <= end for start, end in cut.copied):
+                return None
             # Every line in [lo, hi] must fall inside a non-shared group body.
             cursor = lo
             for group in cut.groups:
@@ -12418,6 +12466,10 @@ def parts_for_hunks(
                 cursor = group.end + 1
             if cursor <= hi:
                 return None
+    # A hunk in any group can turn group 00's whole-file checks red: its part runs too.
+    picked_parts.update(
+        g.part for g in cut.groups if g.gid == AGENT_RUN_WHOLE_FILE_GROUP
+    )
     if not picked_parts or len(picked_parts) >= cut.parts:
         return None
     ordered_groups = tuple(g.gid for g in cut.groups if g.gid in picked_groups)
@@ -12567,10 +12619,16 @@ def narrow_agent_run_selection(
     picked_parts, picked_groups = found
     gword = "group" if len(picked_groups) == 1 else "groups"
     pword = "part" if len(picked_parts) == 1 else "parts"
+    touched = {g.part for g in cut.groups if g.gid in picked_groups}
+    whole = (
+        ""
+        if set(picked_parts) <= touched
+        else f", and group {AGENT_RUN_WHOLE_FILE_GROUP} checks the whole file"
+    )
     chosen = dict(selection.chosen)
     chosen[AGENT_RUN_TEST_NAME] = (
-        f"{AGENT_RUN_TEST_REL} hunks touch only {gword} {', '.join(picked_groups)} "
-        f"({pword} {', '.join(f'{p}/{n}' for p in picked_parts)})"
+        f"{AGENT_RUN_TEST_REL} hunks touch only {gword} {', '.join(picked_groups)}"
+        f"{whole} ({pword} {', '.join(f'{p}/{n}' for p in picked_parts)})"
     )
     parts = dict(selection.parts)
     parts[AGENT_RUN_TEST_NAME] = picked_parts
@@ -16291,11 +16349,16 @@ def run_implementation(sid: str) -> None:
                     if st:
                         gates["self_tests"] = st
                     if not review_off and run.table.reviewer is not None:
-                        rev = new_review_record(run)
+                        # As review_gate records a red earlier gate: the record keeps
+                        # the rounds and findings it holds, and review.json agrees.
+                        rev = as_dict(gates.get("review"))
+                        if not rev.get("agent"):
+                            rev = new_review_record(run)
                         rev["status"] = "not_run"
                         rev["why"] = (
                             f"an earlier gate is red: early check ({', '.join(early_red)})"
                         )
+                        settle_review(run.sid, rev, last=True)
                         gates["review"] = rev
                     elif review_off:
                         gates["review"] = switched_off_review(run)
