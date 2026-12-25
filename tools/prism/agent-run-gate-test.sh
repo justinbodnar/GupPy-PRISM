@@ -15991,7 +15991,7 @@ g81_k_red_calls="$(grep -rlF 'probe review-stub-called' "$SDIR/review" 2>/dev/nu
 g81_k_red_ok=0
 impl_status_is red_gate && [ "$g81_k_red_calls" -eq 0 ] && [ ! -e "$SDIR/review/1-1" ] \
   && grep -qF '"event": "red_early_check"' "$SDIR/events.jsonl" \
-  && [ "$(ifield 'len(i["attempts"])')" = 1 ] || g81_k_red_ok=1
+  && [ "$(ifield attempts | grep -o '"n":' | wc -l)" = 1 ] || g81_k_red_ok=1
 # Red attempt 1 -> fixed attempt 2: reviewer called once (attempt 2 only), whole script not re-run in pass
 new_impl_fixture
 printf 'tools/prism/stub-gate-test.sh\n' >"$ART"
