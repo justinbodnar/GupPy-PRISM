@@ -2893,12 +2893,14 @@ trap '' TERM
 (setsid sleep $MARK >/dev/null 2>&1 &)
 while :; do sleep $MARK; done
 EOF
-t0=$SECONDS
 run_to_end claude-code --timeout 1
 expect_status "07e a TERM-ignoring stub times out" timed_out
 [ "$(count_procs "sleep $MARK")" = 0 ]
 check "07f a TERM-ignoring tree and a setsid daemon are gone" $?
-[ $((SECONDS - t0)) -lt 6 ]
+# By the planner's own seconds, which the runner counts from its launch to the end of its
+# stop: 1 s of timeout, and 5 s more had the stop waited for the KILL grace. The wall clock
+# around draft, start and wait measured the host: 7 to 10 s under load, with 1 s here.
+[ "$(pfield seconds)" -lt 6 ]
 check "07g the pid namespace removes them on TERM, with no wait for the KILL grace" $?
 
 new_fixture
@@ -4792,10 +4794,11 @@ group_end 23
 new_fixture
 MARK_H="4747.$RUNTAG$SEQ"
 MARK_D="4848.$RUNTAG$SEQ"
+# fine lives 10 s, not 3, so that it is still running when 24a looks on a loaded host.
 set_script claude-code <<'EOF' >"$conf_c"
 case "$ROLE" in
   edit) echo planner-edit >>README.md ;;
-  fine) sleep 3 ;;
+  fine) sleep 10 ;;
 esac
 EOF
 set_script codex <<EOF >"$conf_x"
@@ -4813,7 +4816,13 @@ EOF
 tree_before="$(tree_of)"
 readme_before="$(sha256sum <"$FX/README.md")"
 start_planners claude-code,model=edit claude-code,model=fine codex,model=crash codex,model=hang,timeout=1 opencode
-sleep 1.5
+# A bounded wait, not a fixed 1.5 s: on a loaded host planner 5 had not ended by then
+# (ADR-0041). A daemon that outlived it would keep the loop going until planner 2 has
+# ended too, and the case is red.
+for _i in $(seq 1 150); do
+  nstatus_is 5 ok && [ "$(count_procs "sleep $MARK_D")" = 0 ] && break
+  sleep 0.2
+done
 nstatus_is 5 ok && nstatus_is 2 running && [ "$(count_procs "sleep $MARK_D")" = 0 ]
 check "24a a planner's daemon is gone when it ends, while its sibling still runs" $?
 wait_run
@@ -5101,12 +5110,17 @@ set_script claude-code <<EOF >"$conf_c"
 case "\$ROLE" in wait*) sleep $MARK ;; esac
 EOF
 start_planners claude-code,model=quick claude-code,model=wait claude-code,model=wait2 claude-code,model=queued
-sleep 0.6
+# A bounded wait, not a fixed 0.6 s: on a loaded host planner 1 had not ended by then, and
+# the stop itself took longer than 8 s (ADR-0041).
+for _i in $(seq 1 150); do
+  nstatus_is 1 ok && break
+  sleep 0.2
+done
 ar status "$SID"
 grep -qF 'planner 4 claude-code: queued' <<<"$OUT"
 queued_then=$?
 printf 'edited\n' >>"$FX/README.md"
-wait_run 8
+wait_run 30
 [ "$(nfield 1 status)$(nfield 1 status_before_stop)$(nfield 1 usable)" = '"stopped""ok"false' ]
 check "26i a planner that had finished ok becomes stopped, and keeps what it was" $?
 [ "$queued_then" -eq 0 ] && [ "$(nfield 2 status)$(nfield 3 status)$(nfield 4 status)" = '"stopped""stopped""stopped"' ] && [ "$(nfield 4 pid)" = null ]
