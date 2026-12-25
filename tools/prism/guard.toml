@@ -17,21 +17,21 @@ schema = 1
 
 # One session: what its agents reserve and settle, counted from `start`.
 [session]
-usd = 150.0
+usd = 1000.0
 spawns = 40
 wall_hours = 12.0
 
 # One autonomous run: every --auto item in this checkout on the same upstream tip. The
 # human's push moves the tip and starts a new run.
 [run]
-usd = 400.0
+usd = 3000.0
 items = 8
 commits_ahead = 24
 wall_hours = 48.0
 
 # Rolling 24 hours, host-wide: every copy that has merged guard.py shares the journal.
 [day]
-usd = 300.0
+usd = 3000.0
 spawns = 150
 
 # One landing of a session approved with --auto, against its starting HEAD. A human-
