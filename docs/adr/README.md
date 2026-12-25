@@ -113,5 +113,5 @@ A status only moves forward: Proposed, Accepted, Deprecated, Superseded (it may 
 | [0058](0058-preflight-before-paid-work.md) | Preflight before paid work | Accepted |
 | [0059](0059-simple-installation-and-optional-hosting.md) | Simple installation and optional hosting | Accepted |
 | [0060](0060-antigravity-cli-as-the-google-agent.md) | Antigravity CLI as the Google agent | Accepted |
-| [0061](0061-check-a-push-before-it-leaves-the-machine.md) | Check a push before it leaves the machine | Proposed |
-| [0062](0062-autonomous-run-resilience-and-copy-self-tests.md) | Autonomous-run resilience and copy self-tests | Proposed |
+| [0061](0061-check-a-push-before-it-leaves-the-machine.md) | Check a push before it leaves the machine | Accepted |
+| [0062](0062-autonomous-run-resilience-and-copy-self-tests.md) | Autonomous-run resilience and copy self-tests | Accepted |

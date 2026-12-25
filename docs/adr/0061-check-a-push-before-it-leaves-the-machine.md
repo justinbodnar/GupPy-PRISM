@@ -1,7 +1,7 @@
 ---
 id: "0061"
 title: "Check a push before it leaves the machine"
-status: proposed
+status: accepted
 notes: "Amends only the rejected-alternative lines of ADR-0023 and ADR-0026 that say there is no pre-push hook. The hook is the human's own safety net, not a push-authorization control; ADR-0023 and ADR-0026's signed-accept and push-authorization rules remain in force. Those ADRs are not edited."
 date: 2026-12-20
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0061: Check a push before it leaves the machine
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-20
 - **Deciders:** Justin Bodnar
 

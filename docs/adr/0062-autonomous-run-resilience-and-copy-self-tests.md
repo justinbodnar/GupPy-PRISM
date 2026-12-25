@@ -1,7 +1,7 @@
 ---
 id: "0062"
 title: "Autonomous-run resilience and copy self-tests"
-status: proposed
+status: accepted
 notes: "Partially amends ADR-0026, ADR-0029, ADR-0037, ADR-0041, ADR-0048, and ADR-0049 for ROADMAP Session 1.01."
 date: 2026-12-24
 deciders: [Project maintainer]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0062: Autonomous-run resilience and copy self-tests
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-24
 - **Deciders:** Project maintainer
 
