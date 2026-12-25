@@ -215,7 +215,10 @@ UNMAPPED_FILES = (
 CANARY_NAME = "canary"
 CANARY_OK_RE = re.compile(
     r"canary-gate-test: OK - (\d+)/(\d+) checks passed, only: ([a-z0-9 -]+)"
+    r"(?:, (parts|groups): ([a-z0-9,= -]+))?"
 )
+AGENT_RUN_TEST_NAME = "agent-run"
+AGENT_RUN_TEST_REL = "tools/prism/agent-run-gate-test.sh"
 # What a host says when bubblewrap is truly absent, the only case a waiver covers.
 NO_BUBBLEWRAP = "no bubblewrap"
 BWRAP_OVERLAY_VERSION = "0.11.0"
@@ -268,18 +271,23 @@ CODEX_REFUSALS = {
 SELF_TEST_JOBS = 6
 PEAK_TEST_BODIES = 11
 SELF_TEST_SHARDS = {"agent-run": 6}
+# Target upper bound on a full self-test pass on an idle host: half the 2404 s measured
+# on 2026-12-24 (ADR-0063). Recorded beside load average in a pass (never red on wall
+# time alone); enforced statically on the seeds by case 81h and on demand by --limit.
+PASS_LIMIT_S = 1202
 # Each body's seconds before it has history of its own, so a new copy still starts the
 # longest first: a pass reads history, then this, then the cap. A shard is "<name> i/N",
-# as its history key is. Whole bodies are the longest of 1.48's last green passes, on a
-# new copy and in the checkout; the agent-run parts are predictions (ADR-0044).
+# as its history key is. Whole non-canary bodies are the longest of 1.48's last green
+# passes; canary and the agent-run parts are predicted after-times with the code cache
+# and borrowing pool (ADR-0044, ADR-0063).
 SELF_TEST_SEED_SECONDS = {
-    "canary": 1618,
-    "agent-run 1/6": 620,
-    "agent-run 2/6": 559,
-    "agent-run 3/6": 627,
-    "agent-run 4/6": 601,
-    "agent-run 5/6": 611,
-    "agent-run 6/6": 550,
+    "canary": 1150,
+    "agent-run 1/6": 317,
+    "agent-run 2/6": 300,
+    "agent-run 3/6": 296,
+    "agent-run 4/6": 317,
+    "agent-run 5/6": 294,
+    "agent-run 6/6": 298,
     "e2e": 587,
     "security": 510,
     "context-stats": 479,
@@ -300,6 +308,19 @@ SELF_TEST_SEED_SECONDS = {
     "guard": 13,
     "cs": 5,
 }
+
+
+def simulate_pass_seconds(seeds: Mapping[str, int], jobs: int = SELF_TEST_JOBS) -> int:
+    """Longest-first makespan of `seeds` on `jobs` slots (ADR-0063)."""
+    if not seeds:
+        return 0
+    slots = [0] * max(1, jobs)
+    for value in sorted(seeds.values(), reverse=True):
+        low = min(range(len(slots)), key=slots.__getitem__)
+        slots[low] += value
+    return max(slots)
+
+
 # Once every other planner has ended and at least one plan is usable, the one planner
 # still running gets PLANNER_GRACE_S more, then is stopped as cut_off (ADR-0041). One whose
 # agent, model and effort ended their last NO_PLAN_STREAK conclusive runs with no plan,
@@ -698,9 +719,10 @@ FETCH_HELP = 'INSTALL.md "The read-only fetch key"'
 # Argv words that mean the next word names the program: `node codex.js`.
 INTERPRETERS = ("node", "bun", "deno")
 SELF_TEST_OK_RE = re.compile(r"OK - (\d+)/(\d+) (?:cases|checks) passed")
+GROUPS_OK_RE = re.compile(r"GROUPS ([a-z0-9,]+) - (\d+)/(\d+) cases passed")
 # What a red self-test's feedback carries first: each case that failed, and its verdict.
 SELF_TEST_FAIL_PREFIX = b"FAIL "
-SELF_TEST_VERDICTS = (b"OK - ", b"FAILED - ")
+SELF_TEST_VERDICTS = (b"OK - ", b"FAILED - ", b"GROUPS ")
 ATTRIBUTION_RE = re.compile(
     r"^[ \t]*(?:co-authored-by|signed-off-by|generated-by|assisted-by)[ \t]*:"
     r"|\bgenerated (?:with|by)\b"
@@ -875,6 +897,15 @@ RED_CHECK_NOTE = (
     "hook runs it: {cause}. The end of its log follows, this run's output last, in at "
     "most {share} bytes.\n\n"
 )
+# A red early check before the review goes back like a red verify (ADR-0063).
+RED_EARLY_NOTE = (
+    "## Early check: {name}\n\n"
+    "The runner committed your edits, and the self-test {name} failed after the "
+    "commit (caught by the early check before the review): {cause}. Its FAIL "
+    "lines and its own verdict line from this run come first, then the end of "
+    "the rest of this run's output, in at most {share} bytes of its log in "
+    "all.\n\n"
+)
 RED_SELF_TEST_LEFT_OUT = "(FAIL lines of this run left out, over this share: {left})\n"
 RED_SELF_TEST_NO_SUMMARY = "(this run's output holds no {verdict} verdict line)\n"
 RED_SELF_TEST_TAIL = "\nThe end of the rest of this run's output:\n"
@@ -937,7 +968,7 @@ USAGE = (
     "       agent-run.py sign SESSION detect-only\n"
     "       agent-run.py self-tests [--range A..B | --paths FILE]\n"
     "       agent-run.py self-tests --rework PREV..CUR --green NAME[,NAME...]\n"
-    "       agent-run.py self-tests --run [--jobs N] [--shard i/N] [--time]\n"
+    "       agent-run.py self-tests --run [--jobs N] [--shard i/N] [--time] [--limit S]\n"
     "       agent-run.py fetch\n"
     "       agent-run.py halt [--host]\n"
     "       agent-run.py resume\n"
@@ -4260,6 +4291,8 @@ def gates_red(state: Mapping[str, object]) -> list[str]:
     # wrote none (ADR-0033).
     if "table" in gates and as_dict(gates.get("table")).get("status") != "green":
         names.append("table")
+    if as_dict(gates.get("early_check")).get("status") == "red":
+        names.append("early_check")
     # The review blocks unless it passed, or a supervisor older than 1.43b recorded
     # not_declared. Neither that nor no record is red here: accept decides from git and
     # the record whether one was required, and fails closed (ADR-0036). switched_off is
@@ -5391,6 +5424,50 @@ def stop(proc: subprocess.Popen[bytes]) -> int:
             code = proc.poll()
             if code is not None:
                 return code
+        time.sleep(POLL_S)
+
+
+def stop_with_usage(proc: subprocess.Popen[bytes]) -> tuple[int, float]:
+    """Like stop(), and reaps with os.wait4(WNOHANG) so user+sys CPU of the process and
+    its reaped descendants is recorded before the pid can be reused (ADR-0063)."""
+    with _PROC_LOCK:
+        code = _reaped_code(proc)
+        if code is not None:
+            return code, 0.0
+        need_term = not _exited_unlocked(proc)
+        if need_term:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+    if need_term:
+        deadline = time.monotonic() + KILL_GRACE_S
+        while time.monotonic() < deadline:
+            with _PROC_LOCK:
+                code = _reaped_code(proc)
+                if code is not None:
+                    return code, 0.0
+                if _exited_unlocked(proc):
+                    break
+            time.sleep(POLL_S)
+    with _PROC_LOCK:
+        code = _reaped_code(proc)
+        if code is not None:
+            return code, 0.0
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    while True:
+        with _PROC_LOCK:
+            code = _reaped_code(proc)
+            if code is not None:
+                return code, 0.0
+            try:
+                pid, status, rusage = os.wait4(proc.pid, os.WNOHANG)
+            except ChildProcessError:
+                code = proc.poll()
+                return (code if code is not None else -1), 0.0
+            if pid == proc.pid:
+                code = os.waitstatus_to_exitcode(status)
+                proc.returncode = code
+                return code, float(rusage.ru_utime + rusage.ru_stime)
         time.sleep(POLL_S)
 
 
@@ -8997,12 +9074,18 @@ def launch_supervisor(sid: str, table: Table, lock_fd: int) -> int:
             env[key] = os.environ[key]
     if os.environ.get(GUARD_SEAM_ENV):
         env[GUARD_SEAM_ENV] = os.environ[GUARD_SEAM_ENV]
+    cache = globals().get("__prism_code_cache__")
+    if (
+        isinstance(cache, tuple)
+        and len(cache) == 2
+        and all(isinstance(item, str) and item for item in cache)
+    ):
+        prefix = [sys.executable, "-I", "-B", "-S", cache[0], cache[1]]
+    else:
+        prefix = [sys.executable, "-I", "-B", "-S"]
     proc = subprocess.Popen(
         [
-            sys.executable,
-            "-I",
-            "-B",
-            "-S",
+            *prefix,
             str(Path(__file__).resolve()),
             "_supervise",
             sid,
@@ -10898,6 +10981,7 @@ def run_logged(
     pass_fds: Sequence[int] = (),
     on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
     cancel: threading.Event | None = None,
+    usage: list[float] | None = None,
 ) -> int | None:
     """The exit status, or None on a timeout, cancellation or a command that cannot
     start. Output is appended to a file that exists already. Its group goes with it."""
@@ -10920,6 +11004,14 @@ def run_logged(
         return None
     finally:
         os.close(fd)
+
+    def finish() -> int:
+        if usage is None:
+            return stop(proc)
+        code, cpu = stop_with_usage(proc)
+        usage.append(cpu)
+        return code
+
     with _ACTIVE_LOCK:
         _ACTIVE_PROCS.add(proc)
     try:
@@ -10928,19 +11020,19 @@ def run_logged(
         deadline = time.monotonic() + timeout
         while not exited(proc):
             if event.is_set():
-                stop(proc)
+                finish()
                 return None
             if time.monotonic() >= deadline:
-                stop(proc)
+                finish()
                 return None
             time.sleep(POLL_S)
-        return stop(proc)
+        return finish()
     finally:
         with _ACTIVE_LOCK:
             _ACTIVE_PROCS.discard(proc)
         if proc.returncode is None:
             with contextlib.suppress(Exception):
-                stop(proc)
+                finish()
 
 
 def write_hook_wrapper(
@@ -11116,20 +11208,22 @@ def feedback_of(
     red_table: Sequence[str] = (),
     findings: Sequence[str] = (),
     red_gates: Sequence[str] = (),
+    red_early: Sequence[str] = (),
 ) -> bytes:
     """A fixed template and the end of the red hook's output, which stays inside the
     session that wrote the code (ADR-0030 F1). After the commit, every red item of the
     gate run at once: the table's problems first (ADR-0033), then each red self-test's
     part of its log from this run alone (ADR-0040 section 10). A review carries its open
-    findings, each printable ASCII (ADR-0036). The total is the session's bound
-    attempts (ADR-0051)."""
+    findings, each printable ASCII (ADR-0036). A red early check before the review goes
+    back like a red verify (ADR-0063). The total is the session's bound attempts
+    (ADR-0051)."""
     impl = as_dict(run.state.get("implementation"))
     total = bound_attempts(as_dict(impl.get("developer")))
     if findings:
         note = RED_REVIEW_NOTE.format(attempt=n + 1, total=total)
         text = "".join(f"- {item}\n" for item in findings)
         return note.encode("ascii") + text.encode("ascii") + b"\n"
-    if not red_table and not red_tests and not red_gates:
+    if not red_table and not red_tests and not red_gates and not red_early:
         log = session_dir(run.sid) / "implementation" / str(n) / "commit.log"
         note = RED_GATE_NOTE.format(attempt=n + 1, total=total)
         with log.open("rb") as handle:
@@ -11137,7 +11231,7 @@ def feedback_of(
             handle.seek(max(0, handle.tell() - FEEDBACK_LIMIT_BYTES))
             output = handle.read()
         return note.encode("ascii") + output + b"\n"
-    items = red_items(red_table, red_tests, red_gates)
+    items = red_items(red_table, red_tests, red_gates, red_early)
     count = f"{len(items)} item" if len(items) == 1 else f"{len(items)} items"
     parts = [
         RED_ITEMS_NOTE.format(
@@ -11149,13 +11243,43 @@ def feedback_of(
         parts.append(RED_TABLE_NOTE.encode("ascii") + text.encode("ascii") + b"\n")
     gates = as_dict(run.state.get("gates"))
     records = as_dict(gates.get("self_tests"))
+    early_records = as_dict(as_dict(gates.get("early_check")).get("tests"))
     entries = {test.name: test for test in run.self_tests}
     logs = red_test_logs(records, entries, red_tests)
+    early_logs = [
+        (
+            name,
+            as_dict(early_records.get(name)),
+            early_log_name(name, as_dict(early_records.get(name))),
+            verdict_prefix(entries.get(name), name),
+        )
+        for name in red_early
+    ]
     # One share per part that carries a log, each red shard and each red check its own,
     # so the bound holds however many parts there are (ADR-0040 section 10, ADR-0041).
-    share = feedback_share(len(logs) + len(red_gates))
+    share = feedback_share(len(logs) + len(early_logs) + len(red_gates))
     for name in red_gates:
         parts.append(red_check_part(run, name, as_dict(gates.get(name)), share))
+    for label, record, logname, verdict in early_logs:
+        log = session_dir(run.sid) / "gates" / logname
+        if log.exists():
+            fails, left, summary, tail = red_test_part(
+                log, log_offset(record.get("log_offset")), share, verdict
+            )
+        else:
+            fails, left, summary, tail = b"", 0, b"", b""
+        note = RED_EARLY_NOTE.format(
+            name=label, cause=red_test_cause(record), share=share
+        )
+        parts.append(note.encode("ascii"))
+        parts.append(fails)
+        if left:
+            parts.append(RED_SELF_TEST_LEFT_OUT.format(left=left).encode("ascii"))
+        missing = RED_SELF_TEST_NO_SUMMARY.format(verdict=verdict.decode().rstrip())
+        parts.append(summary or missing.encode("ascii"))
+        if tail:
+            parts.append(RED_SELF_TEST_TAIL.encode("ascii") + tail)
+        parts.append(b"\n\n")
     for label, record, logname, verdict in logs:
         log = session_dir(run.sid) / "gates" / logname
         fails, left, summary, tail = red_test_part(
@@ -11176,6 +11300,13 @@ def feedback_of(
     return b"".join(parts)
 
 
+def early_log_name(name: str, record: Mapping[str, object]) -> str:
+    """The gate log filename for an early-check item, rebuilt from its name."""
+    if name in SELF_TEST_SHARDS or name == CANARY_NAME or record.get("groups"):
+        return f"early-test-{name}.log"
+    return f"self-test-{name}.log"
+
+
 def red_test_logs(
     records: Mapping[str, object],
     entries: Mapping[str, SelfTest],
@@ -11189,39 +11320,51 @@ def red_test_logs(
         record = as_dict(records.get(name))
         verdict = verdict_prefix(entries.get(name), name)
         shards = [as_dict(item) for item in as_list(record.get("shards"))]
-        numbered = []
+        numbered: list[tuple[int, int, dict[str, object]]] = []
         for item in shards:
-            first = str(item.get("shard")).partition("/")[0]
-            if first.isdigit() and 0 < int(first) <= len(shards):
-                numbered.append((int(first), item))
-        red = [(k, item) for k, item in numbered if item.get("status") != "green"]
+            first, _, total_s = str(item.get("shard")).partition("/")
+            bound = int(total_s) if total_s.isdigit() else len(shards)
+            if first.isdigit() and 0 < int(first) <= bound:
+                numbered.append((int(first), bound, item))
+        red = [
+            (k, bound, item)
+            for k, bound, item in numbered
+            if item.get("status") != "green"
+        ]
         if not numbered:
             found.append((name, record, f"self-test-{name}.log", verdict))
         elif not red:
             # Every shard green but the sum under the baseline: the record says so.
-            found.append((name, record, f"self-test-{name}-shard-1.log", verdict))
+            first_k = numbered[0][0]
+            found.append(
+                (name, record, f"self-test-{name}-shard-{first_k}.log", verdict)
+            )
         else:
             found.extend(
                 (
-                    f"{name} shard {k}/{len(shards)}",
+                    f"{name} shard {k}/{bound}",
                     {**item, "summed_baseline": record.get("baseline")},
                     f"self-test-{name}-shard-{k}.log",
                     verdict,
                 )
-                for k, item in red
+                for k, bound, item in red
             )
     return found
 
 
 def red_items(
-    red_table: Sequence[str], red_tests: Sequence[str], red_gates: Sequence[str] = ()
+    red_table: Sequence[str],
+    red_tests: Sequence[str],
+    red_gates: Sequence[str] = (),
+    red_early: Sequence[str] = (),
 ) -> list[str]:
     """Each red item of a gate run after the commit, the table first, then a red make
-    verify or make security, then each self-test, as the feedback's first note names
-    them."""
+    verify or make security, then each red early check or self-test, as the feedback's
+    first note names them."""
     table = ["the [[self_tests]] table"] if red_table else []
     gates = [f"make {name}" for name in red_gates]
-    return table + gates + [f"the self-test {name}" for name in red_tests]
+    early = [f"early check {name}" for name in red_early]
+    return table + gates + early + [f"the self-test {name}" for name in red_tests]
 
 
 def red_check_gates(state: Mapping[str, object]) -> list[str]:
@@ -11300,14 +11443,34 @@ def red_test_cause(record: Mapping[str, object]) -> str:
             f"its record has {ran} and {counted}, and green needs exit 0 and a last "
             f"OK line that names exactly: {names}"
         )
+    groups = record.get("groups")
+    if isinstance(groups, list):
+        expected = record.get("expected_count")
+        glist = ",".join(ascii(str(item))[1:-1] for item in groups)
+        return (
+            f"its record has {ran} and {counted}, and for groups {glist} it needs "
+            f"exit 0 and a `GROUPS {glist} - N/N` line with N equal to {ascii(expected)}"
+        )
     shard = record.get("shard")
     if isinstance(shard, str):
+        expected = record.get("expected_count")
+        if isinstance(expected, int) and not isinstance(expected, bool):
+            return (
+                f"its record has {ran} and {counted}, and as part {printable(shard)} "
+                f"it needs exit 0 and an `OK - N/N` line with N equal to {expected}"
+            )
         # A shard has no baseline of its own: the shards' counts are summed (ADR-0041).
         summed = record.get("summed_baseline")
         return (
             f"its record has {ran} and {counted}, and as shard {printable(shard)} it "
             "needs exit 0 and its own `OK - N/N` line, and the shards' counts together "
             f"need {ascii(summed)} or more"
+        )
+    expected = record.get("expected_count")
+    if isinstance(expected, int) and not isinstance(expected, bool):
+        return (
+            f"its record has {ran} and {counted}, and green needs exit 0 and "
+            f"{expected} cases across the selected parts"
         )
     baseline = record.get("baseline")
     return (
@@ -11421,7 +11584,13 @@ def run_gate(
 
 
 def run_in_gate_profile(
-    run: DeveloperRun, label: str, command: Sequence[str], log: Path, timeout: int
+    run: DeveloperRun,
+    label: str,
+    command: Sequence[str],
+    log: Path,
+    timeout: int,
+    *,
+    usage: list[float] | None = None,
 ) -> int | None:
     overlay = os.path.join(run.keep, run.sid, f"gate-{label}")
     upper = os.path.join(overlay, "upper")
@@ -11434,6 +11603,7 @@ def run_in_gate_profile(
             log,
             {"PATH": os.environ.get("PATH", os.defpath), "HOME": run.home},
             timeout,
+            usage=usage,
         )
     finally:
         remove_tree(overlay)
@@ -11461,16 +11631,27 @@ def mark_running(run: DeveloperRun, records: JsonObject, name: str) -> None:
 @dataclass(frozen=True)
 class TestRun:
     """One self-test body a pass runs: the whole self-test, or shard `shard` of
-    `shards`, with what the runner adds to its argv (ADR-0029, ADR-0041)."""
+    `shards`, with what the runner adds to its argv (ADR-0029, ADR-0041, ADR-0063)."""
 
     test: SelfTest
     only: tuple[str, ...] = ()
     jobs: int = 0
     shard: int = 0
     shards: int = 0
+    parts: tuple[tuple[str, tuple[int, ...]], ...] = ()
+    groups: tuple[str, ...] = ()
+    allow_file: str = ""
+    expected_count: int | None = None
+    early: bool = False
 
     @property
     def log_name(self) -> str:
+        if self.early and (
+            self.groups
+            or self.test.name == CANARY_NAME
+            or self.test.name in SELF_TEST_SHARDS
+        ):
+            return f"early-test-{self.test.name}"
         suffix = f"-shard-{self.shard}" if self.shards else ""
         return f"self-test-{self.test.name}{suffix}"
 
@@ -11483,25 +11664,54 @@ class TestRun:
     @property
     def extra(self) -> list[str]:
         words = ["--only", ",".join(self.only)] if self.only else []
+        for name, nums in self.parts:
+            words += ["--parts", f"{name}={','.join(str(i) for i in nums)}"]
+        if self.groups:
+            words += ["--groups", ",".join(self.groups)]
         if self.jobs:
             words += ["--jobs", str(self.jobs)]
+        if self.allow_file:
+            words += ["--allow-file", self.allow_file]
         if self.shards:
             words += ["--shard", f"{self.shard}/{self.shards}"]
         return words
 
 
-def test_runs(test: SelfTest, only: Sequence[str], width: int) -> list[TestRun]:
+def test_runs(
+    test: SelfTest,
+    only: Sequence[str],
+    width: int,
+    *,
+    parts: Sequence[int] = (),
+    canary_parts: Sequence[tuple[str, tuple[int, ...]]] = (),
+    allow_file: str = "",
+    part_counts: Mapping[int, int] | None = None,
+) -> list[TestRun]:
     """The bodies of one selected self-test: its shards, side by side, where
-    SELF_TEST_SHARDS names it, and the canary told how many of its own to run at once,
-    so the pass never has more than PEAK_TEST_BODIES running (ADR-0041)."""
+    SELF_TEST_SHARDS names it, and the canary told how many of its own to run at once
+    and where its borrowing allowance lives, so the pass never has more than
+    PEAK_TEST_BODIES running (ADR-0041, ADR-0063)."""
     jobs = max(1, PEAK_TEST_BODIES - (width - 1)) if test.name == CANARY_NAME else 0
+    allow = allow_file if test.name == CANARY_NAME else ""
+    c_parts = tuple(canary_parts) if test.name == CANARY_NAME else ()
     count = SELF_TEST_SHARDS.get(test.name, 0)
     if count > 1:
+        chosen = tuple(parts) if parts else tuple(range(1, count + 1))
+        subset = bool(parts) and len(chosen) < count
         return [
-            TestRun(test, tuple(only), jobs, shard, count)
-            for shard in range(1, count + 1)
+            TestRun(
+                test,
+                tuple(only),
+                jobs,
+                shard,
+                count,
+                expected_count=(
+                    part_counts.get(shard) if subset and part_counts else None
+                ),
+            )
+            for shard in chosen
         ]
-    return [TestRun(test, tuple(only), jobs)]
+    return [TestRun(test, tuple(only), jobs, parts=c_parts, allow_file=allow)]
 
 
 def run_self_test(
@@ -11514,13 +11724,16 @@ def run_self_test(
     exit 0 and its last line an OK naming exactly that set (ADR-0029). The log is only
     appended to, so the record keeps where this run's output starts (ADR-0040). A shard
     (whole=False) needs exit 0 and its own OK line; its count joins the others' against
-    the one baseline. Each body has its own log and, on the host, its own TMPDIR, which
-    goes when it ends (ADR-0041). Run on a worker thread: it writes no state."""
+    the one baseline, or matches its exact PLAN share on a part subset (ADR-0063). Each
+    body has its own log and, on the host, its own TMPDIR, which goes when it ends
+    (ADR-0041). Run on a worker thread: it writes no state."""
     log = session_dir(run.sid) / "gates" / f"{item.log_name}.log"
     sandboxed = item.test.profile == "gate" and run.level == "overlay"
 
-    def gate(command: list[str], label: str, timeout: int) -> int | None:
-        return run_in_gate_profile(run, label, command, log, timeout)
+    def gate(
+        command: list[str], label: str, timeout: int, usage: list[float]
+    ) -> int | None:
+        return run_in_gate_profile(run, label, command, log, timeout, usage=usage)
 
     return run_body(item, log, run.home, gate if sandboxed else None, whole=whole)
 
@@ -11529,7 +11742,7 @@ def run_body(
     item: TestRun,
     log: Path,
     home: str,
-    gate: Callable[[list[str], str, int], int | None] | None,
+    gate: Callable[[list[str], str, int, list[float]], int | None] | None,
     *,
     whole: bool,
     cancel: threading.Event | None = None,
@@ -11543,11 +11756,12 @@ def run_body(
         offset = 0
     argv = [expand_word(word, home) for word in test.argv] + item.extra
     began = time.monotonic()
+    usage: list[float] = []
     sandboxed = gate is not None
     if gate is not None:
         pairs = [f"{key}={value}" for key, value in test.env]
         command = ["env", *pairs, *argv] if pairs else argv
-        code = gate(command, item.log_name, test.timeout_s)
+        code = gate(command, item.log_name, test.timeout_s, usage)
     else:
         scratch = tempfile.mkdtemp(
             prefix=f"prism-{item.log_name}.", dir=os.environ.get("TMPDIR") or None
@@ -11591,6 +11805,7 @@ def run_body(
                 pass_fds=(held_fd,),
                 on_start=record_lock,
                 cancel=cancel,
+                usage=usage,
             )
         finally:
             try:
@@ -11602,6 +11817,7 @@ def run_body(
                     with contextlib.suppress(OSError):
                         os.close(lock_fd)
     seconds = round(time.monotonic() - began)
+    cpu_seconds = round(usage[0], 2) if usage else 0.0
     count: int | None = None
     # Only this run's output decides it: an earlier run's OK line is before offset, so a
     # run that prints none of its own is never green from it (ADR-0040 section 10).
@@ -11612,37 +11828,89 @@ def run_body(
     if only:
         last = (tail.rstrip("\n").rsplit("\n", 1) or [""])[-1]
         match = CANARY_OK_RE.fullmatch(last)
+        scope_ok = False
         if (
             match
             and match.group(1) == match.group(2)
             and match.group(3) == " ".join(only)
         ):
+            if item.parts:
+                want_parts = " ".join(
+                    f"{name}={','.join(str(p) for p in nums)}"
+                    for name, nums in item.parts
+                )
+                scope_ok = match.group(4) == "parts" and match.group(5) == want_parts
+            elif item.groups:
+                scope_ok = match.group(4) == "groups" and match.group(5) == ",".join(
+                    item.groups
+                )
+            else:
+                scope_ok = match.group(4) is None
+        if match and scope_ok:
             count = int(match.group(1))
         green = code == 0 and count is not None
         record = gate_record(code, seconds, "host", green=green)
         record["count"] = count
         record["scoped"] = list(only)
+        if item.parts:
+            record["parts"] = {name: list(nums) for name, nums in item.parts}
+        if item.groups:
+            record["groups"] = list(item.groups)
         record["log_offset"] = offset
+        record["cpu_seconds"] = cpu_seconds
+        return record
+    if item.groups:
+        gfound = GROUPS_OK_RE.findall(tail)
+        if (
+            gfound
+            and gfound[-1][0] == ",".join(item.groups)
+            and gfound[-1][1] == gfound[-1][2]
+        ):
+            count = int(gfound[-1][1])
+        green = (
+            code == 0
+            and count is not None
+            and (item.expected_count is None or count == item.expected_count)
+        )
+        record = gate_record(
+            code, seconds, "gate" if sandboxed else "host", green=green
+        )
+        record["count"] = count
+        record["groups"] = list(item.groups)
+        if item.expected_count is not None:
+            record["expected_count"] = item.expected_count
+        record["log_offset"] = offset
+        record["cpu_seconds"] = cpu_seconds
         return record
     found = SELF_TEST_OK_RE.findall(tail)
     if found and found[-1][0] == found[-1][1]:
         count = int(found[-1][0])
-    floor = test.baseline if whole else 0
-    green = code == 0 and count is not None and count >= floor
+    if item.expected_count is not None:
+        green = code == 0 and count is not None and count == item.expected_count
+    else:
+        floor = test.baseline if whole else 0
+        green = code == 0 and count is not None and count >= floor
     record = gate_record(code, seconds, "gate" if sandboxed else "host", green=green)
     record["count"] = count
     if whole:
         record["baseline"] = test.baseline
+    if item.expected_count is not None:
+        record["expected_count"] = item.expected_count
     record["log_offset"] = offset
+    record["cpu_seconds"] = cpu_seconds
     return record
 
 
 def shard_record(
-    test: SelfTest, parts: Sequence[tuple[TestRun, JsonObject]]
+    test: SelfTest,
+    parts: Sequence[tuple[TestRun, JsonObject]],
+    *,
+    subset: bool = False,
 ) -> JsonObject:
     """One record for a sharded self-test: green only when every shard exited 0 with its
-    own OK line and their counts sum to its baseline or more. Its seconds are the
-    longest shard's, since they ran side by side (ADR-0041)."""
+    own OK line and their counts sum to its baseline or more, or on a part subset when
+    each part's count matches its exact PLAN share. Its seconds are the longest shard's,
+    since they ran side by side (ADR-0041, ADR-0063)."""
     ordered = sorted(parts, key=lambda part: part[0].shard)
     counts = [record.get("count") for _, record in ordered]
     total = (
@@ -11651,7 +11919,23 @@ def shard_record(
         else None
     )
     every = all(record.get("status") == "green" for _, record in ordered)
-    green = every and total is not None and total >= test.baseline
+    if subset:
+        expected_list = [item.expected_count for item, _ in ordered]
+        expected_ok = all(
+            isinstance(exp, int) and record.get("count") == exp
+            for exp, (_, record) in zip(expected_list, ordered, strict=True)
+        )
+        expected_total = (
+            sum(exp for exp in expected_list if isinstance(exp, int))
+            if all(isinstance(exp, int) for exp in expected_list)
+            else None
+        )
+        green = (
+            every and total is not None and expected_ok and expected_total is not None
+        )
+    else:
+        expected_total = None
+        green = every and total is not None and total >= test.baseline
     codes = [record.get("exit") for _, record in ordered]
     code = next((value for value in codes if value != 0), 0)
     seconds = max(int(str(record.get("seconds") or 0)) for _, record in ordered)
@@ -11660,7 +11944,12 @@ def shard_record(
         code if isinstance(code, int) else None, seconds, profile, green=green
     )
     record["count"] = total
-    record["baseline"] = test.baseline
+    if subset:
+        record["parts"] = [item.shard for item, _ in ordered]
+        if expected_total is not None:
+            record["expected_count"] = expected_total
+    else:
+        record["baseline"] = test.baseline
     record["log_offset"] = ordered[0][1].get("log_offset")
     record["shards"] = [
         {
@@ -11668,7 +11957,15 @@ def shard_record(
             "log": f"{item.log_name}.log",
             **{
                 key: part.get(key)
-                for key in ("status", "exit", "seconds", "count", "log_offset")
+                for key in (
+                    "status",
+                    "exit",
+                    "seconds",
+                    "count",
+                    "expected_count",
+                    "log_offset",
+                )
+                if key in part
             },
         }
         for item, part in ordered
@@ -11688,6 +11985,8 @@ def precreate_gate_logs(run: DeveloperRun, tests: Sequence[SelfTest]) -> None:
     names = ["verify", "security", "secrets-history", "deploy", "graph-refresh"]
     for test in tests:
         names.extend(item.log_name for item in test_runs(test, (), 1))
+        if test.name in SELF_TEST_SHARDS or test.name == CANARY_NAME:
+            names.append(f"early-test-{test.name}")
     for name in names:
         path = gates / f"{name}.log"
         if not path.exists():
@@ -11706,7 +12005,7 @@ def server_gate_problem(run: DeveloperRun) -> str | None:
 
 @dataclass(frozen=True)
 class Selection:
-    """Which self-tests a change runs, and why (ADR-0027)."""
+    """Which self-tests a change runs, and why (ADR-0027, ADR-0063)."""
 
     run_all: bool
     reason: str
@@ -11716,9 +12015,22 @@ class Selection:
     skipped: Mapping[str, str]
     # The host self-tests the scoped canary measures, or empty for none (ADR-0029).
     scoped: tuple[str, ...] = ()
+    # Part subsets for sharded self-tests when only group-body hunks changed (ADR-0063).
+    parts: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
+    # Part subsets the scoped canary watches when rework diverges from `parts`; None
+    # means the scoped canary matches `parts` (ADR-0063).
+    canary_parts: Mapping[str, tuple[int, ...]] | None = None
+
+    def parts_for_canary(self) -> Mapping[str, tuple[int, ...]]:
+        """Part subsets the scoped canary watches, or empty for a full canary."""
+        if not self.scoped:
+            return {}
+        if self.canary_parts is not None:
+            return self.canary_parts
+        return {name: nums for name, nums in self.parts.items() if name in self.scoped}
 
     def record(self) -> JsonObject:
-        return {
+        out: JsonObject = {
             "all": self.run_all,
             "reason": self.reason,
             "source": self.source,
@@ -11727,6 +12039,551 @@ class Selection:
             "not_selected": sorted(self.skipped),
             "scoped": list(self.scoped),
         }
+        if self.parts:
+            out["parts"] = {name: list(nums) for name, nums in self.parts.items()}
+        default_cp = (
+            {name: nums for name, nums in self.parts.items() if name in self.scoped}
+            if self.scoped
+            else {}
+        )
+        cp = self.parts_for_canary()
+        if cp != default_cp:
+            out["canary_parts"] = {name: list(nums) for name, nums in cp.items()}
+        return out
+
+
+@dataclass(frozen=True)
+class GroupCut:
+    gid: str
+    part: int
+    parts: int
+    cases: int
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class FuncSpan:
+    name: str
+    group: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class ScriptCut:
+    parts: int
+    groups: tuple[GroupCut, ...]
+    funcs: tuple[FuncSpan, ...]
+    shared: frozenset[str]
+
+    def part_cases(self, part: int) -> int:
+        total = sum(g.cases for g in self.groups if g.part == part)
+        return total + (1 if part == self.parts else 0)
+
+    def group_cases(self, gids: Sequence[str]) -> int:
+        by_id = {g.gid: g.cases for g in self.groups}
+        return sum(by_id[gid] for gid in gids if gid in by_id)
+
+
+@dataclass(frozen=True)
+class Hunk:
+    new_start: int
+    new_count: int
+    removed: tuple[str, ...]
+    added: tuple[str, ...]
+
+
+CUT_GROUP_RE = re.compile(
+    r"^group ([0-9][0-9]|guard) part ([1-9])/([1-9]) cases (\d+) lines (\d+)-(\d+)$"
+)
+CUT_FUNC_RE = re.compile(
+    r"^func ([A-Za-z_][A-Za-z0-9_]*) group ([0-9][0-9]|guard|preamble) lines (\d+)-(\d+)$"
+)
+DIFF_HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+CUT_HEAD_RE = re.compile(r"^# --- ([0-9][0-9]|guard)[ :]")
+CUT_DEF_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\) *\{")
+
+
+def parse_cut(text: str, n: int) -> ScriptCut | None:
+    """Parse `agent-run-gate-test.sh --print-cut N` output; None on any format error."""
+    groups: list[GroupCut] = []
+    funcs: list[FuncSpan] = []
+    shared: set[str] = set()
+    for line in text.splitlines():
+        if not line:
+            continue
+        gm = CUT_GROUP_RE.fullmatch(line)
+        if gm:
+            part, parts = int(gm.group(2)), int(gm.group(3))
+            start, end = int(gm.group(5)), int(gm.group(6))
+            if parts != n or not 1 <= part <= n or start < 1 or end < start:
+                return None
+            groups.append(
+                GroupCut(gm.group(1), part, parts, int(gm.group(4)), start, end)
+            )
+            continue
+        fm = CUT_FUNC_RE.fullmatch(line)
+        if fm:
+            start, end = int(fm.group(3)), int(fm.group(4))
+            if start < 1 or end < start:
+                return None
+            funcs.append(FuncSpan(fm.group(1), fm.group(2), start, end))
+            continue
+        if line.startswith("shared "):
+            shared.update(line.split()[1:])
+            continue
+        return None
+    if not groups:
+        return None
+    return ScriptCut(n, tuple(groups), tuple(funcs), frozenset(shared))
+
+
+CUT_PLAN_RE = re.compile(r'^PLAN="([^"]*)"$', re.MULTILINE)
+CUT_WEIGHTS_RE = re.compile(r'^GROUP_SECONDS="([^"]*)"$', re.MULTILINE)
+CUT_STATE_RE = re.compile(r'^SHARD_STATE="([^"]*)"$', re.MULTILINE)
+CUT_PLAN_TOK_RE = re.compile(r"([0-9][0-9]|guard):([1-9][0-9]*)")
+CUT_WEIGHT_VAL_RE = re.compile(r"[1-9][0-9]{0,5}")
+CUT_HEREDOC_TAIL_RE = re.compile(
+    r"(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'"
+    r"|\"([A-Za-z_][A-Za-z0-9_]*)\""
+    r"|\\?([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
+def _heredoc_tag(line: str) -> tuple[str, bool] | None:
+    """First unquoted <<[-]TAG on a shell line, ignoring <<< and # comments."""
+    quote = ""
+    i = 0
+    length = len(line)
+    while i < length:
+        ch = line[i]
+        if quote == "" and ch == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            return None
+        if ch == "\\" and quote != "'" and i + 1 < length:
+            i += 2
+            continue
+        if quote == "" and ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if quote != "" and ch == quote:
+            quote = ""
+            i += 1
+            continue
+        if (
+            quote == ""
+            and line[i : i + 2] == "<<"
+            and (i == 0 or line[i - 1] != "<")
+            and line[i : i + 3] != "<<<"
+        ):
+            match = CUT_HEREDOC_TAIL_RE.match(line[i + 2 :])
+            if match:
+                tag = match.group(2) or match.group(3) or match.group(4)
+                if tag:
+                    return tag, match.group(1) == "-"
+        i += 1
+    return None
+
+
+def _shard_partition(
+    plan_tokens: Sequence[tuple[str, int]], weights: Mapping[str, int], n: int
+) -> dict[str, int]:
+    """Same contiguous min-makespan partition as shard_groups in agent-run-gate-test.sh."""
+    if not plan_tokens or not 1 <= n <= 9:
+        return {}
+    ids = [gid for gid, _ in plan_tokens]
+    ws = [weights.get(gid, 1) for gid in ids]
+    lo = max(1, max(ws))
+    hi = sum(ws)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        part, total = 1, 0
+        for weight in ws:
+            if total + weight > mid:
+                part += 1
+                total = 0
+            total += weight
+        if part <= n:
+            hi = mid
+        else:
+            lo = mid + 1
+    part_of: dict[str, int] = {}
+    part, total = 1, 0
+    for idx, gid in enumerate(ids):
+        weight = ws[idx]
+        if (
+            total > 0
+            and part < n
+            and (total + weight > lo or len(ids) - idx <= n - part)
+        ):
+            part += 1
+            total = 0
+        total += weight
+        part_of[gid] = part
+    return part_of
+
+
+def compute_script_cut(text: str, n: int) -> ScriptCut | None:
+    """Compute the N-part cut, group line ranges, and all top-level function spans
+    (preamble and case-body, heredoc-aware) purely in Python without executing the
+    developer-editable script (ADR-0063)."""
+    if not 1 <= n <= 9:
+        return None
+    plan_m = CUT_PLAN_RE.search(text)
+    if not plan_m:
+        return None
+    plan_tokens: list[tuple[str, int]] = []
+    cases_of: dict[str, int] = {}
+    for tok in plan_m.group(1).split():
+        tm = CUT_PLAN_TOK_RE.fullmatch(tok)
+        if not tm:
+            return None
+        gid, cnt = tm.group(1), int(tm.group(2))
+        plan_tokens.append((gid, cnt))
+        cases_of[gid] = cnt
+    weights: dict[str, int] = {}
+    weights_m = CUT_WEIGHTS_RE.search(text)
+    if weights_m:
+        for tok in weights_m.group(1).split():
+            gid, sep, raw = tok.partition(":")
+            if sep and CUT_WEIGHT_VAL_RE.fullmatch(raw):
+                weights[gid] = int(raw)
+    state_m = CUT_STATE_RE.search(text)
+    shared = frozenset([*(state_m.group(1).split() if state_m else ()), "19"])
+    part_of = _shard_partition(plan_tokens, weights, n)
+    if not part_of:
+        return None
+    groups: list[GroupCut] = []
+    funcs: list[FuncSpan] = []
+    heredoc: tuple[str, bool] | None = None
+    in_cases = False
+    cur_group = ""
+    gstart = 0
+    infn = False
+    fname = ""
+    fstart = 0
+    fgroup = "preamble"
+
+    def flush_group(end_line: int) -> None:
+        nonlocal cur_group
+        if cur_group and cur_group in part_of and gstart <= end_line:
+            groups.append(
+                GroupCut(
+                    cur_group,
+                    part_of[cur_group],
+                    n,
+                    cases_of[cur_group],
+                    gstart,
+                    end_line,
+                )
+            )
+        cur_group = ""
+
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        if heredoc is not None:
+            tag, strip_tabs = heredoc
+            if (raw.lstrip("\t") if strip_tabs else raw) == tag:
+                heredoc = None
+            continue
+        if raw == "# BEGIN cases":
+            in_cases = True
+            cur_group = ""
+            infn = False
+            continue
+        if raw == "# END cases":
+            flush_group(lineno - 1)
+            in_cases = False
+            break
+        if in_cases:
+            hm = CUT_HEAD_RE.match(raw)
+            if hm:
+                flush_group(lineno - 1)
+                cur_group = hm.group(1)
+                gstart = lineno
+                infn = False
+                continue
+            if raw == "BODY_ENDED=1":
+                flush_group(lineno - 1)
+                continue
+        if infn:
+            if raw == "}":
+                funcs.append(FuncSpan(fname, fgroup, fstart, lineno))
+                infn = False
+        else:
+            dm = CUT_DEF_RE.match(raw)
+            if dm:
+                fname = dm.group(1)
+                fgroup = cur_group if (in_cases and cur_group) else "preamble"
+                if re.search(r"\}[ \t]*$", raw):
+                    funcs.append(FuncSpan(fname, fgroup, lineno, lineno))
+                else:
+                    fstart = lineno
+                    infn = True
+        heredoc = _heredoc_tag(raw)
+    if not groups:
+        return None
+    return ScriptCut(n, tuple(groups), tuple(funcs), shared)
+
+
+def read_script_cut(n: int, script_bytes: bytes | None = None) -> ScriptCut | None:
+    """Read and parse `agent-run-gate-test.sh`'s N-part cut in Python without executing
+    the script. Fails closed (None) on any read or parse error (ADR-0063)."""
+    try:
+        if script_bytes is not None:
+            text = script_bytes.decode("utf-8", "replace")
+        else:
+            script = ROOT / AGENT_RUN_TEST_REL
+            if not script.is_file():
+                return None
+            text = script.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return compute_script_cut(text, n)
+
+
+def parse_diff_u0(raw: bytes) -> list[Hunk] | None:
+    """Parse `git diff -U0 --no-renames` for one file into Hunks; None if empty/binary."""
+    text = raw.decode("utf-8", "replace")
+    if "Binary files " in text or "GIT binary patch" in text:
+        return None
+    hunks: list[Hunk] = []
+    cur_start: int | None = None
+    cur_count = 0
+    removed: list[str] = []
+    added: list[str] = []
+    for line in text.splitlines():
+        hm = DIFF_HUNK_RE.match(line)
+        if hm:
+            if cur_start is not None:
+                hunks.append(Hunk(cur_start, cur_count, tuple(removed), tuple(added)))
+            cur_start = int(hm.group(1))
+            cur_count = int(hm.group(2)) if hm.group(2) is not None else 1
+            removed, added = [], []
+        elif cur_start is not None:
+            if line.startswith("-") and not line.startswith("--- "):
+                removed.append(line[1:])
+            elif line.startswith("+") and not line.startswith("+++ "):
+                added.append(line[1:])
+    if cur_start is not None:
+        hunks.append(Hunk(cur_start, cur_count, tuple(removed), tuple(added)))
+    return hunks or None
+
+
+def parts_for_hunks(
+    cut: ScriptCut, hunks: Sequence[Hunk]
+) -> tuple[tuple[int, ...], tuple[str, ...]] | None:
+    """Map diff hunks of agent-run-gate-test.sh onto part numbers. Returns (parts, groups)
+    only when every hunk lies strictly inside non-shared group bodies and outside every
+    function definition, preamble, PLAN and GROUP_SECONDS; otherwise None (run all)."""
+    if not hunks:
+        return None
+    picked_groups: set[str] = set()
+    picked_parts: set[int] = set()
+    for hunk in hunks:
+        for line in (*hunk.removed, *hunk.added):
+            if (
+                CUT_HEAD_RE.match(line)
+                or CUT_DEF_RE.match(line)
+                or line.startswith(("PLAN=", "GROUP_SECONDS=", "SHARD_STATE="))
+            ):
+                return None
+        if hunk.new_count > 0:
+            ranges = [(hunk.new_start, hunk.new_start + hunk.new_count - 1)]
+        else:
+            if hunk.new_start < 1:
+                return None
+            # A pure deletion counts against the ranges on both sides of it (ADR-0063).
+            ranges = [
+                (hunk.new_start, hunk.new_start),
+                (hunk.new_start + 1, hunk.new_start + 1),
+            ]
+        for lo, hi in ranges:
+            if any(f.start <= hi and lo <= f.end for f in cut.funcs):
+                return None
+            # Every line in [lo, hi] must fall inside a non-shared group body.
+            cursor = lo
+            for group in cut.groups:
+                if group.end < cursor:
+                    continue
+                if group.start > cursor:
+                    return None
+                if group.gid in cut.shared:
+                    return None
+                picked_groups.add(group.gid)
+                picked_parts.add(group.part)
+                if group.end >= hi:
+                    cursor = hi + 1
+                    break
+                cursor = group.end + 1
+            if cursor <= hi:
+                return None
+    if not picked_parts or len(picked_parts) >= cut.parts:
+        return None
+    ordered_groups = tuple(g.gid for g in cut.groups if g.gid in picked_groups)
+    return tuple(sorted(picked_parts)), ordered_groups
+
+
+def early_groups_for_hunks(
+    cut: ScriptCut, script_text: str, hunks: Sequence[Hunk]
+) -> tuple[str, ...]:
+    """Groups of agent-run-gate-test.sh whose bodies changed, plus each group that names
+    a changed function (ADR-0063)."""
+    if not hunks:
+        return ()
+    picked: set[str] = set()
+    changed_funcs: set[str] = set()
+    for hunk in hunks:
+        for line in hunk.removed:
+            dm = CUT_DEF_RE.match(line)
+            if dm:
+                changed_funcs.add(dm.group(1))
+        if hunk.new_count > 0:
+            ranges = [(hunk.new_start, hunk.new_start + hunk.new_count - 1)]
+        else:
+            ranges = [
+                (max(1, hunk.new_start), max(1, hunk.new_start)),
+                (hunk.new_start + 1, hunk.new_start + 1),
+            ]
+        for lo, hi in ranges:
+            for group in cut.groups:
+                if group.start <= hi and lo <= group.end:
+                    picked.add(group.gid)
+            for fn in cut.funcs:
+                if fn.start <= hi and lo <= fn.end:
+                    changed_funcs.add(fn.name)
+    if changed_funcs:
+        lines = script_text.splitlines()
+        func_bodies = [
+            (fn.name, "\n".join(lines[fn.start - 1 : fn.end])) for fn in cut.funcs
+        ]
+        # Transitive callers across all preamble and case-body functions, then every
+        # group whose body names any of them.
+        queue = list(changed_funcs)
+        seen_funcs = set(changed_funcs)
+        while queue:
+            target = queue.pop()
+            pat = re.compile(rf"\b{re.escape(target)}\b")
+            for caller, body in func_bodies:
+                if caller not in seen_funcs and pat.search(body):
+                    seen_funcs.add(caller)
+                    queue.append(caller)
+        if seen_funcs:
+            call_re = re.compile(
+                r"\b(?:"
+                + "|".join(
+                    re.escape(n) for n in sorted(seen_funcs, key=len, reverse=True)
+                )
+                + r")\b"
+            )
+            for group in cut.groups:
+                body = "\n".join(lines[group.start - 1 : group.end])
+                if call_re.search(body):
+                    picked.add(group.gid)
+    return tuple(g.gid for g in cut.groups if g.gid in picked)
+
+
+def _agent_run_diff_and_bytes(
+    start: str, commit: str
+) -> tuple[bytes | None, bytes | None]:
+    """Unified -U0 diff for agent-run-gate-test.sh and commit bytes (None = worktree)."""
+    try:
+        dirty = bool(
+            git_names(
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "HEAD",
+                "--",
+                AGENT_RUN_TEST_REL,
+            )
+        )
+        head_oid = git_output("rev-parse", "HEAD").decode().strip()
+        commit_oid = git_output("rev-parse", f"{commit}^{{commit}}").decode().strip()
+        if dirty:
+            if commit_oid != head_oid:
+                return None, None
+            diff_raw = git_output(
+                "diff", "-U0", "--no-renames", start, "--", AGENT_RUN_TEST_REL
+            )
+            return diff_raw, None
+        diff_raw = git_output(
+            "diff", "-U0", "--no-renames", start, commit, "--", AGENT_RUN_TEST_REL
+        )
+        script_bytes = (
+            None
+            if commit_oid == head_oid
+            else git_output("show", f"{commit_oid}:{AGENT_RUN_TEST_REL}")
+        )
+        return diff_raw, script_bytes
+    except (SnapshotFailed, OSError):
+        return None, None
+
+
+def narrow_agent_run_selection(
+    tests: Sequence[SelfTest],
+    selection: Selection,
+    changed: Sequence[str],
+    diff_raw: bytes | None,
+    script_bytes: bytes | None = None,
+) -> Selection:
+    """Narrow agent-run to only the parts owning changed group bodies when
+    agent-run-gate-test.sh is the sole reason agent-run was selected (ADR-0063)."""
+    n = SELF_TEST_SHARDS.get(AGENT_RUN_TEST_NAME, 0)
+    if (
+        selection.run_all
+        or n <= 1
+        or AGENT_RUN_TEST_NAME not in selection.chosen
+        or AGENT_RUN_TEST_REL not in changed
+        or diff_raw is None
+    ):
+        return selection
+    ar_test = next((t for t in tests if t.name == AGENT_RUN_TEST_NAME), None)
+    if ar_test is None:
+        return selection
+    # Any covers match or any other mapped file selecting agent-run needs all parts.
+    if any(cover_matches(path, entry) for path in changed for entry in ar_test.covers):
+        return selection
+    rows, problem = load_map(tests)
+    if problem:
+        return selection
+    if any(
+        path != AGENT_RUN_TEST_REL
+        and path.startswith(MAPPED_DIR)
+        and AGENT_RUN_TEST_NAME in rows.get(path, ())
+        for path in changed
+    ):
+        return selection
+    hunks = parse_diff_u0(diff_raw)
+    if hunks is None:
+        return selection
+    cut = read_script_cut(n, script_bytes)
+    if cut is None:
+        return selection
+    found = parts_for_hunks(cut, hunks)
+    if found is None:
+        return selection
+    picked_parts, picked_groups = found
+    gword = "group" if len(picked_groups) == 1 else "groups"
+    pword = "part" if len(picked_parts) == 1 else "parts"
+    chosen = dict(selection.chosen)
+    chosen[AGENT_RUN_TEST_NAME] = (
+        f"{AGENT_RUN_TEST_REL} hunks touch only {gword} {', '.join(picked_groups)} "
+        f"({pword} {', '.join(f'{p}/{n}' for p in picked_parts)})"
+    )
+    parts = dict(selection.parts)
+    parts[AGENT_RUN_TEST_NAME] = picked_parts
+    return Selection(
+        selection.run_all,
+        selection.reason,
+        selection.source,
+        selection.changed,
+        chosen,
+        selection.skipped,
+        selection.scoped,
+        parts,
+    )
 
 
 def cover_matches(path: str, entry: str) -> bool:
@@ -11899,7 +12756,14 @@ def selection_since(tests: Sequence[SelfTest], prev: str, commit: str) -> Select
         return run_all_selection(
             tests, "could not compute the changed paths: git failed", source, None
         )
-    return select_self_tests(tests, sorted(names), source)
+    changed = sorted(names)
+    selection = select_self_tests(tests, changed, source)
+    if AGENT_RUN_TEST_REL in names and not selection.run_all:
+        diff_raw, script_bytes = _agent_run_diff_and_bytes(prev, commit)
+        selection = narrow_agent_run_selection(
+            tests, selection, changed, diff_raw, script_bytes
+        )
+    return selection
 
 
 def rework_selection(
@@ -11918,14 +12782,25 @@ def rework_selection(
         return own
     chosen: dict[str, str] = {}
     skipped: dict[str, str] = {}
+    parts: dict[str, tuple[int, ...]] = {}
     for test in tests:
         if test.name in own.chosen:
             chosen[test.name] = own.chosen[test.name]
+            by_whole = test.name in whole.chosen and test.name not in green
+            own_p = own.parts.get(test.name)
+            whole_p = whole.parts.get(test.name)
+            if own_p is not None and (not by_whole or whole_p is not None):
+                merged = set(own_p) | (set(whole_p) if by_whole and whole_p else set())
+                total_p = SELF_TEST_SHARDS.get(test.name, 0)
+                if 0 < len(merged) < total_p:
+                    parts[test.name] = tuple(sorted(merged))
         elif test.name in whole.chosen and test.name not in green:
             chosen[test.name] = (
                 f"not yet green, and the whole change selects it: "
                 f"{whole.chosen[test.name]}"
             )
+            if test.name in whole.parts:
+                parts[test.name] = whole.parts[test.name]
         elif test.name in whole.chosen:
             skipped[test.name] = (
                 "green on an earlier attempt, and no later change selects it"
@@ -11935,11 +12810,15 @@ def rework_selection(
                 test.name, "no changed path matches its covers or its map rows"
             )
     scoped: tuple[str, ...] = ()
+    canary_parts: dict[str, tuple[int, ...]] = {}
     if CANARY_NAME in chosen:
         # The canary runs --only a set only when every selection that chose it chose
         # it scoped. One that chose it unscoped needs a full run, which a green --only
         # run cannot stand in for; scoped, it covers what runs now and each set that
-        # chose it (ADR-0041).
+        # chose it (ADR-0041). Likewise, its --parts for a sharded host test is the
+        # union of every contributing selection's parts (running now, own, and whole
+        # when the canary is not yet green), or omitted (all parts) whenever any
+        # contributor needs all parts (ADR-0063).
         by_own = CANARY_NAME in own.chosen
         by_whole = CANARY_NAME in whole.chosen and CANARY_NAME not in green
         full = (by_own and not own.scoped) or (by_whole and not whole.scoped)
@@ -11956,8 +12835,33 @@ def rework_selection(
             if by_whole:
                 names.update(whole.scoped)
             scoped = tuple(test.name for test in tests if test.name in names)
+            for name in scoped:
+                total_p = SELF_TEST_SHARDS.get(name, 0)
+                if total_p <= 1:
+                    continue
+                sources: list[tuple[int, ...] | None] = []
+                if name in chosen:
+                    sources.append(parts.get(name))
+                if by_own and name in own.scoped:
+                    sources.append(own.parts_for_canary().get(name))
+                if by_whole and name in whole.scoped:
+                    sources.append(whole.parts_for_canary().get(name))
+                if sources and all(src is not None for src in sources):
+                    merged = {p for src in sources if src is not None for p in src}
+                    if 0 < len(merged) < total_p:
+                        canary_parts[name] = tuple(sorted(merged))
     reason = "this attempt's change by covers and the map, and what is not yet green"
-    return Selection(False, reason, own.source, own.changed, chosen, skipped, scoped)
+    return Selection(
+        False,
+        reason,
+        own.source,
+        own.changed,
+        chosen,
+        skipped,
+        scoped,
+        parts,
+        canary_parts=canary_parts if CANARY_NAME in chosen else None,
+    )
 
 
 def selection_for_range(
@@ -11977,7 +12881,14 @@ def selection_for_range(
         return run_all_selection(
             tests, "could not compute the changed paths: git failed", source, None
         )
-    return select_self_tests(tests, sorted(names), source)
+    changed = sorted(names)
+    selection = select_self_tests(tests, changed, source)
+    if AGENT_RUN_TEST_REL in names and not selection.run_all:
+        diff_raw, script_bytes = _agent_run_diff_and_bytes(start, commit)
+        selection = narrow_agent_run_selection(
+            tests, selection, changed, diff_raw, script_bytes
+        )
+    return selection
 
 
 def selection_block(selection: Selection) -> bytes:
@@ -11986,7 +12897,8 @@ def selection_block(selection: Selection) -> bytes:
         "",
         "## The self-tests this change runs",
         "",
-        "The runner runs these after the commit. Run the ones you can here: one that "
+        "The runner runs changed self-test scripts and agent-run groups before the "
+        "review, and runs this selection after it. Run the ones you can here: one that "
         "uses bubblewrap cannot nest in this sandbox.",
         "",
     ]
@@ -12003,9 +12915,18 @@ def selection_block(selection: Selection) -> bytes:
 
 
 def test_label(selection: Selection, name: str) -> str:
-    """A self-test's name, and the scoped canary's argument."""
+    """A self-test's name, and the scoped canary's or part-scoped test's arguments."""
     if name == CANARY_NAME and selection.scoped:
-        return f"{name} --only {','.join(selection.scoped)}"
+        label = f"{name} --only {','.join(selection.scoped)}"
+        for pname, pnums in selection.parts_for_canary().items():
+            if pname in selection.scoped:
+                label += f" --parts {pname}={','.join(str(p) for p in pnums)}"
+        return label
+    if name in selection.parts:
+        n = SELF_TEST_SHARDS.get(name, 0)
+        nums = selection.parts[name]
+        noun = "part" if len(nums) == 1 else "parts"
+        return f"{name} ({noun} {', '.join(f'{p}/{n}' for p in nums)})"
     return name
 
 
@@ -13887,10 +14808,11 @@ def review_feedback_lines(record: Mapping[str, object]) -> list[str]:
 def run_gates(run: DeveloperRun) -> None:
     """The gates every commit runs before its review: what the commit did to the table,
     read from git and recorded (ADR-0033), then make verify and make security, as the
-    hook ran them. The review, then one self-test pass, then the tail follow in
-    run_implementation (ADR-0041)."""
+    hook ran them. The early check, the review, then one self-test pass, then the tail
+    follow in run_implementation (ADR-0041, ADR-0063)."""
     gates = as_dict(run.state.get("gates"))
     run.state["gates"] = gates
+    gates.pop("early_check", None)
     start = str(run.state.get("head_start"))
     commit = str(run.impl.get("commit"))
     change = commit_table_change(start, commit, run.table.self_tests)
@@ -13914,12 +14836,227 @@ def run_gates(run: DeveloperRun) -> None:
             save_run(run)
 
 
+def tmp_used_mb() -> float:
+    try:
+        st = os.statvfs(tempfile.gettempdir())
+        return round(((st.f_blocks - st.f_bfree) * st.f_frsize) / (1024 * 1024), 1)
+    except OSError:
+        return 0.0
+
+
+def mem_available_mb() -> float:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return round(int(line.split()[1]) / 1024.0, 1)
+    except (OSError, ValueError, IndexError):
+        return 0.0
+    return 0.0
+
+
+def load_1m() -> float:
+    try:
+        return round(os.getloadavg()[0], 2)
+    except OSError:
+        return 0.0
+
+
+class _ResourceSampler:
+    """Samples /tmp use and MemAvailable every 5 s across a self-test pass (ADR-0063)."""
+
+    def __init__(self) -> None:
+        self.load_start = 0.0
+        self.load_end = 0.0
+        self.tmp_peak_mb = 0.0
+        self.mem_min_mb = 0.0
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def _sample(self) -> None:
+        tmp_mb = tmp_used_mb()
+        mem_mb = mem_available_mb()
+        with self._lock:
+            self.tmp_peak_mb = max(self.tmp_peak_mb, tmp_mb)
+            if self.mem_min_mb == 0.0 or (mem_mb > 0.0 and mem_mb < self.mem_min_mb):
+                self.mem_min_mb = mem_mb
+
+    def _loop(self) -> None:
+        while not self._stop.wait(5.0):
+            self._sample()
+
+    def __enter__(self) -> "_ResourceSampler":
+        self.load_start = load_1m()
+        self._sample()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+        self._sample()
+        self.load_end = load_1m()
+
+    def summary(self, wall_exact: float, total_cpu: float) -> JsonObject:
+        cores = os.cpu_count() or 1
+        util = total_cpu / (max(wall_exact, 0.001) * cores)
+        return {
+            "cpu_seconds": round(total_cpu, 1),
+            "cores": cores,
+            "utilization": round(util, 3),
+            "load_start": self.load_start,
+            "load_end": self.load_end,
+            "tmp_peak_mb": self.tmp_peak_mb,
+            "mem_min_mb": self.mem_min_mb,
+        }
+
+
+def resource_summary_text(timing: Mapping[str, object]) -> str:
+    util = float(str(timing.get("utilization") or 0.0))
+    return (
+        f"{timing.get('cpu_seconds')} s CPU ({round(util * 100)}% of "
+        f"{timing.get('cores')} cores), load {timing.get('load_start')} -> "
+        f"{timing.get('load_end')}, peak /tmp {timing.get('tmp_peak_mb')} MiB, "
+        f"min MemAvailable {timing.get('mem_min_mb')} MiB"
+    )
+
+
+def write_allow(path: Path, value: int, last: list[int]) -> None:
+    if last and last[0] == value:
+        return
+    write_atomic(path, f"{value}\n".encode("ascii"))
+    last[:] = [value]
+
+
+def run_early_check(
+    run: DeveloperRun,
+    base: str,
+    commit: str,
+    prev_red: Mapping[str, Sequence[str]],
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Run changed self-test scripts and changed agent-run groups (plus a scoped canary
+    covering them) on the host right after run_gates and before review_gate (ADR-0063).
+    Returns (red_names, next_prev_red)."""
+    try:
+        changed = git_names("diff", "--name-only", "-z", "--no-renames", base, commit)
+    except (SnapshotFailed, OSError):
+        return [], {}
+    tests_by_name = {t.name: t for t in run.self_tests}
+    items: list[TestRun] = []
+    ar_groups_by_name: dict[str, tuple[str, ...]] = {}
+    for test in run.self_tests:
+        if test.name == CANARY_NAME:
+            continue
+        if missing_requirement(test, run.home):
+            continue
+        script_rel = test.argv[0] if test.argv else ""
+        if test.name == AGENT_RUN_TEST_NAME and script_rel == AGENT_RUN_TEST_REL:
+            if script_rel not in changed and test.name not in prev_red:
+                continue
+            n = SELF_TEST_SHARDS.get(AGENT_RUN_TEST_NAME, 6)
+            cut = read_script_cut(n)
+            picked: list[str] = list(prev_red.get(test.name, ()))
+            if script_rel in changed and cut is not None:
+                try:
+                    diff_raw = git_output(
+                        "diff", "-U0", "--no-renames", base, commit, "--", script_rel
+                    )
+                    hunks = parse_diff_u0(diff_raw)
+                    text = (ROOT / script_rel).read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                    if hunks is not None:
+                        for gid in early_groups_for_hunks(cut, text, hunks):
+                            if gid not in picked:
+                                picked.append(gid)
+                except (SnapshotFailed, OSError):
+                    pass
+            if cut is not None:
+                order = [g.gid for g in cut.groups]
+                ordered = tuple(g for g in order if g in picked)
+            else:
+                ordered = tuple(dict.fromkeys(picked))
+            if ordered:
+                expected = cut.group_cases(ordered) if cut is not None else None
+                items.append(
+                    TestRun(test, groups=ordered, expected_count=expected, early=True)
+                )
+                ar_groups_by_name[test.name] = ordered
+        elif (script_rel and script_rel in changed) or test.name in prev_red:
+            items.append(TestRun(test, early=True))
+    if not items:
+        return [], {}
+    canary = tests_by_name.get(CANARY_NAME)
+    host_early = tuple(item.test.name for item in items if item.test.profile == "host")
+    if canary is not None and host_early and not missing_requirement(canary, run.home):
+        width = self_test_width()
+        items.append(
+            TestRun(
+                canary,
+                only=host_early,
+                jobs=max(1, PEAK_TEST_BODIES - (width - 1)),
+                groups=ar_groups_by_name.get(AGENT_RUN_TEST_NAME, ()),
+                early=True,
+            )
+        )
+    reap_stale_scratches()
+    gates_dir = session_dir(run.sid) / "gates"
+    gates_dir.mkdir(parents=True, exist_ok=True)
+    for item in items:
+        log_path = gates_dir / f"{item.log_name}.log"
+        if not log_path.exists():
+            create_empty(log_path)
+    gates = as_dict(run.state.get("gates"))
+    results: dict[str, JsonObject] = {}
+    gates["early_check"] = {"status": "running", "commit": commit, "tests": results}
+    save_run(run)
+
+    def started(item: TestRun) -> None:
+        results[item.test.name] = {"status": "running", "started_at": now()}
+        save_run(run)
+
+    def body(item: TestRun) -> JsonObject:
+        whole = not item.groups and item.test.name != CANARY_NAME
+        rec = run_self_test(run, item, whole=whole)
+        if whole:
+            rec["whole"] = True
+        return rec
+
+    def ended(item: TestRun, record: JsonObject) -> None:
+        results[item.test.name] = record
+        save_run(run)
+
+    schedule(items, self_test_width(), body, started, ended)
+    red = [
+        item.test.name
+        for item in items
+        if as_dict(results.get(item.test.name)).get("status") != "green"
+    ]
+    gates["early_check"] = {
+        "status": "red" if red else "green",
+        "commit": commit,
+        "tests": results,
+    }
+    save_run(run)
+    next_red: dict[str, list[str]] = {}
+    for name in red:
+        if name == CANARY_NAME:
+            for hname in host_early:
+                next_red.setdefault(hname, list(ar_groups_by_name.get(hname, ())))
+        else:
+            next_red[name] = list(ar_groups_by_name.get(name, ()))
+    return red, next_red
+
+
 def run_self_test_stage(run: DeveloperRun) -> None:
     """One self-test pass on the commit, once no major is open or the review is off.
     The first pass runs what the whole change selects. A later one runs what the change
     since the last pass selects, plus every self-test the whole change selects that is
     not yet green; one green on an earlier pass that nothing later selects keeps that
-    record, marked carried_from (ADR-0041)."""
+    record, marked carried_from (ADR-0041). A whole non-sharded script already green in
+    the early check on the same commit is carried as early and not run twice (ADR-0063)."""
     gates = as_dict(run.state.get("gates"))
     run.state["gates"] = gates
     start = str(run.state.get("head_start"))
@@ -13944,7 +15081,27 @@ def run_self_test_stage(run: DeveloperRun) -> None:
     gates["selection"] = selection.record()
     if own is not None:
         gates["selection_whole"] = whole.record()
-    run_self_test_pass(run, change, selection, previous, last, self_test_width())
+    early_green: dict[str, JsonObject] = {}
+    early = as_dict(gates.get("early_check"))
+    if early.get("commit") == commit:
+        for name, item in as_dict(early.get("tests")).items():
+            rec = as_dict(item)
+            if (
+                rec.get("status") == "green"
+                and rec.get("whole") is True
+                and name != CANARY_NAME
+                and name not in SELF_TEST_SHARDS
+            ):
+                early_green[str(name)] = rec
+    run_self_test_pass(
+        run,
+        change,
+        selection,
+        previous,
+        last,
+        self_test_width(),
+        early_green=early_green,
+    )
     gates["self_tested_commit"] = commit
     save_run(run)
 
@@ -13953,8 +15110,8 @@ def scoped_green(
     green: Sequence[str], previous: Mapping[str, object], whole: Selection
 ) -> list[str]:
     """The green names, less a canary green only `--only` a set that does not hold
-    everything the whole change needs it to check: all of it where the whole change
-    chose it unscoped (ADR-0041)."""
+    everything the whole change needs it to check (ADR-0041), and less a sharded
+    self-test green only on a strict part subset that does not cover `whole` (ADR-0063)."""
     found = list(green)
     record = as_dict(previous.get(CANARY_NAME))
     ran = record.get("scoped")
@@ -13966,6 +15123,25 @@ def scoped_green(
         and (not whole.scoped or not set(whole.scoped) <= covered)
     ):
         found.remove(CANARY_NAME)
+    elif CANARY_NAME in found and CANARY_NAME in whole.chosen:
+        prev_parts = as_dict(record.get("parts"))
+        whole_canary_parts = whole.parts_for_canary()
+        for pname, prev_list in prev_parts.items():
+            want_parts = whole_canary_parts.get(str(pname))
+            ran_set = {int(str(x)) for x in as_list(prev_list) if str(x).isdigit()}
+            if want_parts is None or not set(want_parts) <= ran_set:
+                found.remove(CANARY_NAME)
+                break
+    for name in list(found):
+        if name not in SELF_TEST_SHARDS or name not in whole.chosen:
+            continue
+        prev_rec = as_dict(previous.get(name))
+        prev_parts_list = prev_rec.get("parts")
+        if isinstance(prev_parts_list, list):
+            ran_set = {int(str(x)) for x in prev_parts_list if str(x).isdigit()}
+            want_parts = whole.parts.get(name)
+            if want_parts is None or not set(want_parts) <= ran_set:
+                found.remove(name)
     return found
 
 
@@ -13976,74 +15152,169 @@ def run_self_test_pass(
     previous: Mapping[str, object],
     last: object,
     width: int,
+    *,
+    early_green: Mapping[str, JsonObject] | None = None,
 ) -> JsonObject:
     """The selected self-tests, `width` bodies at a time, the longest first by history,
     each through run_self_test on a worker thread. Only this thread writes state.json.
-    A red result stays red: nothing is run again to turn it green (ADR-0041)."""
+    The canary borrows freed top-level slots via its allow file once the queue empties,
+    keeping at most PEAK_TEST_BODIES at once. A red result stays red: nothing is run
+    again to turn it green (ADR-0041, ADR-0063)."""
     reap_stale_scratches()
     gates = as_dict(run.state.get("gates"))
     tests: JsonObject = {}
     gates["self_tests"] = tests
+    early_map = early_green or {}
+    part_counts_by_name: dict[str, dict[int, int]] = {}
+    effective_parts: dict[str, tuple[int, ...]] = {}
+    for pname, pnums in selection.parts.items():
+        n = SELF_TEST_SHARDS.get(pname, 0)
+        if n > 1 and 0 < len(pnums) < n:
+            cut = read_script_cut(n) if pname == AGENT_RUN_TEST_NAME else None
+            if cut is not None:
+                part_counts_by_name[pname] = {p: cut.part_cases(p) for p in pnums}
+                effective_parts[pname] = pnums
+    effective_canary_parts: dict[str, tuple[int, ...]] = {}
+    for pname, pnums in selection.parts_for_canary().items():
+        n = SELF_TEST_SHARDS.get(pname, 0)
+        if n > 1 and 0 < len(pnums) < n:
+            cut = read_script_cut(n) if pname == AGENT_RUN_TEST_NAME else None
+            if cut is not None or pname != AGENT_RUN_TEST_NAME:
+                effective_canary_parts[pname] = pnums
+    allow_dir = tempfile.mkdtemp(
+        prefix="prism-pass-allow.", dir=os.environ.get("TMPDIR") or None
+    )
+    allow_path = Path(allow_dir) / "allow"
+    base_jobs = max(1, PEAK_TEST_BODIES - (max(1, width) - 1))
+    last_allow: list[int] = []
+    write_allow(allow_path, base_jobs, last_allow)
     pending: list[TestRun] = []
-    for test in change.effective:
-        missing = missing_requirement(test, run.home)
-        if missing and (test.name in change.added or test.name in selection.chosen):
-            # An approved entry checked upfront never reaches the gates with this
-            # problem, because implement refuses it. An added one, and a selected one
-            # whose requirement is checked only when selected, is recorded as not run,
-            # which blocks the accept and goes back to no developer (ADR-0033, ADR-0058).
-            tests[test.name] = {
-                "status": "not_run",
-                "reason": missing,
-                "baseline": test.baseline,
-            }
-        elif test.name in selection.chosen:
-            only = selection.scoped if test.name == CANARY_NAME else ()
-            pending.extend(test_runs(test, only, width))
-        elif as_dict(previous.get(test.name)).get("status") == "green":
-            carried = dict(as_dict(previous.get(test.name)))
-            carried["carried_from"] = carried.get("carried_from") or last
-            tests[test.name] = carried
-        else:
-            tests[test.name] = {
-                "status": "not_selected",
-                "reason": selection.skipped.get(test.name, "not selected"),
-            }
-    save_run(run)
-    pending.sort(key=expected_seconds(), reverse=True)
-    began = time.monotonic()
-    parts: dict[str, list[tuple[TestRun, JsonObject]]] = {}
-
-    def started(item: TestRun) -> None:
-        if item.test.name not in tests:
-            mark_running(run, tests, item.test.name)
-
-    def body(item: TestRun) -> JsonObject:
-        return run_self_test(run, item, whole=not item.shards)
-
-    def ended(item: TestRun, record: JsonObject) -> None:
-        name = item.test.name
-        if item.shards:
-            parts.setdefault(name, []).append((item, record))
-            if len(parts[name]) == item.shards:
-                tests[name] = shard_record(item.test, parts[name])
-        else:
-            tests[name] = record
+    expected_parts: dict[str, int] = {}
+    subset_names: set[str] = set()
+    try:
+        for test in change.effective:
+            missing = missing_requirement(test, run.home)
+            if missing and (test.name in change.added or test.name in selection.chosen):
+                # An approved entry checked upfront never reaches the gates with this
+                # problem, because implement refuses it. An added one, and a selected one
+                # whose requirement is checked only when selected, is recorded as not run,
+                # which blocks the accept and goes back to no developer (ADR-0033, ADR-0058).
+                tests[test.name] = {
+                    "status": "not_run",
+                    "reason": missing,
+                    "baseline": test.baseline,
+                }
+            elif test.name in selection.chosen:
+                if test.name in early_map:
+                    reused = dict(early_map[test.name])
+                    reused.pop("cpu_seconds", None)
+                    reused.pop("whole", None)
+                    reused["early"] = True
+                    tests[test.name] = reused
+                    continue
+                only = selection.scoped if test.name == CANARY_NAME else ()
+                c_parts = (
+                    tuple(
+                        (pn, pnums)
+                        for pn, pnums in effective_canary_parts.items()
+                        if pn in only
+                    )
+                    if test.name == CANARY_NAME and only
+                    else ()
+                )
+                c_parts_map = dict(c_parts)
+                nested_bodies = (
+                    sum(
+                        len(c_parts_map[n])
+                        if n in c_parts_map
+                        else max(1, SELF_TEST_SHARDS.get(n, 1))
+                        for n in only
+                    )
+                    if only
+                    else PEAK_TEST_BODIES
+                )
+                canary_allow = str(allow_path) if nested_bodies > base_jobs else ""
+                sel_parts = effective_parts.get(test.name, ())
+                bodies_for_test = test_runs(
+                    test,
+                    only,
+                    width,
+                    parts=sel_parts,
+                    canary_parts=c_parts,
+                    allow_file=canary_allow,
+                    part_counts=part_counts_by_name.get(test.name),
+                )
+                if bodies_for_test[0].shards:
+                    expected_parts[test.name] = len(bodies_for_test)
+                    if sel_parts:
+                        subset_names.add(test.name)
+                pending.extend(bodies_for_test)
+            elif as_dict(previous.get(test.name)).get("status") == "green":
+                carried = dict(as_dict(previous.get(test.name)))
+                carried["carried_from"] = carried.get("carried_from") or last
+                tests[test.name] = carried
+            else:
+                tests[test.name] = {
+                    "status": "not_selected",
+                    "reason": selection.skipped.get(test.name, "not selected"),
+                }
         save_run(run)
+        pending.sort(key=expected_seconds(), reverse=True)
+        began = time.monotonic()
+        parts: dict[str, list[tuple[TestRun, JsonObject]]] = {}
+        body_cpus: list[float] = []
 
-    bodies = len(pending)
-    schedule(pending, width, body, started, ended)
-    ordered: JsonObject = {
-        test.name: tests[test.name] for test in change.effective if test.name in tests
-    }
-    gates["self_tests"] = ordered
-    gates["self_test_pass"] = {
-        "seconds": round(time.monotonic() - began),
-        "jobs": max(1, width),
-        "bodies": bodies,
-    }
-    save_run(run)
-    return ordered
+        def started(item: TestRun) -> None:
+            if item.test.name not in tests:
+                mark_running(run, tests, item.test.name)
+
+        def body(item: TestRun) -> JsonObject:
+            return run_self_test(run, item, whole=not item.shards)
+
+        def ended(item: TestRun, record: JsonObject) -> None:
+            body_cpus.append(float(str(record.pop("cpu_seconds", 0.0) or 0.0)))
+            name = item.test.name
+            if item.shards:
+                parts.setdefault(name, []).append((item, record))
+                need = expected_parts.get(name, item.shards)
+                if len(parts[name]) == need:
+                    tests[name] = shard_record(
+                        item.test, parts[name], subset=name in subset_names
+                    )
+            else:
+                tests[name] = record
+            save_run(run)
+
+        def on_pool(queued: int, live_items: Sequence[TestRun]) -> None:
+            if queued > 0:
+                return
+            top_running = sum(1 for it in live_items if it.test.name != CANARY_NAME)
+            want = max(base_jobs, min(PEAK_TEST_BODIES, PEAK_TEST_BODIES - top_running))
+            write_allow(allow_path, want, last_allow)
+
+        bodies = len(pending)
+        with _ResourceSampler() as sampler:
+            schedule(pending, width, body, started, ended, on_pool=on_pool)
+        wall_exact = time.monotonic() - began
+        wall = round(wall_exact)
+        ordered: JsonObject = {
+            test.name: tests[test.name]
+            for test in change.effective
+            if test.name in tests
+        }
+        gates["self_tests"] = ordered
+        gates["self_test_pass"] = {
+            "seconds": wall,
+            "jobs": max(1, width),
+            "bodies": bodies,
+            "limit_s": PASS_LIMIT_S,
+            "over_limit": wall > PASS_LIMIT_S,
+            **sampler.summary(wall_exact, sum(body_cpus)),
+        }
+        save_run(run)
+        return ordered
+    finally:
+        remove_tree(allow_dir)
 
 
 def schedule(
@@ -14054,6 +15325,7 @@ def schedule(
     ended: Callable[[TestRun, JsonObject], None],
     *,
     cancel: threading.Event | None = None,
+    on_pool: Callable[[int, Sequence[TestRun]], None] | None = None,
 ) -> None:
     """Each body on a worker thread, at most `width` at once, in the order given. started
     and ended run on this thread alone, so only it writes state.json. A body the runner
@@ -14072,6 +15344,8 @@ def schedule(
                     item = pending.pop(0)
                     started(item)
                     live[pool.submit(body, item)] = item
+                if on_pool is not None:
+                    on_pool(len(pending), list(live.values()))
                 if not live:
                     break
                 done, _ = concurrent.futures.wait(
@@ -14207,6 +15481,18 @@ def recorded_selection_lines(state: Mapping[str, object]) -> list[str]:
     record = as_dict(gates.get("selection"))
     why = as_dict(record.get("why"))
     changed = record.get("changed")
+    raw_parts = as_dict(record.get("parts"))
+    parts = {
+        str(name): tuple(int(str(p)) for p in as_list(nums) if str(p).isdigit())
+        for name, nums in raw_parts.items()
+    }
+    canary_parts: dict[str, tuple[int, ...]] | None = None
+    if "canary_parts" in record:
+        raw_cp = as_dict(record.get("canary_parts"))
+        canary_parts = {
+            str(name): tuple(int(str(p)) for p in as_list(nums) if str(p).isdigit())
+            for name, nums in raw_cp.items()
+        }
     return selection_lines(
         Selection(
             run_all=record.get("all") is True,
@@ -14219,6 +15505,8 @@ def recorded_selection_lines(state: Mapping[str, object]) -> list[str]:
                 for name in as_list(record.get("not_selected"))
             },
             scoped=tuple(str(item) for item in as_list(record.get("scoped"))),
+            parts=parts,
+            canary_parts=canary_parts,
         )
     )
 
@@ -14330,7 +15618,11 @@ def write_report(run: DeveloperRun) -> None:
         counted = (
             f", {count} cases, baseline {record.get('baseline')}"
             if "baseline" in record
-            else ""
+            else (
+                f", {count} cases, expected {record.get('expected_count')}"
+                if "expected_count" in record
+                else ""
+            )
         )
         shards = as_list(record.get("shards"))
         if shards:
@@ -14389,11 +15681,17 @@ def pass_report_lines(state: Mapping[str, object]) -> list[str]:
     lines: list[str] = []
     timing = as_dict(gates.get("self_test_pass"))
     if timing:
+        limit_note = ""
+        if "limit_s" in timing:
+            flag = " (over limit)" if timing.get("over_limit") is True else ""
+            limit_note = f", limit {timing.get('limit_s')} s{flag}"
         lines.append(
             f"- Self-test pass: {timing.get('seconds')} s wall time, "
             f"{timing.get('bodies')} bodies, {timing.get('jobs')} at a time, at most "
-            f"{PEAK_TEST_BODIES} self-test bodies at once"
+            f"{PEAK_TEST_BODIES} self-test bodies at once{limit_note}"
         )
+        if "cpu_seconds" in timing:
+            lines.append(f"- Self-test pass resources: {resource_summary_text(timing)}")
     if "verify" not in gates:
         return lines
     commit = as_dict(state.get("implementation")).get("commit")
@@ -14603,11 +15901,12 @@ def next_prompt(
     red_table: Sequence[str] = (),
     findings: Sequence[str] = (),
     red_gates: Sequence[str] = (),
+    red_early: Sequence[str] = (),
 ) -> tuple[bytes, str | None]:
     """Resume the session that wrote the code where its agent allows it and the stream
     named one, a replacement's too (ADR-0045 D7). Otherwise a fresh session, which needs
     Prompt #2 as well as the failure."""
-    feedback = feedback_of(run, n, red_tests, red_table, findings, red_gates)
+    feedback = feedback_of(run, n, red_tests, red_table, findings, red_gates, red_early)
     run.feedback = feedback
     if run.current is not None:
         run.current = run.current.fresh()
@@ -14886,6 +16185,8 @@ def run_implementation(sid: str) -> None:
     after_commit = False
     # The last feedback was the review's, so an attempt that changes nothing settles it.
     review_pending = False
+    early_base = str(state.get("head_start"))
+    prev_early_red: dict[str, list[str]] = {}
     final = "ok"
     for n in range(1, total + 1):
         impl["status"] = "running"
@@ -14951,11 +16252,62 @@ def run_implementation(sid: str) -> None:
             state["phase"] = "verifying"
             save_run(run)
             append_event(session, "verifying", str(impl.get("commit")))
-            # The table, make verify and make security, then the review, and only once
-            # no major is open, or the review is off, the self-tests (ADR-0041).
+            # The table, make verify and make security, then the early check on changed
+            # self-test scripts and agent-run groups, then the review, and only once
+            # no major is open, or the review is off, the self-test pass (ADR-0041,
+            # ADR-0063).
             run_gates(run)
             review_pending = False
             after_commit = True
+            earlier_red = [
+                name
+                for name in gates_red(state)
+                if name in ("verify", "security", "table")
+            ]
+            early_red: list[str] = []
+            if not earlier_red:
+                commit_now = str(impl.get("commit"))
+                early_red, prev_early_red = run_early_check(
+                    run, early_base, commit_now, prev_early_red
+                )
+                early_base = commit_now
+            if early_red:
+                append_event(
+                    session, "red_early_check", f"attempt {n}: {', '.join(early_red)}"
+                )
+                red_events(run, n, (), early_red)
+                if n == total:
+                    gates = as_dict(state.get("gates"))
+                    early_tests = as_dict(
+                        as_dict(gates.get("early_check")).get("tests")
+                    )
+                    st = as_dict(gates.get("self_tests"))
+                    for ename in early_red:
+                        erec = dict(as_dict(early_tests.get(ename)))
+                        erec.pop("cpu_seconds", None)
+                        erec.pop("whole", None)
+                        if erec:
+                            st[ename] = erec
+                    if st:
+                        gates["self_tests"] = st
+                    if not review_off and run.table.reviewer is not None:
+                        rev = new_review_record(run)
+                        rev["status"] = "not_run"
+                        rev["why"] = (
+                            f"an earlier gate is red: early check ({', '.join(early_red)})"
+                        )
+                        gates["review"] = rev
+                    elif review_off:
+                        gates["review"] = switched_off_review(run)
+                    final = "red_gate"
+                    impl["detail"] = red_gate_detail((), early_red, (), total)
+                    save_run(run)
+                    run_gates_tail(run)
+                    break
+                prompt, session_ref = next_prompt(
+                    run, n, attempt, original, red_early=early_red
+                )
+                continue
             gates = as_dict(state.get("gates"))
             if review_off:
                 gates["review"] = switched_off_review(run)
@@ -19868,13 +21220,15 @@ def rework_cli(table: Table, span: str, green_arg: str) -> Selection:
 
 
 def self_tests_run(table: Table, args: Sequence[str]) -> int:
-    """`--run [--jobs N] [--shard i/N] [--time]`: every self-test in the table, through
-    the scheduler the gate stage uses, on the host, logs in a new temp folder. It writes
-    nothing to any session or the checkout. --shard i/N runs only part i of N of each
-    sharded self-test; --time prints each body's seconds and the wall time (ADR-0041)."""
+    """`--run [--jobs N] [--shard i/N] [--time] [--limit S]`: every self-test in the
+    table, through the scheduler the gate stage uses, on the host, logs in a new temp
+    folder. It writes nothing to any session or the checkout. --shard i/N runs only part
+    i of N of each sharded self-test; --time prints each body's seconds, CPU and pass
+    resources; --limit S exits 1 when wall time exceeds S s (ADR-0041, ADR-0063)."""
     width = self_test_width()
     shard: tuple[int, int] | None = None
     timed = False
+    limit: int | None = None
     rest = list(args)
     while rest:
         flag = rest.pop(0)
@@ -19889,10 +21243,28 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
             if not 1 <= int(part) <= int(count) <= 9:
                 raise Usage
             shard = (int(part), int(count))
+        elif (
+            flag == "--limit"
+            and rest
+            and limit is None
+            and rest[0].isdigit()
+            and 1 <= int(rest[0]) <= TIMEOUT_LIMIT_S
+        ):
+            limit = int(rest.pop(0))
         else:
             raise Usage
     reap_stale_scratches()
     home = home_dir()
+    # An empty TMPDIR means the system's temp folder, never the current one.
+    logs = Path(
+        tempfile.mkdtemp(
+            prefix="prism-self-tests-run.", dir=os.environ.get("TMPDIR") or None
+        )
+    )
+    allow_path = logs / "allow"
+    base_jobs = max(1, PEAK_TEST_BODIES - (max(1, width) - 1))
+    last_allow: list[int] = []
+    write_allow(allow_path, base_jobs, last_allow)
     items: list[TestRun] = []
     problems: list[str] = []
     for test in table.self_tests:
@@ -19900,7 +21272,7 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
         if missing:
             problems.append(f"{test.name}: not run, {missing}")
             continue
-        bodies = test_runs(test, (), width)
+        bodies = test_runs(test, (), width, allow_file=str(allow_path))
         if shard is not None:
             if not bodies[0].shards:
                 continue
@@ -19908,14 +21280,9 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
         items.extend(bodies)
     expected = expected_seconds()
     items.sort(key=expected, reverse=True)
-    # An empty TMPDIR means the system's temp folder, never the current one.
-    logs = Path(
-        tempfile.mkdtemp(
-            prefix="prism-self-tests-run.", dir=os.environ.get("TMPDIR") or None
-        )
-    )
     print(f"{SELF_TESTS_NAME}: logs in {logs}")
     results: dict[str, list[tuple[TestRun, JsonObject]]] = {}
+    body_cpus: list[float] = []
     began = time.monotonic()
     cancel = threading.Event()
 
@@ -19929,20 +21296,37 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
 
     def ended(item: TestRun, record: JsonObject) -> None:
         results.setdefault(item.test.name, []).append((item, record))
-        took = f", {record.get('seconds')} s" if timed else ""
+        body_cpus.append(float(str(record.get("cpu_seconds") or 0.0)))
+        took = (
+            f", {record.get('seconds')} s, {record.get('cpu_seconds')} s CPU"
+            if timed
+            else ""
+        )
         print(
             f"{SELF_TESTS_NAME}: {item.log_name}: {record.get('status')}, exit "
             f"{record.get('exit')}, {record.get('count')} cases{took}",
             flush=True,
         )
 
-    try:
-        with _signal_teardown(cancel):
-            schedule(items, width, body, started, ended, cancel=cancel)
-    finally:
-        cancel.set()
-        _teardown_active()
-    wall = round(time.monotonic() - began)
+    def on_pool(queued: int, live_items: Sequence[TestRun]) -> None:
+        if queued > 0:
+            return
+        top_running = sum(1 for it in live_items if it.test.name != CANARY_NAME)
+        want = max(base_jobs, min(PEAK_TEST_BODIES, PEAK_TEST_BODIES - top_running))
+        write_allow(allow_path, want, last_allow)
+
+    with _ResourceSampler() as sampler:
+        try:
+            with _signal_teardown(cancel):
+                schedule(
+                    items, width, body, started, ended, cancel=cancel, on_pool=on_pool
+                )
+        finally:
+            cancel.set()
+            _teardown_active()
+    wall_exact = time.monotonic() - began
+    wall = round(wall_exact)
+    res_summary = sampler.summary(wall_exact, sum(body_cpus))
     red = list(problems)
     for test in table.self_tests:
         parts = results.get(test.name)
@@ -19963,10 +21347,14 @@ def self_tests_run(table: Table, args: Sequence[str]) -> int:
             f"{SELF_TESTS_NAME}: wall time {wall} s, {len(items)} bodies, {width} at a "
             f"time, at most {PEAK_TEST_BODIES} self-test bodies at once"
         )
+        print(f"{SELF_TESTS_NAME}: resources {resource_summary_text(res_summary)}")
     for line in red:
         print(f"{SELF_TESTS_NAME}: RED {line}")
     if red:
         print(f"{SELF_TESTS_NAME}: FAIL - {len(red)} red of {len(table.self_tests)}")
+        return EX_FAULT
+    if limit is not None and wall > limit:
+        print(f"{SELF_TESTS_NAME}: FAIL - wall time {wall} s over {limit} s")
         return EX_FAULT
     print(f"{SELF_TESTS_NAME}: OK - every body green, wall time {wall} s")
     return EX_OK

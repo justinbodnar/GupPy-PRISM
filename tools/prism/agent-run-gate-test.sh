@@ -491,7 +491,7 @@ if [ "${1:-}" = --check-targets ]; then
   check_targets "${BASH_SOURCE[0]}" "$SCRIPT_SRC" "$TABLE_SRC"
   exit
 fi
-# --- shards (ADR-0041, ADR-0044) -------------------------------------------------------
+# --- shards (ADR-0041, ADR-0044, ADR-0063) ---------------------------------------------
 # --shard i/N runs the groups part i of N owns: PLAN cut, in order, into N runs whose
 # largest has the fewest seconds by GROUP_SECONDS, each group in exactly one. It runs a
 # copy of this script, made in its own temp folder, whose PLAN is those groups. A group
@@ -504,6 +504,9 @@ fi
 # case, so the parts' counts sum to a full run's. The runner sums them against the one
 # baseline. A weight only moves a cut: PLAN alone says what runs and what is counted, so a
 # missing or stale weight can unbalance the parts and never lose a case (63z, 63k).
+# --print-cut N [FILE] prints each group's part and line range and every case-body
+# function's line range, with no bubblewrap, reusing shard_groups and the same awk
+# definition rule so selection and sharding share one source (ADR-0063).
 SHARD_STATE="03"
 shard_groups() { # shard_groups <i> <N> <plan> [weights]: the group ids part i of N owns, in order
   local i="$1" n="$2" g k t sum part lo=1 hi=0 mid out="" ids=() ws=()
@@ -545,6 +548,105 @@ shard_groups() { # shard_groups <i> <N> <plan> [weights]: the group ids part i o
   done
   printf '%s\n' "$out"
 }
+print_cut() { # print_cut <N> <script>: each group's part/cases/lines and each top-level function's lines (preamble and case-body, heredoc-aware)
+  local n="$1" src="$2" plan weights state i owned g part_map="" case_map=""
+  plan="$(sed -n 's/^PLAN="\(.*\)"$/\1/p' "$src" | head -1)"
+  weights="$(sed -n 's/^GROUP_SECONDS="\(.*\)"$/\1/p' "$src" | head -1)"
+  state="$(sed -n 's/^SHARD_STATE="\(.*\)"$/\1/p' "$src" | head -1)"
+  [ -n "$plan" ] || return 1
+  for i in $(seq 1 "$n"); do
+    owned="$(shard_groups "$i" "$n" "$plan" "$weights")"
+    [ -n "$owned" ] || return 1
+    for g in $owned; do part_map="${part_map:+$part_map }$g=$i"; done
+  done
+  for g in $plan; do case_map="${case_map:+$case_map }${g%%:*}=${g##*:}"; done
+  awk -v n="$n" -v pmap="$part_map" -v cmap="$case_map" -v shared="${state:+$state }19" '
+    BEGIN {
+      split(pmap, pa, " "); for (k in pa) { split(pa[k], kv, "="); part_of[kv[1]] = kv[2] }
+      split(cmap, ca, " "); for (k in ca) { split(ca[k], kv, "="); cases_of[kv[1]] = kv[2] }
+    }
+    function flush_group(end_line) {
+      if (cur != "" && cur in part_of) {
+        printf "group %s part %s/%d cases %s lines %d-%d\n", cur, part_of[cur], n, cases_of[cur], gstart, end_line
+      }
+      cur = ""
+    }
+    function find_heredoc(s,   i, c, q, rest, head) {
+      q = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q == "" && c == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;&|(]/)) return
+        if (c == "\\" && q != "\047" && i < length(s)) { i++; continue }
+        if (q == "" && (c == "\047" || c == "\"")) { q = c; continue }
+        if (q != "" && c == q) { q = ""; continue }
+        if (q == "" && substr(s, i, 2) == "<<" && (i == 1 || substr(s, i - 1, 1) != "<") && substr(s, i, 3) != "<<<") {
+          rest = substr(s, i + 2)
+          if (match(rest, /^-?[ \t]*(\047[A-Za-z_][A-Za-z0-9_]*\047|"[A-Za-z_][A-Za-z0-9_]*"|\\?[A-Za-z_][A-Za-z0-9_]*)/)) {
+            head = substr(rest, RSTART, RLENGTH)
+            hd_strip = (substr(head, 1, 1) == "-")
+            sub(/^-?[ \t]*/, "", head)
+            if (substr(head, 1, 1) == "\047" || substr(head, 1, 1) == "\"") head = substr(head, 2, length(head) - 2)
+            else if (substr(head, 1, 1) == "\\") head = substr(head, 2)
+            hd_tag = head
+            return
+          }
+        }
+      }
+    }
+    hd_tag != "" {
+      line = $0
+      if (hd_strip) sub(/^\t+/, "", line)
+      if (line == hd_tag) { hd_tag = ""; hd_strip = 0 }
+      next
+    }
+    $0 == "# BEGIN cases" { cases = 1; cur = ""; infn = 0; next }
+    $0 == "# END cases" { flush_group(NR - 1); cases = 0; done_cases = 1; next }
+    done_cases { next }
+    cases && /^# --- ([0-9][0-9]|guard)[ :]/ {
+      flush_group(NR - 1)
+      id = substr($0, 7, 2)
+      if (substr($0, 7, 5) == "guard") id = "guard"
+      cur = id
+      gstart = NR
+      infn = 0
+      next
+    }
+    cases && $0 == "BODY_ENDED=1" { flush_group(NR - 1); next }
+    infn {
+      if ($0 == "}") {
+        printf "func %s group %s lines %d-%d\n", fname, fgroup, fstart, NR
+        infn = 0
+      }
+      find_heredoc($0)
+      next
+    }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ {
+      fname = $0
+      sub(/\(\).*/, "", fname)
+      fgroup = (cases && cur != "") ? cur : "preamble"
+      if ($0 ~ /\}[ \t]*$/) {
+        printf "func %s group %s lines %d-%d\n", fname, fgroup, NR, NR
+      } else {
+        fstart = NR
+        infn = 1
+      }
+      find_heredoc($0)
+      next
+    }
+    { find_heredoc($0) }
+    END {
+      if (shared != "") print "shared " shared
+    }
+  ' "$src"
+}
+if [ "${1:-}" = --print-cut ]; then
+  if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || ! [[ "$2" =~ ^[1-9]$ ]] || { [ "$#" -eq 3 ] && [ ! -f "$3" ]; }; then
+    echo "$SELF_NAME: --print-cut takes N (1..9) and optional script path" >&2
+    exit 2
+  fi
+  print_cut "$2" "${3:-${BASH_SOURCE[0]}}"
+  exit $?
+fi
 shard_copy() { # shard_copy <i> <N> <script>: that part's copy of the script, on stdout
   local plan weights owned sub="" g last=0
   plan="$(sed -n 's/^PLAN="\(.*\)"$/\1/p' "$3" | head -1)"
@@ -745,6 +847,148 @@ fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/ar.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
+chmod 0700 "$TMP"
+# Private marshalled-code cache for runner starts inside this self-test (ADR-0063).
+CACHE="$TMP/py-cache"
+mkdir -m 0700 "$CACHE"
+LAUNCH="$TMP/launch-runner.py"
+cat >"$LAUNCH" <<'PYEOF'
+import hashlib, importlib.util, marshal, os, stat, sys, types
+
+HEADER = b"PRSMCODE1\n"
+
+
+def _record(stats_path: str, tag: bytes) -> None:
+    try:
+        fd = os.open(stats_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, tag)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _dir_trusted(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(st.st_mode)
+        and st.st_uid == os.getuid()
+        and stat.S_IMODE(st.st_mode) == 0o700
+    )
+
+
+def _load_cached(
+    entry: str, src_hash: bytes, ver_hash: bytes
+) -> types.CodeType | None:
+    try:
+        fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or st.st_uid != os.getuid()
+            or (stat.S_IMODE(st.st_mode) & 0o077) != 0
+        ):
+            return None
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if (
+        len(raw) < 106
+        or raw[:10] != HEADER
+        or raw[10:42] != src_hash
+        or raw[42:74] != ver_hash
+        or raw[74:106] != hashlib.sha256(raw[106:]).digest()
+    ):
+        return None
+    try:
+        loaded = marshal.loads(raw[106:])
+    except Exception:
+        return None
+    return loaded if isinstance(loaded, types.CodeType) else None
+
+
+def _store_cached(
+    cache_dir: str,
+    entry: str,
+    src_hash: bytes,
+    ver_hash: bytes,
+    code: types.CodeType,
+) -> None:
+    tmp = os.path.join(cache_dir, f".tmp.{os.getpid()}.{os.path.basename(entry)}")
+    try:
+        payload = marshal.dumps(code)
+        blob = HEADER + src_hash + ver_hash + hashlib.sha256(payload).digest() + payload
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            view = memoryview(blob)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
+        os.replace(tmp, entry)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _main() -> None:
+    if len(sys.argv) < 3:
+        raise SystemExit(2)
+    cache_dir, script = sys.argv[1], sys.argv[2]
+    rest = sys.argv[3:]
+    stats_path = cache_dir + ".stats"
+    _record(stats_path, b"s\n")
+    with open(script, "rb") as handle:
+        src = handle.read()
+    src_hash = hashlib.sha256(src).digest()
+    ver_key = sys.version.encode("utf-8") + b"\0" + importlib.util.MAGIC_NUMBER
+    ver_hash = hashlib.sha256(ver_key).digest()
+    key = hashlib.sha256(src_hash + ver_hash).hexdigest()
+    trusted = _dir_trusted(cache_dir)
+    entry = os.path.join(cache_dir, f"{key}.code")
+    code = _load_cached(entry, src_hash, ver_hash) if trusted else None
+    if code is None:
+        _record(stats_path, b"c\n")
+        code = compile(src, os.path.abspath(script), "exec")
+        if trusted:
+            _store_cached(cache_dir, entry, src_hash, ver_hash, code)
+    sys.argv = [script, *rest]
+    old_main = sys.modules.get("__main__")
+    mod = types.ModuleType("__main__")
+    mod.__file__ = os.path.abspath(script)
+    mod.__cached__ = None
+    mod.__package__ = None
+    mod.__spec__ = None
+    mod.__builtins__ = __builtins__
+    mod.__dict__["__prism_code_cache__"] = (os.path.abspath(__file__), cache_dir)
+    sys.modules["__main__"] = mod
+    try:
+        exec(code, mod.__dict__)
+    finally:
+        _ = old_main
+
+
+if __name__ == "__main__":
+    _main()
+PYEOF
 # Every runner call names a guard journal under TMP, so none reaches the real one (ADR-0056).
 FG="$TMP/guard-default"
 SERVERS=()
@@ -768,12 +1012,11 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:13 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:14 guard:9 19:3"
-# GROUP_SECONDS is each group's seconds, alone on this host, measured from the gaps between
-# its printed lines with its setup counted to it (1.48, ADR-0044); 68, 69, 71 to 76 and 79 are
-# estimates until a pass measures them, and 19, which every part runs, moves no cut. shard_groups
-# cuts by these; PLAN alone says what runs and is counted.
-GROUP_SECONDS="00:2 01:11 02:25 03:2 04:4 05:17 06:7 07:6 08:6 09:1 10:2 11:3 12:5 13:10 14:10 15:12 16:19 17:1 18:122 20:10 21:23 22:24 23:13 24:8 25:20 26:22 27:8 28:16 29:9 30:19 31:30 32:57 33:44 34:50 35:19 36:47 37:46 38:51 39:128 40:67 41:137 42:139 43:12 44:37 45:20 46:14 47:21 48:32 49:45 50:3 51:54 52:48 53:10 54:3 55:33 56:39 57:15 58:37 59:60 60:16 61:27 62:40 63:16 64:6 65:3 66:9 67:11 68:16 69:12 70:165 71:25 72:30 73:60 74:45 75:45 76:55 77:4 78:90 79:100 80:45 guard:4 19:1"
+PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:14 81:13 guard:9 19:3"
+# GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
+# (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
+# runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
+GROUP_SECONDS="00:1 01:6 02:12 03:1 04:2 05:8 06:4 07:3 08:3 09:1 10:1 11:2 12:2 13:5 14:5 15:6 16:10 17:1 18:61 20:5 21:12 22:12 23:6 24:4 25:10 26:11 27:4 28:8 29:4 30:10 31:15 32:28 33:22 34:25 35:10 36:24 37:23 38:26 39:64 40:34 41:68 42:111 43:6 44:18 45:10 46:7 47:10 48:16 49:22 50:2 51:27 52:24 53:5 54:2 55:16 56:20 57:8 58:18 59:30 60:8 61:14 62:20 63:8 64:3 65:2 66:4 67:6 68:8 69:6 70:82 71:12 72:15 73:30 74:22 75:22 76:28 77:2 78:45 79:50 80:22 81:25 guard:4 19:1"
 FULL_PLAN="$PLAN"
 GUARD_ARGS=("$@")
 DONE=""
@@ -1278,27 +1521,27 @@ set_script() { # set_script <agent>, body on stdin: the stub sources it before i
 }
 
 ar() { # ar <args...>: run the runner with a scrubbed caller environment; sets OUT, RC
-  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
+  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
   RC=$?
 }
 ar_prompt() { # ar_prompt <prompt text> <args...>: the same, with the prompt on stdin
   local text="$1"
   shift
-  OUT="$(printf '%s\n' "$text" | env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" ANTHROPIC_API_KEY=env-canary CLAUDE_CONFIG_DIR=/env-canary CLAUDE_CODE_MESSAGING_SOCKET=/env-canary RANDOM_CANARY=env-canary "$PY" -I -B -S "$SCRIPT_UNDER" "$@" 2>&1)"
+  OUT="$(printf '%s\n' "$text" | env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" ANTHROPIC_API_KEY=env-canary CLAUDE_CONFIG_DIR=/env-canary CLAUDE_CODE_MESSAGING_SOCKET=/env-canary RANDOM_CANARY=env-canary "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" "$@" 2>&1)"
   RC=$?
 }
 ar_env() { # ar_env <args...>: the same as ar, with the caller's canary variables set
-  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" ANTHROPIC_API_KEY=env-canary CLAUDE_CONFIG_DIR=/env-canary CLAUDE_CODE_MESSAGING_SOCKET=/env-canary RANDOM_CANARY=env-canary "$PY" -I -B -S "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
+  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" ANTHROPIC_API_KEY=env-canary CLAUDE_CONFIG_DIR=/env-canary CLAUDE_CODE_MESSAGING_SOCKET=/env-canary RANDOM_CANARY=env-canary "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
   RC=$?
 }
 ar_notty() { # ar_notty <args...>: with no controlling terminal, whoever runs this self-test
-  OUT="$(setsid -w env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
+  OUT="$(setsid -w env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
   RC=$?
 }
 ar_approve() { # ar_approve [right|off|offbad|wrong|eof] <session> [gate]: on a private pty
   local mode=right
   case "$1" in right | off | offbad | wrong | eof) mode="$1"; shift ;; esac
-  OUT="$("$PY" -I -B -S "$TMP/approve-pty.py" "$mode" /usr/bin/env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" approve "$1" "${2:-prompt2}" 2>&1 </dev/null)"
+  OUT="$("$PY" -I -B -S "$TMP/approve-pty.py" "$mode" /usr/bin/env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" approve "$1" "${2:-prompt2}" 2>&1 </dev/null)"
   RC=$?
 }
 sid_of() { sed -n 's/^agent-run: drafted session \([0-9a-f-]*\)$/\1/p; s/^agent-run: started session \([0-9a-f-]*\)$/\1/p; s/^agent-run: FAIL - session \([0-9a-f-]*\):.*/\1/p' <<<"$OUT" | head -1; }
@@ -1920,6 +2163,10 @@ scope = {"ar": ar, "args": sys.argv[3:]}
 exec(sys.argv[2], scope)
 sys.exit(0 if scope.get("ok") is True else 1)
 PYEOF
+
+FILL_LINE="filler line for the delta check"
+FIX_LINE="the fixed line from the developer"
+SELF_SRC="$HERE/$SELF_NAME.sh"
 
 # BEGIN cases
 {
@@ -8586,7 +8833,7 @@ ci_start() { # ci_start <http status>: the stub API on ci-body, with an empty lo
   CI_PORT="$(head -1 "$TMP/f$SEQ/ci-port")"
 }
 ar_ci() { # ar_ci [api]: ci with the loopback API override
-  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" PRISM_CI_API="${1:-http://127.0.0.1:$CI_PORT}" "$PY" -I -B -S "$SCRIPT_UNDER" ci "$SID" 2>&1 </dev/null)"
+  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" PRISM_CI_API="${1:-http://127.0.0.1:$CI_PORT}" "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" ci "$SID" 2>&1 </dev/null)"
   RC=$?
 }
 new_impl_fixture
@@ -11462,6 +11709,33 @@ echo 2 >"$FH/gate-mode/per-shard"
 good_cycle
 impl_status_is red_gate && [ "$(gfield '[g["self_tests"]["stub"][k] for k in ("status", "count")]')" = '["red", 4]' ] && grep -qF 'an OK line counting 4' "$(idir 2)/prompt.md" && [ "$(grep -c '^run --shard' "$FH/gate-mode/stub-runs")" = 6 ]
 check "63j parts that each pass but sum under the baseline are red, go back, and are run once a pass, never again to turn green" $?
+ok_63m=0
+for n in 1 2 3 4 5 6 7 8 9; do
+  cut_63m="$(bash "$SELF_SRC" --print-cut "$n" 2>/dev/null)" || { ok_63m=1; break; }
+  for i in $(seq 1 "$n"); do
+    want_63m="$(shard_groups "$i" "$n" "$FULL_PLAN" "$GROUP_SECONDS")"
+    got_63m="$(awk -v p="$i/$n" '$1 == "group" && $4 == p { printf "%s%s", (c++ ? " " : ""), $2 }' <<<"$cut_63m")"
+    [ "$got_63m" = "$want_63m" ] || ok_63m=1
+  done
+done
+for bad in 0 10 x; do
+  bash "$SELF_SRC" --print-cut "$bad" >/dev/null 2>&1 </dev/null
+  [ "$?" -eq 2 ] || ok_63m=1
+done
+"$PY" -I -B - "$SCRIPT_SRC" "$SELF_SRC" <<'PYEOF' || ok_63m=1
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("ar63m", sys.argv[1])
+ar = importlib.util.module_from_spec(spec); sys.modules["ar63m"] = ar; spec.loader.exec_module(ar)
+text = open(sys.argv[2], encoding="utf-8").read()
+for n in range(1, 10):
+    out = subprocess.run(["bash", sys.argv[2], "--print-cut", str(n)], capture_output=True, text=True, check=True).stdout
+    parsed = ar.parse_cut(out, n)
+    computed = ar.compute_script_cut(text, n)
+    if parsed is None or parsed != computed:
+        sys.exit(1)
+PYEOF
+[ "$ok_63m" = 0 ]
+check "63m --print-cut N matches shard_groups and pure-Python compute_script_cut for N from 1 to 9, and rejects bad N with exit 2" $?
 group_end 63
 
 # --- 64 a rework attempt's own change (ADR-0041) --------------------------------------
@@ -13463,7 +13737,7 @@ new_local_impl_fixture() {
   ar init-local
 }
 local_finish() { # local_finish <right|wrong>: answer the human confirmation on a pty
-  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/approve-pty.py" "$1" "$PY" -I -B -S "$SCRIPT_UNDER" finish-local "$SID" 2>&1)"
+  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/approve-pty.py" "$1" "$PY" -I -B -S "$LAUNCH" "$CACHE" "$SCRIPT_UNDER" finish-local "$SID" 2>&1)"
   RC=$?
 }
 new_local_impl_fixture
@@ -15142,6 +15416,765 @@ PYEOF
 check "80n stop() reaps by polling with the process lock free between polls, never a blocking wait under it, and remove_tree's retry never calls what a bare path cannot retry" $?
 group_end 80
 
+# --- 81 shorter self-test wait (ADR-0063) ---------------------------------------------
+# 81a: direct and launcher runs of status, self-tests --range and one good_cycle match.
+new_impl_fixture
+g81_dir_st="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" status 2>&1 </dev/null)"
+g81_dir_st_rc=$?
+ar status
+g81_lau_st="$OUT"
+g81_lau_st_rc=$RC
+g81_dir_rng="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" self-tests --range HEAD~0..HEAD 2>&1 </dev/null)"
+g81_dir_rng_rc=$?
+ar self-tests --range HEAD~0..HEAD
+g81_lau_rng="$OUT"
+g81_lau_rng_rc=$RC
+good_cycle
+g81_lau_state="$SDIR/state.json"
+g81_lau_rc=$RC
+new_impl_fixture
+g81_direct_ar() {
+  OUT="$(env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" "$@" 2>&1 </dev/null)"
+  RC=$?
+}
+g81_direct_ar_prompt() {
+  local text="$1"
+  shift
+  OUT="$(printf '%s\n' "$text" | env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" "$@" 2>&1)"
+  RC=$?
+}
+g81_direct_ar_prompt "$PROMPT_CANARY" draft --planner claude-code
+use_session "$(sid_of)"
+g81_direct_ar start "$SID"
+g81_direct_ar wait --timeout 60 "$SID"
+g81_direct_ar_prompt "$PROMPT_TWO" draft-prompt2 "$SID" --choose 1 --why "the deepest plan" --summary "$SUM" --artifacts "$ART" --commit-message "$MSG"
+OUT="$("$PY" -I -B -S "$TMP/approve-pty.py" right /usr/bin/env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" approve "$SID" prompt2 2>&1 </dev/null)"
+developer_does <<'EOF'
+echo "new line" >>docs/d.md
+EOF
+g81_direct_ar implement "$SID"
+g81_direct_ar wait --timeout 60 "$SID"
+g81_dir_state="$SDIR/state.json"
+g81_dir_rc=$RC
+"$PY" -I - "$g81_dir_state" "$g81_lau_state" <<'PYEOF'
+import json, re, sys
+
+DROP = {
+    "id", "session", "session_id", "created_at", "started_at", "ended_at",
+    "updated_at", "verified_at", "approved_at", "registered_at", "at",
+    "seconds", "cpu_seconds", "commit", "head_start", "head",
+    "self_tested_commit", "reviewed_commit", "fixed_by", "pid", "starttime",
+    "start_ticks", "pid_start_ticks", "boot_id", "keep", "overlay_dir",
+    "overlay_root", "journal", "seam", "file_sha256", "review_sha256",
+    "prompt_sha256", "tree", "table_sha256", "screen_sha256", "plan_sha256",
+    "commit_message_sha256", "load_start", "load_end", "tmp_peak_mb",
+    "mem_min_mb", "utilization", "source", "log_offset", "nonce", "cwd",
+    "repo", "state_copied", "state_dropped",
+}
+
+def norm(obj):
+    if isinstance(obj, dict):
+        return {k: norm(v) for k, v in sorted(obj.items()) if k not in DROP}
+    if isinstance(obj, list):
+        return [norm(v) for v in obj]
+    if isinstance(obj, str):
+        return re.sub(r"/f\d+/", "/fN/", obj)
+    return obj
+
+a = norm(json.load(open(sys.argv[1])))
+b = norm(json.load(open(sys.argv[2])))
+if a != b:
+    diff = {k: (a.get(k), b.get(k)) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)}
+    print(f"81a state diff: {diff}", file=sys.stderr)
+sys.exit(0 if a == b else 1)
+PYEOF
+g81_a_eq=$?
+[ "$g81_dir_st_rc" -eq "$g81_lau_st_rc" ] && [ "$g81_dir_st" = "$g81_lau_st" ] \
+  && [ "$g81_dir_rng_rc" -eq "$g81_lau_rng_rc" ] && [ "$g81_dir_rng" = "$g81_lau_rng" ] \
+  && [ "$g81_dir_rc" -eq 0 ] && [ "$g81_lau_rc" -eq 0 ] && [ "$g81_a_eq" -eq 0 ]
+check "81a direct and launcher runs of status, self-tests --range and one good_cycle give identical output, exit and state.json" $?
+
+# 81b: changed bytes, wrong version key, corrupt entry, non-0700 or foreign cache dir each recompile and never load.
+g81_b_dir="$TMP/g81b"
+mkdir -p "$g81_b_dir"
+"$PY" -I -B -S - "$LAUNCH" "$g81_b_dir" <<'PYEOF'
+import hashlib, importlib.util, marshal, os, stat, subprocess, sys
+
+launch, base = sys.argv[1:3]
+script = os.path.join(base, "s.py")
+open(script, "w", encoding="utf-8").write('print("REAL_V1")\n')
+c1 = os.path.join(base, "c1")
+os.mkdir(c1, 0o700)
+
+def run(cache, sc=script):
+    return subprocess.run(
+        [sys.executable, "-I", "-B", "-S", launch, cache, sc],
+        capture_output=True, text=True, check=False,
+    )
+
+def counts(cache):
+    lines = open(cache + ".stats", encoding="utf-8").read().splitlines()
+    return lines.count("s"), lines.count("c")
+
+# Warm hit
+r1 = run(c1)
+r2 = run(c1)
+ok = r1.returncode == 0 and r1.stdout.strip() == "REAL_V1" and r2.stdout.strip() == "REAL_V1"
+ok = ok and counts(c1) == (2, 1)
+
+# Build a valid poison code payload for the current script bytes
+src = open(script, "rb").read()
+src_hash = hashlib.sha256(src).digest()
+ver_hash = hashlib.sha256(sys.version.encode("utf-8") + b"\0" + importlib.util.MAGIC_NUMBER).digest()
+key = hashlib.sha256(src_hash + ver_hash).hexdigest()
+poison_payload = marshal.dumps(compile('print("POISON"); raise SystemExit(99)', "poison", "exec"))
+
+def write_entry(cdir, sh, vh, payload):
+    p = os.path.join(cdir, f"{key}.code")
+    blob = b"PRSMCODE1\n" + sh + vh + hashlib.sha256(payload).digest() + payload
+    with open(p, "wb") as h:
+        h.write(blob)
+    os.chmod(p, 0o600)
+
+# 1) Changed bytes: cache miss -> recompiles, never loads old poison
+write_entry(c1, src_hash, ver_hash, poison_payload)
+open(script, "w", encoding="utf-8").write('print("REAL_V2")\n')
+r3 = run(c1)
+ok = ok and r3.returncode == 0 and r3.stdout.strip() == "REAL_V2" and "POISON" not in r3.stdout
+ok = ok and counts(c1) == (3, 2)
+
+# Reset script to V1 for remaining checks
+open(script, "w", encoding="utf-8").write('print("REAL_V1")\n')
+
+# 2) Wrong version key in entry header -> never loads poison, recompiles
+c2 = os.path.join(base, "c2")
+os.mkdir(c2, 0o700)
+bad_vh = bytes([ver_hash[0] ^ 0xFF]) + ver_hash[1:]
+write_entry(c2, src_hash, bad_vh, poison_payload)
+r4 = run(c2)
+ok = ok and r4.returncode == 0 and r4.stdout.strip() == "REAL_V1" and "POISON" not in r4.stdout
+ok = ok and counts(c2) == (1, 1)
+
+# 3) Corrupt entry -> never crashes, recompiles
+c3 = os.path.join(base, "c3")
+os.mkdir(c3, 0o700)
+with open(os.path.join(c3, f"{key}.code"), "wb") as h:
+    h.write(b"PRSMCODE1\n" + src_hash + ver_hash + hashlib.sha256(b"junk").digest() + b"junk")
+os.chmod(os.path.join(c3, f"{key}.code"), 0o600)
+r5 = run(c3)
+ok = ok and r5.returncode == 0 and r5.stdout.strip() == "REAL_V1" and counts(c3) == (1, 1)
+
+# 4) Cache dir not mode 0700 (0755) holding valid poison entry -> never loads poison, recompiles
+c4 = os.path.join(base, "c4")
+os.mkdir(c4, 0o700)
+write_entry(c4, src_hash, ver_hash, poison_payload)
+os.chmod(c4, 0o755)
+r6 = run(c4)
+ok = ok and r6.returncode == 0 and r6.stdout.strip() == "REAL_V1" and "POISON" not in r6.stdout
+ok = ok and counts(c4) == (1, 1)
+
+# 5) Cache dir not owned by user: root-owned /tmp plus unit check on _dir_trusted uid check
+r7 = run("/tmp")
+ok = ok and r7.returncode == 0 and r7.stdout.strip() == "REAL_V1"
+spec = importlib.util.spec_from_file_location("launch_mod", launch)
+lm = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(lm)
+c5 = os.path.join(base, "c5")
+os.mkdir(c5, 0o700)
+ok = ok and lm._dir_trusted(c5) is True and lm._dir_trusted(c4) is False and lm._dir_trusted("/tmp") is False
+real_uid = os.getuid
+try:
+    os.getuid = lambda: real_uid() + 1
+    ok = ok and lm._dir_trusted(c5) is False
+finally:
+    os.getuid = real_uid
+
+sys.exit(0 if ok else 1)
+PYEOF
+check "81b changed bytes, wrong version key, corrupt entry, non-0700 or foreign cache dir each recompile and never load" $?
+
+# 81c: supervisor /proc/<pid>/cmdline goes through the launcher only when the parent did.
+new_fixture
+g81_sc_dir="$("$PY" -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "$SCRIPT_UNDER")"
+set_script claude-code >"$conf_c" <<EOF
+sleep 30.$RUNTAG
+EOF
+ar_prompt "$PROMPT_CANARY" draft --planner claude-code
+use_session "$(sid_of)"
+env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S "$SCRIPT_UNDER" start "$SID" >/dev/null 2>&1 </dev/null
+until_running 1
+g81_sup_dir="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["supervisor"]["pid"])' "$SDIR/state.json")"
+g81_cmd_dir="$(cat "/proc/$g81_sup_dir/cmdline" 2>/dev/null | tr '\0' ' ')"
+kill -9 "$g81_sup_dir" 2>/dev/null || true
+for _i in $(seq 1 100); do [ "$(count_procs "sleep 30.$RUNTAG")" = 0 ] && ! kill -0 "$g81_sup_dir" 2>/dev/null && break; sleep 0.1; done
+new_fixture
+g81_sc_lau="$("$PY" -I -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "$SCRIPT_UNDER")"
+set_script claude-code >"$conf_c" <<EOF
+sleep 30.$RUNTAG
+EOF
+ar_prompt "$PROMPT_CANARY" draft --planner claude-code
+use_session "$(sid_of)"
+ar start "$SID"
+until_running 1
+g81_sup_lau="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["supervisor"]["pid"])' "$SDIR/state.json")"
+g81_cmd_lau="$(cat "/proc/$g81_sup_lau/cmdline" 2>/dev/null | tr '\0' ' ')"
+kill -9 "$g81_sup_lau" 2>/dev/null || true
+for _i in $(seq 1 100); do [ "$(count_procs "sleep 30.$RUNTAG")" = 0 ] && ! kill -0 "$g81_sup_lau" 2>/dev/null && break; sleep 0.1; done
+[[ "$g81_cmd_dir" == *"$g81_sc_dir _supervise "* ]] && [[ "$g81_cmd_dir" != *"$LAUNCH"* ]] \
+  && [[ "$g81_cmd_lau" == *"$LAUNCH $CACHE $g81_sc_lau _supervise "* ]]
+check "81c the supervisor's /proc/<pid>/cmdline goes through the launcher only when the parent did" $?
+
+# 81d: the runner startups and compile counter line comes before the verdict.
+g81_shipped_n="$("$PY" -I - "$SCRIPT_SRC" <<'PYEOF'
+import ast, sys
+for node in ast.parse(open(sys.argv[1], encoding="utf-8").read()).body:
+    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "SELF_TEST_SHARDS":
+        print(ast.literal_eval(node.value).get("agent-run", 0))
+PYEOF
+)"
+shard_stub "1/$g81_shipped_n" $'new_fixture\nar status\nar status'
+"$PY" -I - "$OUT" "$SELF_NAME" <<'PYEOF'
+import re, sys
+lines = sys.argv[1].splitlines()
+prefix = sys.argv[2] + ": OK - "
+stat_idx = next((i for i, l in enumerate(lines) if re.fullmatch(r"runner startups: (\d+), compiled: (\d+)", l)), None)
+verd_idx = next((i for i, l in enumerate(lines) if l.startswith(prefix)), None)
+if stat_idx is None or verd_idx is None or not stat_idx < verd_idx:
+    sys.exit(1)
+m = re.fullmatch(r"runner startups: (\d+), compiled: (\d+)", lines[stat_idx])
+sys.exit(0 if int(m.group(1)) >= 2 and int(m.group(2)) == 1 else 1)
+PYEOF
+[ "$RC" -eq 0 ] && [ "$?" -eq 0 ]
+check "81d the runner startups and compile counter line comes before the verdict" $?
+
+# 81e: borrowing pool: <=11 at once, borrows only after queue empties, killed canary leaves no hang.
+new_impl_fixture
+armod '
+import contextlib, io, os, pathlib, tempfile, time
+
+fx = pathlib.Path(os.getcwd())
+log_dir = fx / ".g81e"
+log_dir.mkdir(exist_ok=True)
+events_log = log_dir / "events.log"
+allow_seen = log_dir / "allow.log"
+release_file = log_dir / "release"
+
+# 7 top-level stubs (width=4 -> base_jobs=11-3=8, queue has 4 initially so queued>0)
+stub_body = fx / "tools" / "prism" / "top-gate-test.sh"
+stub_body.write_text(
+    "#!/bin/sh\n"
+    f"echo \"top_start $1 $(date +%s%N)\" >> {str(events_log)!r}\n"
+    f"tries=0; while [ ! -e {str(release_file)!r} ] && [ $tries -lt 200 ]; do sleep 0.05; tries=$((tries+1)); done\n"
+    f"echo \"top_end $1 $(date +%s%N)\" >> {str(events_log)!r}\n"
+    "echo \"top-gate-test: OK - 5/5 checks passed\"\n",
+    encoding="utf-8",
+)
+stub_body.chmod(0o755)
+
+canary_body = fx / "tools" / "prism" / "canary-stub-gate-test.sh"
+canary_body.write_text(
+    "#!/usr/bin/env bash\n"
+    "allow_file=\"\"; jobs=1\n"
+    "while [ $# -gt 0 ]; do\n"
+    "  case \"$1\" in --allow-file) allow_file=\"$2\"; shift 2;; --jobs) jobs=\"$2\"; shift 2;; *) shift;; esac\n"
+    "done\n"
+    "read_allow() { local v; v=\"$(cat \"$allow_file\" 2>/dev/null || echo \"$jobs\")\"; [[ \"$v\" =~ ^[1-9][0-9]*$ ]] || v=\"$jobs\"; echo \"$v\"; }\n"
+    f"echo \"before_release $(read_allow)\" >> {str(allow_seen)!r}\n"
+    f"touch {str(release_file)!r}\n"
+    "tries=0\n"
+    "while [ \"$(read_allow)\" -le \"$jobs\" ] && [ $tries -lt 200 ]; do sleep 0.05; tries=$((tries+1)); done\n"
+    "a1=\"$(read_allow)\"\n"
+    f"echo \"after_empty $a1\" >> {str(allow_seen)!r}\n"
+    "tries=0\n"
+    "while [ \"$(read_allow)\" -lt 11 ] && [ $tries -lt 200 ]; do sleep 0.05; tries=$((tries+1)); done\n"
+    "a2=\"$(read_allow)\"\n"
+    f"echo \"at_end $a2\" >> {str(allow_seen)!r}\n"
+    "echo \"canary-stub-gate-test: OK - 5/5 checks passed\"\n",
+    encoding="utf-8",
+)
+canary_body.chmod(0o755)
+
+tests = [ar.SelfTest("canary", (str(canary_body),), (), "", 5, 60, "host", (), ())]
+for i in range(1, 8):
+    tests.append(ar.SelfTest(f"top{i}", (str(stub_body), str(i)), (), "", 5, 60, "host", (), ()))
+table = ar.replace(ar.load_table(), self_tests=tuple(tests))
+ar.SELF_TEST_SEED_SECONDS = {"canary": 100, **{f"top{i}": 10 for i in range(1, 8)}}
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    rc1 = ar.self_tests_run(table, ["--jobs", "4"])
+seen = dict(line.split() for line in allow_seen.read_text(encoding="utf-8").splitlines())
+ok = (
+    rc1 == ar.EX_OK
+    and int(seen.get("before_release", "0")) == 8
+    and int(seen.get("after_empty", "0")) > 8
+    and int(seen.get("at_end", "0")) == 11
+)
+
+# Killed canary leaves no hang
+kill_canary = fx / "tools" / "prism" / "canary-kill-gate-test.sh"
+kill_canary.write_text("#!/bin/sh\nkill -9 $$\n", encoding="utf-8")
+kill_canary.chmod(0o755)
+tests2 = [
+    ar.SelfTest("canary", (str(kill_canary),), (), "", 5, 60, "host", (), ()),
+    ar.SelfTest("top1", (str(stub_body), "k1"), (), "", 5, 60, "host", (), ()),
+]
+table2 = ar.replace(ar.load_table(), self_tests=tuple(tests2))
+buf2 = io.StringIO()
+with contextlib.redirect_stdout(buf2):
+    rc2 = ar.self_tests_run(table2, ["--jobs", "2"])
+ok = ok and rc2 == ar.EX_FAULT and "RED canary:" in buf2.getvalue()
+'
+check "81e borrowing stays at base while queue is non-empty, rises to 11 once queue empties, and a killed canary leaves no hang" $?
+
+# 81f: wait4 CPU of a grandchild that burns about 1 s is at least 0.8 s.
+new_fixture
+armod '
+import os, pathlib, sys, tempfile
+td = pathlib.Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or None))
+log = td / "cpu.log"
+burn_py = td / "burn.py"
+burn_py.write_text(
+    "import time\n"
+    "t = time.process_time()\n"
+    "while time.process_time() - t < 1.1:\n"
+    "    pass\n"
+    "print(\"OK - 1/1 checks passed\")\n",
+    encoding="utf-8",
+)
+cmd = ["/bin/sh", "-c", "/bin/sh -c \"$1 -I -B -S $2\" _ \"$1\" \"$2\"", "_", sys.executable, str(burn_py)]
+usage = []
+code = ar.run_logged(cmd, log, ar.tool_env(), 60.0, usage=usage)
+test = ar.SelfTest("burn", tuple(cmd), (), "", 1, 60, "host", (), ())
+rec = ar.run_body(ar.TestRun(test), log, ar.home_dir(), None, whole=True)
+ok = code == 0 and len(usage) == 1 and usage[0] >= 0.8 and rec["status"] == "green" and float(rec["cpu_seconds"]) >= 0.8
+'
+check "81f wait4 CPU of a grandchild burning about 1 s is at least 0.8 s in run_logged and run_body" $?
+
+# 81g: --limit exits 1 with FAIL line when over, OK when under, exit 2 on bad arg.
+new_impl_fixture
+pass_stub stub
+pass_table "stub:*"
+pass_commit
+echo 2 >"$FH/gate-mode/sleep"
+ar self-tests --run --time --limit 1
+g81_g_over_rc=$RC
+g81_g_over_out="$OUT"
+echo 0 >"$FH/gate-mode/sleep"
+ar self-tests --run --time --limit 60
+g81_g_under_rc=$RC
+g81_g_under_out="$OUT"
+ar self-tests --run --limit 0
+g81_g_bad0=$RC
+ar self-tests --run --limit nope
+g81_g_badx=$RC
+[ "$g81_g_over_rc" -eq 1 ] && grep -qE '^self-tests: FAIL - wall time [0-9]+ s over 1 s$' <<<"$g81_g_over_out" \
+  && grep -qF 'self-tests: resources ' <<<"$g81_g_over_out" \
+  && [ "$g81_g_under_rc" -eq 0 ] && grep -qE '^self-tests: OK - every body green, wall time [0-9]+ s$' <<<"$g81_g_under_out" \
+  && [ "$g81_g_bad0" -eq 2 ] && [ "$g81_g_badx" -eq 2 ]
+check "81g self-tests --run --limit exits 1 with FAIL over S s when over, OK when under, and exit 2 on bad values" $?
+
+# 81h: seed simulation within PASS_LIMIT_S; planted seed raise is red; part seed below GROUP_SECONDS is red.
+new_fixture
+armod '
+import re, subprocess
+seeds = ar.SELF_TEST_SEED_SECONDS
+limit = ar.PASS_LIMIT_S
+sim = ar.simulate_pass_seconds(seeds)
+ok = sim <= limit
+# Planted raises: canary over limit, and non-canary sum pushing slots over limit
+ok = ok and ar.simulate_pass_seconds({**seeds, "canary": limit + 1}) > limit
+ok = ok and ar.simulate_pass_seconds({**seeds, "cs": seeds["cs"] + 600}) > limit
+# Part seed lower bound: each agent-run part seed >= sum of its GROUP_SECONDS
+script_path = args[0]
+text = open(script_path, encoding="utf-8").read()
+gsec = dict(tok.split(":") for tok in re.search(r"^GROUP_SECONDS=\"([^\"]*)\"", text, re.M).group(1).split())
+gsec = {k: int(v) for k, v in gsec.items()}
+n = ar.SELF_TEST_SHARDS["agent-run"]
+out = subprocess.run(["bash", script_path, "--print-cut", str(n)], capture_output=True, text=True, check=True).stdout
+cut = ar.parse_cut(out, n)
+def parts_ok(seed_map):
+    for p in range(1, n + 1):
+        alone = sum(gsec[g.gid] for g in cut.groups if g.part == p)
+        if seed_map.get(f"agent-run {p}/{n}", 0) < alone:
+            return False
+    return True
+ok = ok and cut is not None and parts_ok(seeds)
+p1_alone = sum(gsec[g.gid] for g in cut.groups if g.part == 1)
+ok = ok and not parts_ok({**seeds, f"agent-run 1/{n}": p1_alone - 1})
+' "$SELF_SRC"
+check "81h seed simulation is within PASS_LIMIT_S, a planted seed raise exceeds it, and every agent-run part seed is at least its GROUP_SECONDS sum" $?
+
+# 81i: part-level selection rules and --range output.
+new_fixture
+armod '
+import subprocess
+script_path = args[0]
+n = ar.SELF_TEST_SHARDS["agent-run"]
+out = subprocess.run(["bash", script_path, "--print-cut", str(n)], capture_output=True, text=True, check=True).stdout
+cut = ar.parse_cut(out, n)
+ok = cut is not None
+g16 = next(g for g in cut.groups if g.gid == "16")
+g03 = next(g for g in cut.groups if g.gid == "03")
+g19 = next(g for g in cut.groups if g.gid == "19")
+fn = next(f for f in cut.funcs if f.group == "63")
+# Pick a line in g16 outside any function
+case_line = next(L for L in range(g16.start + 1, g16.end) if not any(f.start <= L <= f.end for f in cut.funcs))
+# 1) Case-line hunk selects its single part
+res_case = ar.parts_for_hunks(cut, [ar.Hunk(case_line, 1, ("old",), ("new",))])
+ok = ok and res_case == ((g16.part,), ("16",))
+# 2) Function-definition hunk selects all (None)
+ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(fn.start, 1, ("x",), ("y",))]) is None
+# 3) Preamble hunk selects all (None)
+ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(10, 1, ("x",), ("y",))]) is None
+# 4) PLAN hunk selects all (None)
+ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(case_line, 1, ("PLAN=\"x\"",), ("PLAN=\"y\"",))]) is None
+# 5) Shared group (03 or 19) selects all (None)
+ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(g03.start + 1, 1, ("x",), ("y",))]) is None
+ok = ok and ar.parts_for_hunks(cut, [ar.Hunk(g19.start + 1, 1, ("x",), ("y",))]) is None
+# 6) Boundary deletion between two groups in different parts selects both parts
+pair = next((a, b) for a, b in zip(cut.groups, cut.groups[1:]) if a.part != b.part and a.gid not in cut.shared and b.gid not in cut.shared and not any(f.start <= a.end <= f.end for f in cut.funcs))
+res_del = ar.parts_for_hunks(cut, [ar.Hunk(pair[0].end, 0, ("gone",), ())])
+ok = ok and res_del is not None and set(res_del[0]) == {pair[0].part, pair[1].part}
+# 7) Unreadable / binary / empty diff selects all (None)
+ok = ok and ar.parse_diff_u0(b"Binary files a/x and b/x differ\n") is None
+ok = ok and ar.parse_diff_u0(b"") is None
+ok = ok and ar.parts_for_hunks(cut, []) is None
+# 8) Preamble helpers (ar, good_cycle) are in cut.funcs so early_groups_for_hunks schedules their callers
+text = open(script_path, encoding="utf-8").read()
+fn_ar = next((f for f in cut.funcs if f.name == "ar" and f.group == "preamble"), None)
+fn_gc = next((f for f in cut.funcs if f.name == "good_cycle" and f.group == "preamble"), None)
+ok = ok and fn_ar is not None and fn_gc is not None
+if fn_ar is not None and fn_gc is not None:
+    eg_gc = ar.early_groups_for_hunks(cut, text, [ar.Hunk(fn_gc.start, 1, ("x",), ("y",))])
+    eg_ar = ar.early_groups_for_hunks(cut, text, [ar.Hunk(fn_ar.start, 1, ("x",), ("y",))])
+    ok = ok and "41" in eg_gc and "81" in eg_gc and "01" in eg_ar and "81" in eg_ar
+# 9) Rework with agent-run already green and canary still red keeps whole canary parts
+t_ar = ar.SelfTest("agent-run", ("tools/prism/agent-run-gate-test.sh",), (), "", 100, 60, "host", (), ())
+t_ca = ar.SelfTest("canary", ("tools/prism/canary-gate-test.sh",), (), "", 10, 60, "host", (), ())
+t_oth = ar.SelfTest("other", ("tools/prism/other-gate-test.sh",), (), "", 5, 60, "host", (), ())
+tests_r = (t_ar, t_oth, t_ca)
+w_sub = ar.Selection(False, "w", "s", 1, {"agent-run": "w", "canary": "w"}, {"other": "no"}, ("agent-run",), {"agent-run": (1, 2)})
+w_all = ar.Selection(False, "w", "s", 1, {"agent-run": "w", "canary": "w"}, {"other": "no"}, ("agent-run",), {})
+w_full = ar.Selection(False, "w", "s", 1, {"agent-run": "w", "canary": "w"}, {"other": "no"}, (), {})
+o_p2 = ar.Selection(False, "o", "s", 1, {"agent-run": "o", "canary": "o"}, {"other": "no"}, ("agent-run",), {"agent-run": (2,)})
+o_oth = ar.Selection(False, "o", "s", 1, {"other": "o", "canary": "o"}, {"agent-run": "no"}, ("other",), {})
+# 9a) whole needs (1,2), agent-run green, canary red, own touches (2,) -> agent-run runs (2,), canary watches (1,2)
+r1 = ar.rework_selection(tests_r, w_sub, o_p2, ["agent-run"])
+ok = ok and r1.parts == {"agent-run": (2,)} and dict(r1.parts_for_canary()) == {"agent-run": (1, 2)}
+# 9b) whole needs all parts, agent-run green, canary red, own touches (2,) -> agent-run runs (2,), canary watches all (empty canary_parts)
+r2 = ar.rework_selection(tests_r, w_all, o_p2, ["agent-run"])
+ok = ok and r2.parts == {"agent-run": (2,)} and dict(r2.parts_for_canary()) == {}
+# 9c) whole needs full unscoped canary, agent-run green, canary red, own touches (2,) -> canary runs unscoped with no --parts
+r3 = ar.rework_selection(tests_r, w_full, o_p2, ["agent-run"])
+ok = ok and r3.parts == {"agent-run": (2,)} and r3.scoped == () and dict(r3.parts_for_canary()) == {}
+# 9d) whole needs (1,2), agent-run green, canary red, own touches other -> agent-run carried, canary watches other + agent-run=(1,2)
+r4 = ar.rework_selection(tests_r, w_sub, o_oth, ["agent-run"])
+ok = ok and "agent-run" not in r4.chosen and r4.scoped == ("agent-run", "other") and dict(r4.parts_for_canary()) == {"agent-run": (1, 2)}
+# 9e) both agent-run and canary green for (1,2), own touches (2,) -> both restrict to (2,)
+r5 = ar.rework_selection(tests_r, w_sub, o_p2, ["agent-run", "canary"])
+ok = ok and r5.parts == {"agent-run": (2,)} and dict(r5.parts_for_canary()) == {"agent-run": (2,)}
+# 9f) recorded_selection_lines and test_label match parts_for_canary, never parts alone
+lines_r1 = ar.recorded_selection_lines({"gates": {"selection": r1.record(), "self_tests": {}}})
+lines_r2 = ar.recorded_selection_lines({"gates": {"selection": r2.record(), "self_tests": {}}})
+ok = ok and any("canary --only agent-run --parts agent-run=1,2," in l for l in lines_r1)
+ok = ok and any("canary --only agent-run," in l and "--parts" not in l for l in lines_r2)
+' "$SELF_SRC"
+g81_i_unit=$?
+# Real --range on a fixture repo editing one case line in agent-run-gate-test.sh,
+# with a planted trap command on line 2 proving read_script_cut never executes the script.
+new_impl_fixture
+g81_i_trap="$TMP/g81i-never-exec"
+rm -f "$g81_i_trap"
+"$PY" -I - "$SELF_SRC" "$FX/tools/prism/agent-run-gate-test.sh" "$g81_i_trap" <<'PYEOF'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines(True)
+lines.insert(1, f'touch "{sys.argv[3]}"; exit 99\n')
+open(sys.argv[2], "w", encoding="utf-8").write("".join(lines))
+PYEOF
+chmod 755 "$FX/tools/prism/agent-run-gate-test.sh"
+cat >"$FX/tools/prism/self-test-map.toml" <<'EOF'
+schema = 1
+[opens]
+"tools/prism/agent-run-gate-test.sh" = ["agent-run"]
+EOF
+"$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+head = text[: text.index("\n[[self_tests]]\n") + 1]
+head += (
+    '[[self_tests]]\nname = "agent-run"\nargv = ["tools/prism/agent-run-gate-test.sh"]\n'
+    'baseline = 100\ntimeout_s = 60\ncovers = []\n\n'
+    '[[self_tests]]\nname = "canary"\nargv = ["tools/prism/canary-gate-test.sh"]\n'
+    'baseline = 10\ntimeout_s = 60\ncovers = []\n'
+)
+open(path, "w", encoding="utf-8").write(head)
+PYEOF
+pass_commit
+# Edit one comment line inside group 16
+"$PY" -I - "$FX/tools/prism/agent-run-gate-test.sh" <<'PYEOF'
+import sys
+p = sys.argv[1]
+lines = open(p, encoding="utf-8").read().splitlines(True)
+i = next(idx for idx, l in enumerate(lines) if l.startswith("# --- 16 "))
+lines.insert(i + 1, "# 81i-case-line-edit\n")
+open(p, "w", encoding="utf-8").write("".join(lines))
+PYEOF
+git -C "$FX" add tools/prism/agent-run-gate-test.sh
+git -C "$FX" commit -q --no-verify -m "81i edit group 16"
+ar self-tests --range HEAD~1..HEAD
+[ "$g81_i_unit" -eq 0 ] && [ "$RC" -eq 0 ] && [ ! -e "$g81_i_trap" ] \
+  && grep -qE '^self-tests: Runs: agent-run \(part [1-6]/6\), because tools/prism/agent-run-gate-test\.sh hunks touch only group 16 \(part [1-6]/6\)$' <<<"$OUT" \
+  && grep -qE '^self-tests: Runs: canary --only agent-run --parts agent-run=[1-6], because ' <<<"$OUT"
+check "81i part-level selection narrows case-line hunks without executing the script, covers preamble helpers in early check, fails closed on functions/preamble/PLAN/shared/unreadable, spans boundary deletions, and --range prints the reason" $?
+
+# 81j: a part with one case short is red.
+new_impl_fixture
+armod '
+import os, pathlib, tempfile
+td = pathlib.Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR") or None))
+stub = td / "part-gate-test.sh"
+stub.write_text("#!/bin/sh\necho \"part-gate-test: OK - $CNT/$CNT cases passed, shard $2\"\n", encoding="utf-8")
+stub.chmod(0o755)
+test = ar.SelfTest("agent-run", (str(stub),), (("CNT", "9"),), "", 100, 60, "host", (), ())
+item_short = ar.TestRun(test, shard=2, shards=6, expected_count=10)
+log1 = td / "short.log"
+log1.write_text("")
+rec_short = ar.run_body(item_short, log1, ar.home_dir(), None, whole=False)
+agg_short = ar.shard_record(test, [(item_short, rec_short)], subset=True)
+test_ok = ar.SelfTest("agent-run", (str(stub),), (("CNT", "10"),), "", 100, 60, "host", (), ())
+item_ok = ar.TestRun(test_ok, shard=2, shards=6, expected_count=10)
+log2 = td / "ok.log"
+log2.write_text("")
+rec_ok = ar.run_body(item_ok, log2, ar.home_dir(), None, whole=False)
+agg_ok = ar.shard_record(test_ok, [(item_ok, rec_ok)], subset=True)
+ok = (
+    rec_short["status"] == "red" and agg_short["status"] == "red"
+    and rec_ok["status"] == "green" and agg_ok["status"] == "green"
+    and agg_ok["count"] == 10 and agg_ok["expected_count"] == 10
+)
+'
+check "81j a part-subset run with one case short is red, and one matching its exact PLAN share is green" $?
+
+# 81k: red early check goes back before reviewer (empty call log) and counts attempt; green runs reviewer after and whole-script green is not re-run.
+new_impl_fixture
+printf 'tools/prism/stub-gate-test.sh\n' >"$ART"
+cat >"$FX/tools/prism/stub-gate-test.sh" <<'EOF'
+#!/bin/sh
+echo "run" >>"$HOME/gate-mode/stub-runs"
+echo "stub-gate-test: OK - 5/5 checks passed"
+EOF
+chmod 755 "$FX/tools/prism/stub-gate-test.sh"
+pass_commit
+# Log every reviewer stub invocation to its captured stderr via review.sh.
+printf 'echo "probe review-stub-called" >&2\n' >"$FH/.claude/review.sh"
+# Red-only case (1 attempt): reviewer stub is never called (0 stderr call logs, 0 rounds).
+cat >"$TMP/dev-81k-red" <<'EOF'
+cat >tools/prism/stub-gate-test.sh <<'INNER'
+#!/bin/sh
+echo "run" >>"$HOME/gate-mode/stub-runs"
+echo "FAIL  81k planted red"
+echo "stub-gate-test: FAILED - 1 of 5 checks failed"
+exit 1
+INNER
+chmod 755 tools/prism/stub-gate-test.sh
+EOF
+"$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read().replace("\n[developer]\n", "\n[developer]\nmax_attempts = 1\n", 1)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+pass_commit
+cycle "$TMP/dev-81k-red"
+g81_k_red_calls="$(grep -rlF 'probe review-stub-called' "$SDIR/review" 2>/dev/null | wc -l | tr -d ' ')"
+g81_k_red_ok=0
+impl_status_is red_gate && [ "$g81_k_red_calls" -eq 0 ] && [ ! -e "$SDIR/review/1-1" ] \
+  && grep -qF '"event": "red_early_check"' "$SDIR/events.jsonl" \
+  && [ "$(ifield 'len(i["attempts"])')" = 1 ] || g81_k_red_ok=1
+# Red attempt 1 -> fixed attempt 2: reviewer called once (attempt 2 only), whole script not re-run in pass
+new_impl_fixture
+printf 'tools/prism/stub-gate-test.sh\n' >"$ART"
+cat >"$FX/tools/prism/stub-gate-test.sh" <<'EOF'
+#!/bin/sh
+echo "run" >>"$HOME/gate-mode/stub-runs"
+echo "stub-gate-test: OK - 5/5 checks passed"
+EOF
+chmod 755 "$FX/tools/prism/stub-gate-test.sh"
+pass_commit
+printf 'echo "probe review-stub-called" >&2\n' >"$FH/.claude/review.sh"
+cat >"$TMP/dev-81k-fix" <<'EOF'
+if ! grep -qF 'attempt1 red' tools/prism/stub-gate-test.sh; then
+  cat >tools/prism/stub-gate-test.sh <<'INNER'
+#!/bin/sh
+echo "run" >>"$HOME/gate-mode/stub-runs"
+echo "FAIL  81k attempt1 red"
+echo "stub-gate-test: FAILED - 1 of 5 checks failed"
+exit 1
+INNER
+else
+  cat >tools/prism/stub-gate-test.sh <<'INNER'
+#!/bin/sh
+# attempt2 fixed
+echo "run" >>"$HOME/gate-mode/stub-runs"
+echo "stub-gate-test: OK - 5/5 checks passed"
+INNER
+fi
+chmod 755 tools/prism/stub-gate-test.sh
+EOF
+cycle "$TMP/dev-81k-fix"
+g81_k_fix_calls="$(grep -rlF 'probe review-stub-called' "$SDIR/review"/*/a-stderr.log 2>/dev/null | wc -l | tr -d ' ')"
+[ "$g81_k_red_ok" -eq 0 ] && impl_status_is ok \
+  && [ "$g81_k_fix_calls" -eq 1 ] && [ ! -e "$SDIR/review/2-1" ] \
+  && [ "$(gfield 'len(g["review"]["rounds"])')" = 1 ] \
+  && [ "$(wc -l <"$FH/gate-mode/stub-runs" 2>/dev/null || echo 0)" -eq 2 ] \
+  && [ "$(gfield 'g["self_tests"]["stub"].get("early")')" = true ] \
+  && grep -qF '## Early check: stub' "$(idir 2)/prompt.md"
+check "81k red early check goes back before the reviewer (empty call log) and counts the attempt; green runs the reviewer after and does not re-run a whole script in the pass" $?
+
+# 81l: undeclared read in a changed group makes the early scoped canary red before the reviewer.
+new_impl_fixture
+rm -f "$FX/tools/prism/stub-gate-test.sh"
+cp "$HERE/canary-gate-test.sh" "$FX/tools/prism/canary-gate-test.sh"
+chmod 755 "$FX/tools/prism/canary-gate-test.sh"
+mkdir -p "$FX/src/pkg" "$FX/tests" "$FX/.venv/bin"
+printf '.venv/\n' >>"$FX/.gitignore"
+printf '#!/bin/sh\nexec "%s" "$@"\n' "$PY" >"$FX/.venv/bin/python"
+chmod 755 "$FX/.venv/bin/python"
+printf '"""pkg."""\n' >"$FX/src/pkg/__init__.py"
+printf '"""tests."""\n' >"$FX/tests/__init__.py"
+printf '"""conftest."""\n' >"$FX/tests/conftest.py"
+printf 'repo = "FixtureRepo"\ninherited_names = "FixtureRepo"\n' >"$FX/tools/prism/project.toml"
+cat >>"$FX/Makefile" <<'EOF'
+test:
+	@.venv/bin/python -I -c 'import sys; sys.path[:0] = [".", "src"]; import pkg; import tests.test_canary_marker as m; m.test_canary()'
+EOF
+cat >"$FX/tools/prism/test-gate-test.sh" <<'EOF'
+#!/bin/sh
+echo "test-gate-test: OK - 1/1 checks passed"
+EOF
+chmod 755 "$FX/tools/prism/test-gate-test.sh"
+"$PY" -I - "$FX/tools/prism/agent-run-gate-test.sh" <<'PYEOF'
+import sys
+# Build the mini fixture script via Python so literal markers never appear at col 0 here.
+lines = [
+    "#!/usr/bin/env bash",
+    "set -uo pipefail",
+    'HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
+    'ROOT="$(git -C "$HERE" rev-parse --show-toplevel)"',
+    'PLAN="01:1 02:1"',
+    'GROUP_SECONDS="01:1 02:1"',
+    'RUN_ONLY=""',
+    'if [ "${1:-}" = --groups ]; then RUN_ONLY="$2"; fi',
+    "# BEGIN " + "cases",
+    "{",
+    "# --" + "- 01 a",
+    'if [ -z "$RUN_ONLY" ] || [ "$RUN_ONLY" = 01 ]; then',
+    '  echo "PASS  01a"',
+    "fi",
+    "# --" + "- 02 b",
+    'if [ -z "$RUN_ONLY" ] || [ "$RUN_ONLY" = 02 ]; then',
+    "  # GROUP02_BODY",
+    '  echo "PASS  02a"',
+    "fi",
+    "BODY_ENDED=1",
+    "}",
+    "# END " + "cases",
+    'if [ -n "$RUN_ONLY" ]; then',
+    '  echo "agent-run-gate-test: GROUPS $RUN_ONLY - 1/1 cases passed"',
+    "else",
+    '  echo "agent-run-gate-test: OK - 2/2 cases passed"',
+    "fi",
+]
+open(sys.argv[1], "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PYEOF
+chmod 755 "$FX/tools/prism/agent-run-gate-test.sh"
+"$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+t = t.replace("\n[developer]\n", "\n[developer]\nmax_attempts = 1\n", 1)
+head = t[: t.index("\n[[self_tests]]\n") + 1]
+head += (
+    '[[self_tests]]\nname = "test"\nargv = ["tools/prism/test-gate-test.sh"]\n'
+    'baseline = 1\ntimeout_s = 60\nprofile = "gate"\ncovers = []\nstage_reads = ["src/", "tests/"]\n\n'
+    '[[self_tests]]\nname = "agent-run"\nargv = ["tools/prism/agent-run-gate-test.sh"]\n'
+    'baseline = 2\ntimeout_s = 60\ncovers = []\n\n'
+    '[[self_tests]]\nname = "canary"\nargv = ["tools/prism/canary-gate-test.sh"]\n'
+    'baseline = 10\ntimeout_s = 120\ncovers = []\n'
+)
+open(p, "w", encoding="utf-8").write(head)
+PYEOF
+cat >"$FX/tools/prism/self-test-map.toml" <<'EOF'
+schema = 1
+
+[opens]
+"tools/prism/agent-run-gate-test.sh" = ["agent-run"]
+"tools/prism/approvers" = []
+"tools/prism/fake-verify.sh" = []
+"tools/prism/gitleaks.toml" = []
+"tools/prism/guard.py" = []
+"tools/prism/guard.toml" = []
+"tools/prism/project.toml" = []
+"tools/prism/test-gate-test.sh" = []
+EOF
+pass_commit
+printf 'tools/prism/agent-run-gate-test.sh\n' >"$ART"
+printf 'echo "probe review-stub-called" >&2\n' >"$FH/.claude/review.sh"
+cat >"$TMP/dev-81l" <<'EOF'
+sed -i 's|# GROUP02_BODY|cat "$ROOT/docs/d.md" >/dev/null|' tools/prism/agent-run-gate-test.sh
+EOF
+cycle "$TMP/dev-81l"
+g81_l_calls="$(grep -rlF 'probe review-stub-called' "$SDIR/review" 2>/dev/null | wc -l | tr -d ' ')"
+impl_status_is red_gate && [ "$g81_l_calls" -eq 0 ] && [ ! -e "$SDIR/review/1-1" ] \
+  && grep -qF '"event": "red_early_check"' "$SDIR/events.jsonl" \
+  && grep -qF 'canary' "$SDIR/events.jsonl" \
+  && grep -qF 'docs/d.md' "$SDIR/gates/early-test-canary.log"
+check "81l an undeclared read in a changed agent-run group makes the early scoped canary red before the reviewer" $?
+
+# 81m: sabotage mutants of 81b, 81i and 81k are caught, with --check-targets coverage.
+g81_m_ok=0
+# Mutant of 81b: bypass _dir_trusted in a copy of LAUNCH -> poison in 0755 dir loads (exit 99)
+g81_m_launch="$TMP/g81m-launch.py"
+"$PY" -I - "$LAUNCH" "$g81_m_launch" <<'PYEOF'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+mut = src.replace("stat.S_IMODE(st.st_mode) == 0o700", "True", 1)
+assert mut != src
+open(sys.argv[2], "w", encoding="utf-8").write(mut)
+PYEOF
+"$PY" -I -B -S "$g81_m_launch" "$g81_b_dir/c4" "$g81_b_dir/s.py" >/dev/null 2>&1
+[ "$?" -eq 99 ] || g81_m_ok=1
+# Mutant of 81i (checked by --check-targets): ignoring function spans lets a function hunk select a single part
+new_fixture
+mutate 'if any(f.start <= hi and lo <= f.end for f in cut.funcs):' 'if False:' || g81_m_ok=1
+armod '
+import subprocess
+n = ar.SELF_TEST_SHARDS["agent-run"]
+out = subprocess.run(["bash", args[0], "--print-cut", str(n)], capture_output=True, text=True, check=True).stdout
+cut = ar.parse_cut(out, n)
+fn = next(f for f in cut.funcs if f.group == "63")
+ok = ar.parts_for_hunks(cut, [ar.Hunk(fn.start, 1, ("x",), ("y",))]) is None
+' "$SELF_SRC" && g81_m_ok=1
+# Mutant of 81k (checked by --check-targets): ignoring red early_red lets the reviewer run on a red early check
+new_impl_fixture
+mutate 'if early_red:' 'if False and early_red:' || g81_m_ok=1
+printf 'tools/prism/stub-gate-test.sh\n' >"$ART"
+"$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read().replace("\n[developer]\n", "\n[developer]\nmax_attempts = 1\n", 1)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+pass_commit
+printf 'echo "probe review-stub-called" >&2\n' >"$FH/.claude/review.sh"
+cycle "$TMP/dev-81k-red"
+g81_m_calls="$(grep -rlF 'probe review-stub-called' "$SDIR/review" 2>/dev/null | wc -l | tr -d ' ')"
+[ "$g81_m_calls" -ge 1 ] || g81_m_ok=1
+[ "$g81_m_ok" -eq 0 ]
+check "81m sabotage mutants of 81b, 81i and 81k are caught, with --check-targets coverage" $?
+group_end 81
+
 # --- guard: break a copy of this script on purpose ---------------------------------
 # The copy keeps the real harness, ledger, verdict and exit guard; only its case body
 # is replaced, so it is fast and cannot recurse.
@@ -15220,6 +16253,11 @@ BODY_ENDED=1
 
 # The verdict sits outside the body, so a discarded body still reaches it.
 REACHED_VERDICT=1
+if [ -f "$CACHE.stats" ]; then
+  awk '/^s$/{s++} /^c$/{c++} END{printf "runner startups: %d, compiled: %d\n", s+0, c+0}' "$CACHE.stats"
+else
+  echo "runner startups: 0, compiled: 0"
+fi
 want=0
 for g in $PLAN; do want=$((want + ${g##*:})); done
 if [ -n "$GROUPS_LABEL" ]; then

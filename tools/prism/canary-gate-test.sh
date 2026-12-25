@@ -52,8 +52,13 @@ set -uo pipefail
 
 SELF_NAME="canary-gate-test"
 ONLY=""
+ALLOW_FILE=""
+PARTS_ARGS=()
+GROUPS_ARG=""
 # The nested runs go CANARY_JOBS at a time, or --jobs N, which the runner passes so that
-# no more than its PEAK_TEST_BODIES self-test bodies run at once (ADR-0041).
+# no more than its PEAK_TEST_BODIES self-test bodies run at once (ADR-0041). When given
+# --allow-file F, canary re-reads F before each nested start so it can borrow freed
+# top-level slots once the runner's queue empties (ADR-0063).
 CANARY_JOBS=6
 JOBS="$CANARY_JOBS"
 while [ "$#" -gt 0 ]; do
@@ -61,8 +66,14 @@ while [ "$#" -gt 0 ]; do
     ONLY="$2"
   elif [ "$1" = "--jobs" ] && [ "$#" -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]?$ ]]; then
     JOBS="$2"
+  elif [ "$1" = "--allow-file" ] && [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$ALLOW_FILE" ]; then
+    ALLOW_FILE="$2"
+  elif [ "$1" = "--parts" ] && [ "$#" -ge 2 ] && [ -n "$2" ]; then
+    PARTS_ARGS+=("$2")
+  elif [ "$1" = "--groups" ] && [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$GROUPS_ARG" ]; then
+    GROUPS_ARG="$2"
   else
-    echo "$SELF_NAME: usage: canary-gate-test.sh [--only NAME[,NAME...]] [--jobs N]" >&2
+    echo "$SELF_NAME: usage: canary-gate-test.sh [--only NAME[,NAME...]] [--jobs N] [--allow-file FILE] [--parts NAME=i[,j...]] [--groups G[,G...]]" >&2
     exit 2
   fi
   shift 2
@@ -93,6 +104,75 @@ for f in "$TABLE" "$MAP"; do
     exit 1
   fi
 done
+
+# Validate --only, --parts and --groups up front before cloning so bad flags exit 2 fast.
+HOST_TESTS="$("$PY" -I -B - "$TABLE" "$ONLY" <<'PYEOF'
+import sys, tomllib
+tests = tomllib.load(open(sys.argv[1], "rb"))["self_tests"]
+host = [t["name"] for t in tests if t.get("profile", "host") == "host" and t["name"] != "canary"]
+only = [name for name in sys.argv[2].split(",") if name] if sys.argv[2] else host
+if len(set(only)) != len(only) or any(name not in host for name in only):
+    sys.exit(2)
+print(" ".join(name for name in host if name in only))
+PYEOF
+)"
+if [ "$?" -ne 0 ]; then
+  echo "$SELF_NAME: --only takes host self-tests from the table, each once: $ONLY" >&2
+  exit 2
+fi
+PARTS_INFO="$("$PY" -I -B - "$HERE/agent-run.py" "$HERE/agent-run-gate-test.sh" "$HOST_TESTS" "$GROUPS_ARG" "${PARTS_ARGS[@]+"${PARTS_ARGS[@]}"}" <<'PYEOF'
+import ast, re, sys
+
+runner, ar_script, host_str, groups_arg, *parts_args = sys.argv[1:]
+hosts = host_str.split()
+tree = ast.parse(open(runner, encoding="utf-8").read())
+sharded = {}
+for node in tree.body:
+    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "SELF_TEST_SHARDS":
+        sharded = {k: v for k, v in ast.literal_eval(node.value).items() if isinstance(v, int) and v > 1}
+
+parts_by_name = {}
+for spec in parts_args:
+    m = re.fullmatch(r"([a-z0-9-]+)=([1-9](?:,[1-9])*)", spec)
+    if not m:
+        sys.exit(2)
+    name, raw = m.group(1), m.group(2)
+    if name in parts_by_name or name not in sharded or name not in hosts:
+        sys.exit(2)
+    nums = [int(x) for x in raw.split(",")]
+    if len(set(nums)) != len(nums) or any(not 1 <= p <= sharded[name] for p in nums):
+        sys.exit(2)
+    parts_by_name[name] = nums
+
+if groups_arg:
+    if "agent-run" not in hosts or "agent-run" in parts_by_name:
+        sys.exit(2)
+    gids = groups_arg.split(",")
+    if any(not g for g in gids) or len(set(gids)) != len(gids):
+        sys.exit(2)
+    plan_m = re.search(r'^PLAN="([^"]*)"', open(ar_script, encoding="utf-8").read(), re.M)
+    valid = {tok.split(":")[0] for tok in plan_m.group(1).split()} if plan_m else set()
+    if any(g not in valid for g in gids):
+        sys.exit(2)
+
+ordered = [name for name in hosts if name in parts_by_name]
+pmap = " ".join(f"{name}:{','.join(str(p) for p in parts_by_name[name])}" for name in ordered)
+psummary = " ".join(f"{name}={','.join(str(p) for p in parts_by_name[name])}" for name in ordered)
+partial = [name for name in ordered if len(parts_by_name[name]) < sharded[name]]
+if groups_arg and "agent-run" not in partial:
+    partial.append("agent-run")
+print(pmap)
+print(psummary)
+print(" ".join(partial))
+PYEOF
+)"
+if [ "$?" -ne 0 ]; then
+  echo "$SELF_NAME: invalid --parts or --groups argument" >&2
+  exit 2
+fi
+PARTS_MAP="$(sed -n '1p' <<<"$PARTS_INFO")"
+PARTS_SUMMARY="$(sed -n '2p' <<<"$PARTS_INFO")"
+PARTIAL_TESTS="$(sed -n '3p' <<<"$PARTS_INFO")"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/canary.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
@@ -275,25 +355,12 @@ with open(log, "wb") as out:
             os.killpg(proc.pid, signal.SIGKILL)
 sys.exit(code)
 PYEOF
-HOST_TESTS="$("$PY" -I -B - "$TABLE" "$ONLY" <<'PYEOF'
-import sys, tomllib
-tests = tomllib.load(open(sys.argv[1], "rb"))["self_tests"]
-host = [t["name"] for t in tests if t.get("profile", "host") == "host" and t["name"] != "canary"]
-only = [name for name in sys.argv[2].split(",") if name] if sys.argv[2] else host
-if len(set(only)) != len(only) or any(name not in host for name in only):
-    sys.exit(2)
-print(" ".join(name for name in host if name in only))
-PYEOF
-)"
-if [ "$?" -ne 0 ]; then
-  echo "$SELF_NAME: --only takes host self-tests from the table, each once: $ONLY" >&2
-  exit 2
-fi
 marker_fired() { [ -s "$MARKER" ]; }
 named_in_marker() { grep -qF -- "$1" "$MARKER"; }
 reached_verdict() { # the last line is that self-test's own summary, pass or fail; a
-  # shard's OK line names its part and groups after it (ADR-0041), and case 07d holds that
-  tail -n 1 "$1" | grep -E ': (OK - [0-9]+/[0-9]+ (cases|checks) passed(, shard [1-9]/[1-9]: .+)?|FAILED - [0-9]+ of [0-9]+ (cases|checks) failed)$' >/dev/null
+  # shard's OK line names its part and groups after it (ADR-0041), and --groups prints
+  # GROUPS <list> - N/N cases passed or FAILED (ADR-0063); case 07d holds this
+  tail -n 1 "$1" | grep -E ': (OK - [0-9]+/[0-9]+ (cases|checks) passed(, shard [1-9]/[1-9]: .+)?|FAILED - [0-9]+ of [0-9]+ (cases|checks) failed|GROUPS [a-z0-9,]+ - [0-9]+/[0-9]+ cases passed|GROUPS [a-z0-9,]+ FAILED - [0-9]+ of [0-9]+ cases failed \(plan: .+; ran: .*\))$' >/dev/null
 }
 # Each nested self-test gets a short TMPDIR inside canary's own $TMP so removing $TMP
 # removes them on exit or signal while keeping paths short for context-stats.
@@ -433,12 +500,14 @@ for item in bad[:20]:
     print(item)
 sys.exit(1 if bad else 0)
 PYEOF
-# map.py <clone> <map> <reads dir> <full|scoped> <name>...: the map against every measured
-# self-test. A row keeps its entries for a self-test that did not run, so a scoped run
-# corrects only what it measured. Each wrong row is printed as it should read.
+# map.py <clone> <map> <reads dir> <full|scoped> <partial csv> <name>...: the map against
+# every measured self-test. A row keeps its entries for a self-test that did not run, and
+# for a partial (part- or group-scoped) self-test keeps existing entries so tools-dead is
+# not checked on parts while tools-undeclared still fails (ADR-0063).
 cat >"$TMP/map.py" <<'PYEOF'
 import ast, json, os, subprocess, sys, tomllib
-clone, map_path, reads_dir, scope, *ran = sys.argv[1:]
+clone, map_path, reads_dir, scope, partial_csv, *ran = sys.argv[1:]
+partial = {name for name in partial_csv.split(",") if name}
 script = open(f"{clone}/tools/prism/agent-run.py", encoding="utf-8").read()
 constants = {node.targets[0].id: node.value for node in ast.parse(script).body
              if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)}
@@ -485,7 +554,11 @@ for name in ran:
 corrected = []
 for path in sorted((tracked - set(unmapped)) | (set(rows) - set(unmapped))):
     old = rows.get(path, []) if isinstance(rows.get(path, []), list) else []
-    want = [n for n in order if (n in opened and path in opened[n]) or (n not in opened and n in old)]
+    want = [
+        n for n in order
+        if (n in opened and (path in opened[n] or (n in partial and n in old)))
+        or (n not in opened and n in old)
+    ]
     if path in rows and want != old:
         corrected.append(f'"{path}" = {json.dumps(want)}')
 for line in problems:
@@ -534,12 +607,39 @@ settle_clones() { # settle_clones <name>...: so git's racy-entry recheck cannot 
     git -C "$dir" status --porcelain >/dev/null
   done
 }
+current_allow() { # current_allow: read --allow-file if set and valid, else $JOBS
+  local v=""
+  if [ -n "$ALLOW_FILE" ] && [ -r "$ALLOW_FILE" ]; then
+    read -r v <"$ALLOW_FILE" 2>/dev/null || v=""
+    if [[ "$v" =~ ^[1-9][0-9]*$ ]]; then
+      echo "$v"
+      return
+    fi
+  fi
+  echo "$JOBS"
+}
+is_partial() { # is_partial <name>: 0 when <name> ran only a subset of parts or groups
+  case " $PARTIAL_TESTS " in *" $1 "*) return 0 ;; *) return 1 ;; esac
+}
+parts_for() { # parts_for <name>: space-separated part indices selected for sharded <name>
+  local spec k
+  for spec in $PARTS_MAP; do
+    if [ "${spec%%:*}" = "$1" ]; then
+      printf '%s\n' "${spec##*:}" | tr ',' ' '
+      return
+    fi
+  done
+  k="$(shard_count "$1")"
+  [ "$k" -gt 0 ] && seq -s ' ' 1 "$k"
+}
 watched_run() { # watched_run <name or name@k>: that self-test, or its part k, in its own clone, watched
   local dir="$TMP/clones/$1/$(basename "$ROOT")" w="" one_pid="" tries=0 extra=() subtmp
   trap '[ -n "${one_pid:-}" ] && kill -TERM "$one_pid" 2>/dev/null || true; [ -n "${w:-}" ] && kill -TERM "$w" 2>/dev/null || true; wait 2>/dev/null || true; exit 130' INT TERM HUP
-  case "$1" in *@*) extra=(--shard "${1##*@}/$(shard_count "${1%@*}")") ;; esac
+  case "$1" in
+    *@*) extra=(--shard "${1##*@}/$(shard_count "${1%@*}")") ;;
+    agent-run) [ -n "$GROUPS_ARG" ] && extra=(--groups "$GROUPS_ARG") ;;
+  esac
   subtmp="$(mktemp -d "$TMP/t/XXXX")"
-  echo "start $1 $(date +%s%N)" >>"$TMP/pool.log"
   "$PY" -I -B "$TMP/watch.py" "$dir" "$TMP/$1.reads" "$TMP/$1.ready" &
   w=$!
   while [ ! -e "$TMP/$1.ready" ] && [ "$tries" -lt 300 ]; do
@@ -592,12 +692,16 @@ def seed(item):
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 print(" ".join(sorted(sys.argv[3:], key=seed, reverse=True)))
 PYEOF
-host_items() { # host_items: what runs, each sharded one as its parts, the longest first
+host_items() { # host_items: what runs, each sharded one as its selected parts, the longest first
   local name k i items=()
   for name in $HOST_TESTS; do
+    if [ "$name" = "agent-run" ] && [ -n "$GROUPS_ARG" ]; then
+      items+=("$name")
+      continue
+    fi
     k="$(shard_count "$name")"
     if [ "$k" -gt 0 ]; then
-      for i in $(seq 1 "$k"); do items+=("$name@$i"); done
+      for i in $(parts_for "$name"); do items+=("$name@$i"); done
     else
       items+=("$name")
     fi
@@ -618,7 +722,7 @@ for path in parts:
 json.dump(merged, open(out, "w"), sort_keys=True)
 PYEOF
 run_all_host_tests() {
-  local name item items k i
+  local name item items k i allow
   items="$(host_items)"
   for item in $items; do
     clone_for "$item"
@@ -628,32 +732,53 @@ run_all_host_tests() {
   : >"$TMP/pool.log"
   : >"$TMP/start-order"
   for item in $items; do
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
-      wait -n
-    done
+    if [ -n "$ALLOW_FILE" ]; then
+      while :; do
+        allow="$(current_allow)"
+        [ "$(jobs -rp | wc -l)" -lt "$allow" ] && break
+        sleep 0.2
+      done
+    else
+      allow="$JOBS"
+      while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
+        wait -n
+      done
+    fi
     printf '%s\n' "$item" >>"$TMP/start-order"
+    echo "start $item $(date +%s%N) $allow" >>"$TMP/pool.log"
     watched_run "$item" &
   done
   wait
   for name in $HOST_TESTS; do
+    [ "$name" = "agent-run" ] && [ -n "$GROUPS_ARG" ] && continue
     k="$(shard_count "$name")"
     [ "$k" -gt 0 ] || continue
     # shellcheck disable=SC2046
-    "$PY" -I -B "$TMP/merge.py" "$TMP/$name.reads" $(for i in $(seq 1 "$k"); do printf '%s ' "$TMP/$name@$i.reads"; done)
-    for i in $(seq 1 "$k"); do cat "$TMP/$name@$i.log"; done >"$TMP/$name.log"
+    "$PY" -I -B "$TMP/merge.py" "$TMP/$name.reads" $(for i in $(parts_for "$name"); do printf '%s ' "$TMP/$name@$i.reads"; done)
+    for i in $(parts_for "$name"); do cat "$TMP/$name@$i.log"; done >"$TMP/$name.log"
   done
 }
-reached_all() { # reached_all <name>: it, or every part of it, reached its own verdict
+reached_all() { # reached_all <name>: it, or every selected part of it, reached its own verdict
   local k i
+  if [ "$1" = "agent-run" ] && [ -n "$GROUPS_ARG" ]; then
+    reached_verdict "$TMP/$1.log"
+    return
+  fi
   k="$(shard_count "$1")"
   [ "$k" -gt 0 ] || { reached_verdict "$TMP/$1.log"; return; }
-  for i in $(seq 1 "$k"); do
+  for i in $(parts_for "$1"); do
     reached_verdict "$TMP/$1@$i.log" || return 1
   done
 }
-clone_of() { # clone_of <name>: its clone, or its first part's, all of them the same tree
+clone_of() { # clone_of <name>: its clone, or its first selected part's, all of them the same tree
+  local first_p
+  if [ "$1" = "agent-run" ] && [ -n "$GROUPS_ARG" ]; then
+    printf '%s' "$TMP/clones/$1/$(basename "$ROOT")"
+    return
+  fi
   if [ "$(shard_count "$1")" -gt 0 ]; then
-    printf '%s' "$TMP/clones/$1@1/$(basename "$ROOT")"
+    first_p="$(parts_for "$1" | awk '{print $1}')"
+    printf '%s' "$TMP/clones/$1@${first_p}/$(basename "$ROOT")"
   else
     printf '%s' "$TMP/clones/$1/$(basename "$ROOT")"
   fi
@@ -694,7 +819,7 @@ check "00d it watches the host-run self-tests, not itself" $?
 ! marker_fired
 check "00e planting the marker fired nothing" $?
 if [ -z "$ONLY" ]; then
-  "$PY" -I -B "$TMP/map.py" "$C" "$C/tools/prism/self-test-map.toml" "$TMP" full >"$TMP/keys.out" 2>&1
+  "$PY" -I -B "$TMP/map.py" "$C" "$C/tools/prism/self-test-map.toml" "$TMP" full "" >"$TMP/keys.out" 2>&1
   ! grep -qE '^(missing|extra|forbidden|bad) row' "$TMP/keys.out" && ! grep -qF 'cannot be read' "$TMP/keys.out" && ! grep -qF 'is not a schema 1 map' "$TMP/keys.out"
   check "00g the map has one row for each tracked tools/prism/ file but the four that decide selection" $?
   grep -E '^(missing|extra|forbidden|bad) row|cannot be read|not a schema' "$TMP/keys.out" | head -10 | sed 's/^/        /'
@@ -729,9 +854,17 @@ for name in $HOST_TESTS; do
     pass "01 $name did not run the repo's own code"
   fi
   reads_check "01 $name opens only what its covers and stage_reads declare" "$name" undeclared
-  reads_check "01 $name opens every path its covers names" "$name" dead
+  if is_partial "$name"; then
+    pass "01 $name opens every path its covers names (not checked on parts)"
+  else
+    reads_check "01 $name opens every path its covers names" "$name" dead
+  fi
   reads_check "01 $name opens no tools/prism/ file whose map row leaves it out" "$name" tools-undeclared
-  reads_check "01 $name opens every tools/prism/ file whose map row names it" "$name" tools-dead
+  if is_partial "$name"; then
+    pass "01 $name opens every tools/prism/ file whose map row names it (not checked on parts)"
+  else
+    reads_check "01 $name opens every tools/prism/ file whose map row names it" "$name" tools-dead
+  fi
 done
 if marker_fired && ! grep -qvF -e '-gate-test.sh' "$MARKER"; then
   pass "02 every firing was named, so none is unexplained"
@@ -743,20 +876,60 @@ else
 fi
 : >"$MARKER"
 
-# --- the nested runs: bounded, and sharded as the runner shards (ADR-0041) -----------------
-"$PY" -I -B - "$TMP/pool.log" "$JOBS" <<'PYEOF'
+# --- the nested runs: bounded, and sharded as the runner shards (ADR-0041, ADR-0063) ------
+"$PY" -I -B - "$TMP/pool.log" "$JOBS" "${ALLOW_FILE:+1}" <<'PYEOF'
 import sys
 events = []
+max_allow = 0
 for line in open(sys.argv[1]):
-    kind, _, at = line.split()
-    events.append((int(at), 0 if kind == "end" else 1))
+    parts = line.split()
+    kind, at = parts[0], int(parts[2])
+    allow = int(parts[3]) if kind == "start" and len(parts) > 3 else int(sys.argv[2])
+    if kind == "start":
+        max_allow = max(max_allow, allow)
+    events.append((at, 0 if kind == "end" else 1))
 live = peak = 0
 for _, step in sorted(events):
     live += 1 if step else -1
     peak = max(peak, live)
-sys.exit(0 if 0 < peak <= int(sys.argv[2]) and live == 0 else 1)
+bound = max_allow if sys.argv[3] else int(sys.argv[2])
+sys.exit(0 if 0 < peak <= bound and live == 0 else 1)
 PYEOF
-check "07a the nested runs never ran more than --jobs ($JOBS) at once" $?
+check "07a the nested runs never ran more than --jobs ($JOBS) at once (or allowance peak when --allow-file is set)" $?
+"$PY" -I -B - "$TMP/pool.log" "$JOBS" <<'PYEOF'
+import sys
+events = []
+for line in open(sys.argv[1]):
+    parts = line.split()
+    kind, at = parts[0], int(parts[2])
+    allow = int(parts[3]) if kind == "start" and len(parts) > 3 else int(sys.argv[2])
+    events.append((at, 0 if kind == "end" else 1, allow))
+live = peak = 0
+within = True
+for _, step, allow in sorted(events):
+    if step:
+        live += 1
+        peak = max(peak, live)
+        if live > allow:
+            within = False
+    else:
+        live -= 1
+sys.exit(0 if within and peak > 0 and live == 0 else 1)
+PYEOF
+rc_07g=$?
+saved_allow="$ALLOW_FILE"
+ALLOW_FILE="$TMP/allow-07g"
+printf '9\n' >"$ALLOW_FILE"
+a1_07g="$(current_allow)"
+printf '11\n' >"$ALLOW_FILE"
+a2_07g="$(current_allow)"
+printf 'bogus\n' >"$ALLOW_FILE"
+a3_07g="$(current_allow)"
+rm -f "$ALLOW_FILE"
+a4_07g="$(current_allow)"
+ALLOW_FILE="$saved_allow"
+[ "$rc_07g" -eq 0 ] && [ "$a1_07g" = 9 ] && [ "$a2_07g" = 11 ] && [ "$a3_07g" = "$JOBS" ] && [ "$a4_07g" = "$JOBS" ]
+check "07g every nested start was within the allowance in force at that start, and --allow-file falls back to --jobs when invalid or missing" $?
 ok_07=0
 for bad in "--jobs 0" "--jobs x" "--jobs" "--only cs --only cs"; do
   # shellcheck disable=SC2086
@@ -765,6 +938,33 @@ for bad in "--jobs 0" "--jobs x" "--jobs" "--only cs --only cs"; do
 done
 [ "$ok_07" = 0 ]
 check "07b --jobs refuses 0, junk and no number, and --only is given once, exit 2" $?
+ok_07i=0
+for bad in \
+  "--parts bad" \
+  "--parts cs=1" \
+  "--parts agent-run=0" \
+  "--parts agent-run=9" \
+  "--parts agent-run=1,1" \
+  "--only cs --parts agent-run=1" \
+  "--parts agent-run=1 --parts agent-run=2" \
+  "--groups 99" \
+  "--groups 00,00" \
+  "--only cs --groups 00" \
+  "--only agent-run --parts agent-run=1 --groups 00" \
+  "--groups 00 --groups 01" \
+  "--allow-file /tmp/a --allow-file /tmp/b"; do
+  # shellcheck disable=SC2086
+  "$HERE/canary-gate-test.sh" $bad >/dev/null 2>&1 </dev/null
+  [ "$?" -eq 2 ] || ok_07i=1
+done
+"$HERE/canary-gate-test.sh" --parts "" >/dev/null 2>&1 </dev/null
+[ "$?" -eq 2 ] || ok_07i=1
+"$HERE/canary-gate-test.sh" --groups "" >/dev/null 2>&1 </dev/null
+[ "$?" -eq 2 ] || ok_07i=1
+"$HERE/canary-gate-test.sh" --allow-file "" >/dev/null 2>&1 </dev/null
+[ "$?" -eq 2 ] || ok_07i=1
+[ "$ok_07i" = 0 ]
+check "07i bad --parts, --groups or --allow-file exits 2" $?
 # A green shard's OK line is a verdict: before this case, only a red shard's line was, so
 # the canary went red on green parts and green on red ones (Session 1.46).
 ok_07d=0
@@ -778,22 +978,33 @@ printf 'x: OK - 5/5 cases passed, shard 2/3: 24:2\nlater output\n' >"$TMP/verdic
 reached_verdict "$TMP/verdict-4" && ok_07d=1
 printf 'x: OK - 5/5 cases passed, and more\n' >"$TMP/verdict-5"
 reached_verdict "$TMP/verdict-5" && ok_07d=1
+printf 'x: GROUPS 17,81 - 18/18 cases passed\n' >"$TMP/verdict-6"
+reached_verdict "$TMP/verdict-6" || ok_07d=1
 [ "$ok_07d" = 0 ]
-check "07d a shard's own OK line is a verdict, as a whole run's and a FAILED line are; a later line or another tail is not" $?
+check "07d a shard's own OK line is a verdict, as a whole run's, GROUPS and FAILED lines are; a later line or another tail is not" $?
 # The order: the nested runs started longest first by the clone's own seeds, and a
 # fixture's seeds put a seeded part before a body seeded lower, with one unseeded kept.
 printf 'SELF_TEST_SEED_SECONDS = {"a": 5, "b 1/2": 50, "b 2/2": 7, "d": 9, "e": 0}\n' >"$TMP/seeds-fixture.py"
 order_fixture="$("$PY" -I -B "$TMP/order.py" "$TMP/seeds-fixture.py" "b:2" a b@1 b@2 c d e)"
-"$PY" -I -B - "$C/tools/prism/agent-run.py" "$SHARDED" "$TMP/start-order" $HOST_TESTS <<'PYEOF'
+"$PY" -I -B - "$C/tools/prism/agent-run.py" "$SHARDED" "$TMP/start-order" "$PARTS_MAP" "$GROUPS_ARG" $HOST_TESTS <<'PYEOF'
 import ast, sys
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 seeds = next(ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "SELF_TEST_SEED_SECONDS")
 counts = {name: int(k) for name, k in (spec.split(":") for spec in sys.argv[2].split())}
 started = open(sys.argv[3]).read().split()
+pmap = {spec.split(":")[0]: [int(x) for x in spec.split(":")[1].split(",")] for spec in sys.argv[4].split() if spec}
+groups_arg = sys.argv[5]
 want = []
-for name in sys.argv[4:]:
+for name in sys.argv[6:]:
+    if name == "agent-run" and groups_arg:
+        want.append((name, seeds.get(name, 0)))
+        continue
     k = counts.get(name, 0)
-    want += [(f"{name}@{i}", seeds.get(f"{name} {i}/{k}", 0)) for i in range(1, k + 1)] if k else [(name, seeds.get(name, 0))]
+    if k:
+        parts = pmap.get(name, list(range(1, k + 1)))
+        want += [(f"{name}@{i}", seeds.get(f"{name} {i}/{k}", 0)) for i in parts]
+    else:
+        want.append((name, seeds.get(name, 0)))
 values = [dict(want)[item] for item in started]
 sys.exit(0 if sorted(started) == sorted(item for item, _ in want) and values == sorted(values, reverse=True) else 1)
 PYEOF
@@ -804,26 +1015,40 @@ for spec in $SHARDED; do
   name="${spec%%:*}"
   k="${spec##*:}"
   grep -qw -- "$name" <<<"$HOST_TESTS" || continue
+  [ "$name" = "agent-run" ] && [ -n "$GROUPS_ARG" ] && continue
   sharded_hosts=$((sharded_hosts + 1))
+  sel_parts="$(parts_for "$name")"
   # shellcheck disable=SC2046
-  "$PY" -I -B - "$(clone_of "$name")/tools/prism/$name-gate-test.sh" "$k" $(for i in $(seq 1 "$k"); do printf '%s ' "$TMP/$name@$i.log"; done) <<'PYEOF'
-import re, sys
-script, k, logs = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
-plan = re.search(r'^PLAN="([^"]*)"', open(script, encoding="utf-8").read(), re.M)
-full = sum(int(g.split(":")[1]) for g in plan.group(1).split()) + 1 if plan else -1
-total = 0
+  "$PY" -I -B - "$(clone_of "$name")/tools/prism/$name-gate-test.sh" "$k" "$sel_parts" $(for i in $sel_parts; do printf '%s ' "$TMP/$name@$i.log"; done) <<'PYEOF'
+import re, subprocess, sys
+script, k, sel_str, logs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4:]
+sel = [int(x) for x in sel_str.split()]
+if len(logs) != len(sel):
+    sys.exit(1)
+counts = []
 for path in logs:
     last = open(path, encoding="utf-8", errors="replace").read().rstrip("\n").rsplit("\n", 1)[-1]
     found = re.search(r"OK - (\d+)/\1 cases passed|FAILED - \d+ of (\d+) cases failed", last)
-    total += int(found.group(1) or found.group(2)) if found else -(10**9)
-sys.exit(0 if len(logs) == k and total == full else 1)
+    counts.append(int(found.group(1) or found.group(2)) if found else -(10**9))
+if len(sel) == k:
+    plan = re.search(r'^PLAN="([^"]*)"', open(script, encoding="utf-8").read(), re.M)
+    full = sum(int(g.split(":")[1]) for g in plan.group(1).split()) + 1 if plan else -1
+    sys.exit(0 if sum(counts) == full else 1)
+cut_out = subprocess.run(["bash", script, "--print-cut", str(k)], capture_output=True, text=True, check=True).stdout
+shares = {i: (1 if i == k else 0) for i in range(1, k + 1)}
+for line in cut_out.splitlines():
+    m = re.fullmatch(r"group [^\s]+ part (\d+)/(\d+) cases (\d+) lines \d+-\d+", line)
+    if m and int(m.group(2)) == k:
+        shares[int(m.group(1))] += int(m.group(3))
+sys.exit(0 if all(got == shares[p] for got, p in zip(counts, sel)) else 1)
 PYEOF
-  check "07c $name ran as the runner's $k parts, each in its own clone, and their counts sum to a full run's" $?
+  check "07c $name ran as the selected part(s) of $k, each in its own clone, matching its PLAN share" $?
 done
 
 # --- the map, against every open measured ------------------------------------------------
+partial_csv="$(printf '%s' "$PARTIAL_TESTS" | tr ' ' ',')"
 # shellcheck disable=SC2086
-if "$PY" -I -B "$TMP/map.py" "$C" "$C/tools/prism/self-test-map.toml" "$TMP" "${ONLY:+scoped}${ONLY:-full}" $HOST_TESTS >"$TMP/map.out" 2>&1; then
+if "$PY" -I -B "$TMP/map.py" "$C" "$C/tools/prism/self-test-map.toml" "$TMP" "${ONLY:+scoped}${ONLY:-full}" "$partial_csv" $HOST_TESTS >"$TMP/map.out" 2>&1; then
   pass "06 tools/prism/self-test-map.toml is what was measured, both ways"
 else
   fail "06 tools/prism/self-test-map.toml is what was measured, both ways"
@@ -941,7 +1166,7 @@ PYEOF
 check "05f control: a clone that hard-links the objects reads every tools/prism/ file" $?
 rm -rf -- "$TMP/hardlinked"
 printf 'schema = 1\n[opens]\n"tools/prism/agent-run.py" = []\n"tools/prism/no-such-file.sh" = []\n' >"$TMP/map-rows.toml"
-"$PY" -I -B "$TMP/map.py" "$GUARD_DIR" "$TMP/map-rows.toml" "$TMP" full >"$TMP/control.out" 2>&1
+"$PY" -I -B "$TMP/map.py" "$GUARD_DIR" "$TMP/map-rows.toml" "$TMP" full "" >"$TMP/control.out" 2>&1
 grep -qF 'forbidden row: tools/prism/agent-run.py' "$TMP/control.out" && grep -qF 'extra row: tools/prism/no-such-file.sh' "$TMP/control.out" && grep -qF 'missing row: tools/prism/ruff.toml' "$TMP/control.out"
 check "05g control: a missing, an extra and a forbidden row are each caught" $?
 only_tmp="$(mktemp -d "$TMP/t/XXXX")"
@@ -974,6 +1199,84 @@ if [ "${int_procs:-0}" != 0 ]; then
 fi
 [ "$int_seen" = 1 ] && [ -z "$int_left" ] && [ "${int_procs:-0}" = 0 ]
 check "07f SIGTERM mid-run tears down nested self-test processes and leaves zero temp dirs behind" $?
+
+# 07h: --parts runs only the named parts, logs dead checks as not checked on parts, and checks each PLAN share.
+parts_repo="$TMP/parts-repo/$(basename "$ROOT")"
+mkdir -p "$TMP/parts-repo"
+git clone -q --no-hardlinks "$ROOT" "$parts_repo"
+(cd "$ROOT" && git ls-files -z -c -o --exclude-standard | tar --null --ignore-failed-read -T - -cf - 2>/dev/null) | tar -xf - -C "$parts_repo"
+(cd "$ROOT" && git ls-files -z --deleted | (cd "$parts_repo" && xargs -0 -r rm -f --))
+cp -al "$C/.venv" "$parts_repo/.venv"
+if [ -d "$C/tools/prism/graph-tool/node_modules" ]; then
+  cp -al "$C/tools/prism/graph-tool/node_modules" "$parts_repo/tools/prism/graph-tool/node_modules"
+fi
+"$PY" -I -B - "$parts_repo/tools/prism/agent-run-gate-test.sh" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+text = open(p, encoding="utf-8").read()
+plan = re.search(r'^PLAN="([^"]*)"', text, re.M).group(1).split()
+body = []
+for tok in plan:
+    gid, cnt = tok.split(":")
+    body.append(f"# --- {gid} stub" if gid != "guard" else "# --- guard: stub")
+    for k in range(int(cnt)):
+        body.append(f'pass "{gid} stub {k}"')
+    body.append(f"group_end {gid}")
+body.append("BODY_ENDED=1")
+s = text.index("\n# BEGIN cases\n") + 1
+e = text.index("\n# END cases", s) + 1
+new_text = text[:s] + "# BEGIN cases\n{\n" + "\n".join(body) + "\n}\n" + text[e:]
+open(p, "w", encoding="utf-8").write(new_text)
+PYEOF
+git -C "$parts_repo" add -A
+git -C "$parts_repo" -c user.name=canary -c user.email=canary@example.invalid -c core.hooksPath=/dev/null commit -qm parts-stub
+parts_tmp="$(mktemp -d "$TMP/t/XXXX")"
+(cd "$parts_repo" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$parts_tmp" LANG=C.UTF-8 "$parts_repo/tools/prism/canary-gate-test.sh" --only agent-run --parts agent-run=2,5 >"$TMP/parts.log" 2>&1)
+parts_rc=$?
+parts_last="$(tail -n 1 "$TMP/parts.log")"
+# Also verify a 1-case-short part fails 07c
+"$PY" -I -B - "$parts_repo/tools/prism/agent-run-gate-test.sh" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+t = t.replace('echo "$SELF_NAME: OK - ${N}/${N} cases passed', 'echo "$SELF_NAME: OK - $((N-1))/$((N-1)) cases passed', 1)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+parts_bad_tmp="$(mktemp -d "$TMP/t/XXXX")"
+(cd "$parts_repo" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$parts_bad_tmp" LANG=C.UTF-8 "$parts_repo/tools/prism/canary-gate-test.sh" --only agent-run --parts agent-run=2 >"$TMP/parts-bad.log" 2>&1)
+parts_bad_rc=$?
+[ "$parts_rc" -eq 0 ] \
+  && grep -qE '^canary-gate-test: OK - ([0-9]+)/\1 checks passed, only: agent-run, parts: agent-run=2,5$' <<<"$parts_last" \
+  && grep -qF '(not checked on parts)' "$TMP/parts.log" \
+  && grep -qF 'PASS  07c agent-run ran as the selected part(s) of 6' "$TMP/parts.log" \
+  && [ "$parts_bad_rc" -ne 0 ] && grep -qF 'FAIL  07c agent-run ' "$TMP/parts-bad.log"
+check "07h --parts runs only the named parts, logs dead checks as not checked on parts, and enforces each part's exact PLAN share" $?
+[ "$parts_rc" -eq 0 ] || tail -n 8 "$TMP/parts.log" | cut -c1-200 | sed 's/^/        /'
+
+# 07j: scoped --groups watches only those groups and catches undeclared reads inside them.
+git -C "$parts_repo" checkout -q -- tools/prism/agent-run-gate-test.sh
+groups_tmp="$(mktemp -d "$TMP/t/XXXX")"
+(cd "$parts_repo" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$groups_tmp" LANG=C.UTF-8 "$parts_repo/tools/prism/canary-gate-test.sh" --only agent-run --groups 17 >"$TMP/groups.log" 2>&1)
+groups_rc=$?
+groups_last="$(tail -n 1 "$TMP/groups.log")"
+# Plant an undeclared read of README.md inside group 17 (README.md is not in agent-run's covers)
+"$PY" -I -B - "$parts_repo/tools/prism/agent-run-gate-test.sh" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read().replace('# --- 17 stub\n', '# --- 17 stub\ncat "$ROOT/README.md" >/dev/null\n', 1)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+groups_bad_tmp="$(mktemp -d "$TMP/t/XXXX")"
+(cd "$parts_repo" && env -i PATH="$PATH" HOME="${HOME:-/tmp}" TMPDIR="$groups_bad_tmp" LANG=C.UTF-8 "$parts_repo/tools/prism/canary-gate-test.sh" --only agent-run --groups 17 >"$TMP/groups-bad.log" 2>&1)
+groups_bad_rc=$?
+[ "$groups_rc" -eq 0 ] \
+  && grep -qE '^canary-gate-test: OK - ([0-9]+)/\1 checks passed, only: agent-run, groups: 17$' <<<"$groups_last" \
+  && grep -qF '(not checked on parts)' "$TMP/groups.log" \
+  && [ "$groups_bad_rc" -ne 0 ] \
+  && grep -qF 'FAIL  01 agent-run opens only what its covers and stage_reads declare' "$TMP/groups-bad.log" \
+  && grep -qF 'README.md' "$TMP/groups-bad.log"
+check "07j scoped --groups watches only those groups and catches an undeclared read inside them" $?
+[ "$groups_rc" -eq 0 ] || tail -n 8 "$TMP/groups.log" | cut -c1-200 | sed 's/^/        /'
 fi
 
 # --- the real worktree ------------------------------------------------------------------
@@ -990,9 +1293,9 @@ fi
 hosts=0
 for name in $HOST_TESTS; do hosts=$((hosts + 1)); done
 if [ -z "$ONLY" ]; then
-  want=$((hosts * 6 + 30 + sharded_hosts))
+  want=$((hosts * 6 + 34 + sharded_hosts))
 else
-  want=$((hosts * 6 + 15 + sharded_hosts))
+  want=$((hosts * 6 + 17 + sharded_hosts))
 fi
 REACHED_VERDICT=1
 if [ "$N" -eq "$want" ]; then
@@ -1001,7 +1304,13 @@ else
   fail "completion: $N of $want cases ran"
 fi
 if [ "$FAILED" -eq 0 ] && [ -n "$ONLY" ]; then
-  echo "$SELF_NAME: OK - ${N}/${N} checks passed, only: $HOST_TESTS"
+  suffix=""
+  if [ -n "$PARTS_SUMMARY" ]; then
+    suffix=", parts: $PARTS_SUMMARY"
+  elif [ -n "$GROUPS_ARG" ]; then
+    suffix=", groups: $GROUPS_ARG"
+  fi
+  echo "$SELF_NAME: OK - ${N}/${N} checks passed, only: $HOST_TESTS${suffix}"
   exit 0
 fi
 if [ "$FAILED" -eq 0 ]; then
