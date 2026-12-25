@@ -2658,12 +2658,16 @@ group_end 04
 
 # --- 05 lifecycle ------------------------------------------------------------------
 new_fixture
+# 10 s, not 3: 05c and 05g need the agent still running two runner calls later, and on a
+# loaded host one call alone took over 2 s.
 set_script claude-code <<'EOF' >"$conf_c"
-sleep 3
+sleep 10
 EOF
-t0=$SECONDS
 start_run claude-code
-[ "$RC" -eq 0 ] && [ $((SECONDS - t0)) -lt 3 ] && [ -n "$SID" ]
+# No wall-clock bound: on a loaded host draft and start took 4 to 5 s by themselves. A
+# start that waited for the agent would return with the plan made; 05f shows the phase is
+# plans_ready once it is.
+[ "$RC" -eq 0 ] && [ -n "$SID" ] && [ "$(sfield phase)" = '"planning"' ] && ! status_is ok
 check "05a start returns before a slow agent is done" $?
 until_running
 ar status "$SID"
@@ -6150,8 +6154,10 @@ draft2
 ar_approve "$SID" prompt2
 developer_does <"$TMP/dev-slow"
 ar implement "$SID"
+# The baseline is on record, not only argv.json, which the runner writes first: a change
+# made before the baseline would be part of it, and nothing would stop (ADR-0041).
 for _i in $(seq 1 150); do
-  [ -s "$(idir 1)/argv.json" ] && break
+  [ -s "$(idir 1)/snapshot-before.txt" ] && break
   sleep 0.2
 done
 printf 'human edit\n' >>"$FX/README.md"
@@ -14476,8 +14482,9 @@ sleep 3
 echo local-80f >>docs/d.md
 EOF
 ar implement "$SID"
+# As in 33bc: wait for the baseline, or the moved ref is part of it.
 for _i in $(seq 1 150); do
-  [ -s "$(idir 1)/argv.json" ] && break
+  [ -s "$(idir 1)/snapshot-before.txt" ] && break
   sleep 0.1
 done
 git -C "$FX" update-ref refs/heads/other "$c1_80f"
