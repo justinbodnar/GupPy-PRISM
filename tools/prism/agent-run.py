@@ -20210,8 +20210,21 @@ def park_locked(sid: str) -> int:
     if not commit:
         print(f"{NAME}: session {sid}: it has no commit to park, and HEAD stays")
         return EX_OK
-    approvals = as_dict(state.get("approvals"))
-    if as_dict(approvals.get("prompt2")).get("approved_by") != "auto":
+    # state.json is the Orchestrator's to edit, so it alone never shows who approved:
+    # the receipt and the state must both say --auto, as close --auto asks (ADR-0064).
+    approval = as_dict(as_dict(state.get("approvals")).get("prompt2"))
+    try:
+        approved_auto = session_approved_auto(sid, state)
+        receipt_by = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")[
+            "approved_by"
+        ]
+    except JournalRefused as exc:
+        raise Refused(f"{NAME}: FAIL - session {sid}: {exc}") from None
+    except ReceiptRefused as exc:
+        raise Refused(f"{NAME}: FAIL - session {sid}: receipt refused: {exc}") from None
+    if not (
+        approved_auto and receipt_by == "auto" and approval.get("approved_by") == "auto"
+    ):
         raise Refused(
             f"{NAME}: FAIL - session {sid}: only a session approved with --auto is "
             "parked. The human decides on this one"

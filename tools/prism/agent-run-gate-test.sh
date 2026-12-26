@@ -1014,7 +1014,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:33 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:23 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:33 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:27 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -3838,8 +3838,8 @@ s["approvals"]["prompt2"]["file_sha256"] = hashlib.sha256(open(sys.argv[2], "rb"
 json.dump(s, open(sys.argv[1], "w"))
 PYEOF
 }
-receipt2_edit() { # receipt2_edit <from> <to>
-  "$PY" -I - "$SDIR/approvals/prompt2.txt" "$1" "$2" <<'PYEOF'
+receipt2_edit() { # receipt2_edit <from> <to>: change the receipt's text, and make state.json agree; 3 if <from> is not in it, and then nothing changes
+  "$PY" -I - "$SDIR/approvals/prompt2.txt" "$1" "$2" <<'PYEOF' || return
 import sys
 path, old, new = sys.argv[1:4]
 text = open(path).read()
@@ -4644,7 +4644,7 @@ wait_run
 check "20ab a lowered timeout is recorded and Claude Code receives no budget flag" $?
 start_planners codex
 wait_run
-! grep -qF -- 'budget' "$SDIR/planners/1-codex/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 1800}]}' ]
+[ "$RC" -eq 0 ] && nstatus_is 1 ok && grep -qxF -- 'stub-argv: exec -s danger-full-access --json -' "$SDIR/planners/1-codex/stderr.log" && ! grep -qF -- 'budget' "$SDIR/planners/1-codex/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 1800}]}' ]
 check "20ac Codex gets no budget flag and only its timeout is on record" $?
 group_end 20
 
@@ -6356,8 +6356,11 @@ refused2 "32q a changed commit message" "changed message"
 approved2
 printf 'Co-Authored-By: x\n' >>"$SDIR/implementation/commit-message.txt"
 state_edit "s['implementation']['commit_message_sha256'] = '$(sha256sum <"$SDIR/implementation/commit-message.txt" | cut -d' ' -f1)'"
-receipt2_edit "commit_message_sha256 $(grep -m1 '^commit_message_sha256 ' "$SDIR/approvals/prompt2.txt" | cut -d' ' -f2)" "commit_message_sha256 $(sha256sum <"$SDIR/implementation/commit-message.txt" | cut -d' ' -f1)"
-refused2 "32r attribution added to the message, with every hash made to agree" "changed message"
+if receipt2_edit "commit_message_sha256 $(grep -m1 '^commit_message_sha256 ' "$SDIR/approvals/prompt2.txt" | cut -d' ' -f2)" "commit_message_sha256 $(sha256sum <"$SDIR/implementation/commit-message.txt" | cut -d' ' -f1)"; then
+  refused2 "32r attribution added to the message, with every hash made to agree" "changed message"
+else
+  fail "32r attribution added to the message, with every hash made to agree (the receipt edit did not apply)"
+fi
 approved2
 git -C "$FX" commit -q --allow-empty --no-verify -m moved
 refused2 "32s a stale HEAD" "stale HEAD"
@@ -9728,7 +9731,7 @@ ci_alias git@prism-push-ck:owner/ck.git https://github.com/owner/ck.git
 ci_serve completed success
 ar_ci
 [ "$RC" -eq 0 ] && grep -qF "CI for session $SID, $CI_SHA (closed and pushed by hand): green" <<<"$OUT" && ci_asked owner/ck
-check "49ap a session closed and pushed by hand, whose push URL is init's alias: 0, asking for owner/ck" $?
+check "49bm a session closed and pushed by hand, whose push URL is init's alias: 0, asking for owner/ck" $?
 # A push by hand with no close (ADR-0040), as session 20261120-233853-85b8b6 stood: a
 # reported session, its commit pushed by hand, and a plain commit on top. GitHub runs a
 # push's workflow on the pushed tip, so ci asks for the session's commit, then each commit
@@ -13384,8 +13387,7 @@ ar_screen
 check "70az the Prompt #2 screen shows developer timeout and attempts with no worst-case dollar line, within its 15 lines of 80 columns" $?
 new_impl_fixture
 good_cycle
-receipt2_edit ' slot_factor=2' ''
-! grep -qF 'slot_factor' "$SDIR/approvals/prompt2.txt" && bookkept && [ "$RC" -eq 0 ] && ar push "$SID" && [ "$RC" -eq 0 ]
+receipt2_edit ' slot_factor=2' '' && ! grep -qF 'slot_factor' "$SDIR/approvals/prompt2.txt" && bookkept && [ "$RC" -eq 0 ] && ar push "$SID" && [ "$RC" -eq 0 ]
 check "70ba a Prompt #2 receipt approved before slot_factor existed still reads for close-draft, accept and push" $?
 new_impl_fixture
 approve2_in_place
@@ -14088,6 +14090,23 @@ park_moved_head_refused() { # a commit on top of an auto item's: park refuses an
   ar park "$SID"
   [ "$RC" -eq 3 ] && grep -qF "HEAD is not the session's commit, so nothing was moved" <<<"$OUT" && [ "$(head_76)" = "$before" ] && ! git -C "$FX" rev-parse -q --verify "refs/heads/attempt/$SID" >/dev/null
 }
+edited_approval_park_refused() { # edited_approval_park_refused <human|auto>: a reported item with a commit approved that way, its state.json then edited to say the other: park refuses it, HEAD stays and no attempt/<id> branch is made; 2 if a step failed
+  local by="$1" other before
+  if [ "$by" = auto ]; then
+    other=human
+    auto_item "edited line"
+  else
+    other=auto
+    rm -f "$conf_c"
+    good_cycle
+  fi
+  [ "$RC" -eq 0 ] || return 2
+  state_edit "s['approvals']['prompt2']['approved_by'] = '$other'"
+  before="$(head_76)"
+  phase_is reported && [ "$(ifield commit)" = "\"$before\"" ] && grep -qx "approved_by $by" "$SDIR/approvals/prompt2.txt" && [ "$(sfield approvals | grep -o '"approved_by": "[a-z]*"')" = "\"approved_by\": \"$other\"" ] || return 2
+  ar park "$SID"
+  [ "$RC" -eq 3 ] && grep -qF 'only a session approved with --auto is parked' <<<"$OUT" && [ "$(head_76)" = "$before" ] && ! git -C "$FX" rev-parse -q --verify "refs/heads/attempt/$SID" >/dev/null && [ "$(sfield parked)" = null ]
+}
 run_fixture
 BASE76="$(head_76)"
 auto_item "first item line"
@@ -14251,6 +14270,10 @@ ar_approve "$SID" prompt2
 [ "$rc76w" -eq 0 ] && [ -z "$r76w" ] && [ "$A76W" = "auto" ] && [ "$RC" -eq 0 ] && ! grep -qF "$NOTE76" <<<"$OUT" && [ "$(approvals_76)" = "auto human" ] && phase_is prompt2_approved
 check "76w the human's approval that the guard journal cannot record, its chain cut short or its lock unopenable, still approves and says so in one note, and the next one, with the journal back, records it and says nothing" $?
 [ "$rc76w" -eq 0 ] && [ -z "$r76w" ] || printf '        setup %s; no approval with its one note for:%s; records before the last approval: %s\n' "$rc76w" "$r76w" "$A76W"
+control run_fixture "76x control: park refuses a reported item the human approved whose state.json was edited to say auto, and moves nothing" edited_approval_park_refused human
+sabotage2 "76y sabotage: park that skips the receipt's approved_by" ' and receipt_by == "auto"' '' setup_or_hold edited_approval_park_refused human
+control run_fixture "76z control: park refuses a reported item approved with --auto whose state.json was edited to say human, and moves nothing" edited_approval_park_refused auto
+sabotage2 "76aa sabotage: park that skips the state's approved_by" ' and approval.get("approved_by") == "auto"' '' setup_or_hold edited_approval_park_refused auto
 group_end 76
 
 # --- 77 the guard: hard backstops at the runner (ADR-0056) ------------------------------
