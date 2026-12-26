@@ -56,8 +56,9 @@
 # covers says when a self-test runs: a change touching one of these can turn it red while
 # `make verify` stays green. stage_reads never selects: those paths are read only by a case
 # repeating a stage `make verify` has just run. Each entry is an exact path, dir/, *.ext or
-# *, and none may name a path under tools/prism/: tools/prism/self-test-map.toml decides
-# that directory, file by file (ADR-0029). Both lists and the map are measured, and the
+# *. tools/prism/self-test-map.toml decides tools/prism/, file by file (ADR-0029), so
+# stage_reads name nothing there, and covers name only an exact file, which adds the
+# self-test to that file's row (ADR-0065). Both lists and the map are measured, and the
 # canary fails if a self-test opens a tracked path outside them and the runner's run-all
 # paths (ADR-0027).
 #
@@ -526,6 +527,9 @@ covers = [
   "INSTALL.md",
   "docs/adr/README.md",
   "docs/adr/template.md",
+  # Its own script and the checker it tests: its stage_reads keep it out of their map rows.
+  "tools/prism/check-structure.sh",
+  "tools/prism/structure-gate-test.sh",
 ]
 # Case 127 runs rule 9 over the worktree.
 stage_reads = ["*"]
@@ -602,7 +606,17 @@ name = "security"
 argv = ["tools/prism/security-gate-test.sh"]
 baseline = 172
 timeout_s = 1800
-covers = []
+# Its own script, the checker it tests and every rule file that checker loads: its
+# stage_reads keep it out of their map rows.
+covers = [
+  "tools/prism/bandit-advisory.toml",
+  "tools/prism/bandit-tools.toml",
+  "tools/prism/bandit.toml",
+  "tools/prism/security-check.py",
+  "tools/prism/security-gate-test.sh",
+  "tools/prism/semgrep-boundaries.yaml",
+  "tools/prism/semgrep-security.yaml",
+]
 # Cases 11d and 11f run both scans over the worktree, and they read every tracked file.
 stage_reads = ["*"]
 
@@ -657,7 +671,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 2015
+baseline = 2032
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
@@ -686,7 +700,7 @@ stage_reads = ["src/"]
 [[self_tests]]
 name = "orchestrator"
 argv = ["tools/prism/orchestrator-gate-test.sh"]
-baseline = 463
+baseline = 466
 timeout_s = 1800
 # It pins ORCHESTRATOR.md's text and parses the real ledger.
 covers = ["ORCHESTRATOR.md", "docs/AGENT-REFERENCE.md", "ledger/"]

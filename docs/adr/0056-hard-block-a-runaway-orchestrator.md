@@ -98,3 +98,7 @@ four headers above appear in a module README.
 - `tools/prism/guard.py`, `tools/prism/guard.toml`, `tools/prism/guard-gate-test.sh`; `tools/prism/agent-run-gate-test.sh` group 77; `tools/prism/security-gate-test.sh` 04u-04v.
 - ADR-0019 (shape rules), ADR-0023 section 3 (a guard, not a boundary), ADR-0030 (signed accept, approvers from upstream), ADR-0041 (self-test cycle time), ADR-0050 and ADR-0055 (autonomous runs).
 - [OWASP LLM06:2025 Excessive Agency](https://genai.owasp.org/llmrisk/llm062025-excessive-agency/); [chattr(1)](https://www.man7.org/linux/man-pages/man1/chattr.1.html); [Claude Code managed settings](https://code.claude.com/docs/en/managed-settings).
+
+## Corrections
+
+**2026-12-26, [ADR-0066](0066-who-approved-is-asked-of-every-record.md).** `docs/SETUP.md`, which D9 cites, was removed when `INSTALL.md` replaced it. Its "Optional hardening" text is now `docs/DOWNSTREAM.md` "Optional hardening: the guard's root layer".

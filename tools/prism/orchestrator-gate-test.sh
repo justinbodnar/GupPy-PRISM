@@ -471,7 +471,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:9 01:67 02:60 03:22 04:12 05:5 06:39 07:55 08:14 09:20 10:42 11:49 12:34 13:22 guard:9 19:3"
+PLAN="00:9 01:67 02:60 03:22 04:12 05:5 06:39 07:55 08:14 09:20 10:42 11:49 12:34 13:25 guard:9 19:3"
 GUARD_ARGS=("$@")
 DONE=""
 GROUP_MARK=0
@@ -3157,7 +3157,13 @@ bad_map "13n names out of table order" "repeats a name or is not in table order"
 map_table
 st_paths tools/prism/ruff.toml docs/sub/x
 says "13o a row and a covers entry together: the canary watches every host self-test chosen" "Runs: canary --only exact,prefix,suffix, because"
-bad_table "13p a covers entry under tools/prism/ is refused: the map decides that directory" 'covers = ["AGENTS.md", "ORCHESTRATOR.md"]' 'covers = ["tools/prism/ruff.toml"]' "which tools/prism/self-test-map.toml decides"
+bad_table "13p a covers entry for a folder in tools/prism/ is refused: the map decides that directory, file by file" 'covers = ["AGENTS.md", "ORCHESTRATOR.md"]' 'covers = ["tools/prism/"]' "which tools/prism/self-test-map.toml decides"
+bad_table "13t a stage_reads entry for a file in tools/prism/ is refused: only covers may name one" 'stage_reads = ["*"]' 'stage_reads = ["tools/prism/ruff.toml"]' "which tools/prism/self-test-map.toml decides"
+bad_table "13u a covers entry for a file that decides selection itself is refused" 'covers = ["AGENTS.md", "ORCHESTRATOR.md"]' 'covers = ["tools/prism/agent-run.py"]' "decides or measures selection itself"
+map_table
+sed -i 's|^covers = \["docs/sub/"\]$|covers = ["docs/sub/", "tools/prism/ruff.toml"]|' "$FX/tools/prism/agents.toml"
+st_paths tools/prism/ruff.toml
+expect_runs "13v a covers entry for an exact file in tools/prism/ adds its self-test to the file's row, and the canary watches it too" "exact prefix suffix test"
 # The runner, end to end: a change to a mapped file runs its row and the scoped canary.
 scoped_fixture() { # scoped_fixture: new_impl_fixture with a mapped file and a canary that honours --only
   new_impl_fixture

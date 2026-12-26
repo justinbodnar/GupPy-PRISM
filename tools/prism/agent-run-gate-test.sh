@@ -369,6 +369,18 @@ class Lexer:
         self.end_cmd()
 
 
+SCOPED = re.compile(r"def ([A-Za-z_][A-Za-z0-9_]*): (.*)", re.S)
+
+
+def scope(text, needle):
+    """(start, end, target): the whole file, or for "def NAME: target" that function."""
+    m = SCOPED.fullmatch(needle)
+    if not m:
+        return 0, len(text), needle
+    found = re.search(rf"^def {m.group(1)}\(.*?(?=^[^\s)]|\Z)", text, re.M | re.S)
+    return (found.start(), found.end(), m.group(2)) if found else (0, 0, m.group(2))
+
+
 def text_of(word):
     return "".join(t for _, t in word), any(k == "dyn" for k, _ in word)
 
@@ -441,11 +453,17 @@ def main():
         last[target] = len(calls) - 1
     # A target is in the file, or for a helper that edits the copy an earlier call made,
     # in the to-text of the nearest earlier call on that file since the last fixture.
-    stale = []
+    # A runner target must be there exactly once, so a sabotage breaks one place and its
+    # case is red for that place; "def NAME: text" looks in that function alone.
+    stale, repeated = [], []
     for call, made in zip(calls, earlier):
         if call["needle"] is None:
             continue
-        if call["needle"] in texts[call["file"]]:
+        text = texts[call["file"]]
+        start, end, needle = scope(text, call["needle"])
+        if needle in text[start:end]:
+            if call["file"] == "runner" and text.count(needle, start, end) > 1:
+                repeated.append(call)
             call["how"] = "checked" if call["how"] == "static" else "checked via a variable"
         elif made and call["needle"] in made:
             call["how"] = "after an earlier edit"
@@ -460,6 +478,8 @@ def main():
         shown = call["needle"] if len(call["needle"]) <= 100 else call["needle"][:100] + "..."
         where = files[call["file"]].rsplit("/", 1)[-1]
         print(f"targets: stale target at line {call['line']} {call['case']} ({call['helper']}, not in {where}): {ascii(shown)}")
+    for call in repeated:
+        print(f"targets: repeated target at line {call['line']} {call['case']} ({call['helper']}): {ascii(call['needle'][:100])}")
     counts = {}
     for call in calls:
         counts[call["how"]] = counts.get(call["how"], 0) + 1
@@ -468,7 +488,7 @@ def main():
     if not calls:
         print("targets: FAIL - no helper call found, so nothing was checked")
         return 1
-    return 1 if stale else 0
+    return 1 if stale or repeated else 0
 
 
 try:
@@ -1014,7 +1034,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:33 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:27 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:34 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:30 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:34 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:23 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:32 77:32 78:26 79:65 80:14 81:16 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -1627,8 +1647,8 @@ s["bindings"]["prompt1"]["file_sha256"] = hashlib.sha256(open(sys.argv[2], "rb")
 json.dump(s, open(sys.argv[1], "w"))
 PYEOF
 }
-binding_edit() { # binding_edit <from> <to>: change the binding's text, and make state.json agree
-  "$PY" -I - "$SDIR/$BINDING" "$1" "$2" <<'PYEOF'
+binding_edit() { # binding_edit <from> <to>: change the binding's text, and make state.json agree; 3 if <from> is not in it, and then nothing changes
+  "$PY" -I - "$SDIR/$BINDING" "$1" "$2" <<'PYEOF' || return
 import sys
 path, old, new = sys.argv[1:4]
 text = open(path).read()
@@ -1701,16 +1721,30 @@ count_procs() { # count_procs <fixed text>: live processes whose cmdline holds i
   n="$(pgrep -f -c -- "$1" 2>/dev/null)" || true
   printf '%s' "${n:-0}"
 }
-mutate() { # mutate <from> <to>: a copy of the script with one line changed; 0 only if it changed
+mutate() { # mutate <from> <to>: a copy of the script with one place changed; 0 only if <from> is there exactly once, or for "def NAME: text" once in that function
   local m="$FX/tools/prism/agent-run.py"
   cp "$SCRIPT_SRC" "$m"
   "$PY" -I - "$m" "$1" "$2" <<'PYEOF'
 import sys
 path, old, new = sys.argv[1:4]
+import re
+SCOPED = re.compile(r"def ([A-Za-z_][A-Za-z0-9_]*): (.*)", re.S)
+
+
+def scope(text, needle):
+    """(start, end, target): the whole file, or for "def NAME: target" that function."""
+    m = SCOPED.fullmatch(needle)
+    if not m:
+        return 0, len(text), needle
+    found = re.search(rf"^def {m.group(1)}\(.*?(?=^[^\s)]|\Z)", text, re.M | re.S)
+    return (found.start(), found.end(), m.group(2)) if found else (0, 0, m.group(2))
+
+
 text = open(path, encoding="utf-8").read()
-if old not in text:
+start, end, old = scope(text, old)
+if text.count(old, start, end) != 1:
     raise SystemExit(3)
-open(path, "w", encoding="utf-8").write(text.replace(old, new))
+open(path, "w", encoding="utf-8").write(text[:start] + text[start:end].replace(old, new) + text[end:])
 PYEOF
 }
 start_server() { # start_server <code> <name>: a stub HTTP server; sets PORT, SERVER_LOG
@@ -1779,14 +1813,28 @@ bad_table() { # bad_table <case> <from> <to> <needle>: the edit makes check and 
     printf '%s\n' "$OUT" | sed 's/^/        /' | head -6
   fi
 }
-mutate_more() { # mutate_more <from> <to>: one more change to the copy mutate made
+mutate_more() { # mutate_more <from> <to>: one more change to the copy mutate made, in one place as mutate
   "$PY" -I - "$FX/tools/prism/agent-run.py" "$1" "$2" <<'PYEOF'
 import sys
 path, old, new = sys.argv[1:4]
+import re
+SCOPED = re.compile(r"def ([A-Za-z_][A-Za-z0-9_]*): (.*)", re.S)
+
+
+def scope(text, needle):
+    """(start, end, target): the whole file, or for "def NAME: target" that function."""
+    m = SCOPED.fullmatch(needle)
+    if not m:
+        return 0, len(text), needle
+    found = re.search(rf"^def {m.group(1)}\(.*?(?=^[^\s)]|\Z)", text, re.M | re.S)
+    return (found.start(), found.end(), m.group(2)) if found else (0, 0, m.group(2))
+
+
 text = open(path, encoding="utf-8").read()
-if old not in text:
+start, end, old = scope(text, old)
+if text.count(old, start, end) != 1:
     raise SystemExit(3)
-open(path, "w", encoding="utf-8").write(text.replace(old, new))
+open(path, "w", encoding="utf-8").write(text[:start] + text[start:end].replace(old, new) + text[end:])
 PYEOF
 }
 # --- the implementation phase's fixtures (ADR-0026) ---------------------------------
@@ -2321,6 +2369,22 @@ ok = (
 sys.exit(0 if ok else 1)
 PYEOF
 check "00u the runner has no active money-limit keys and reads the real table cleanly" $?
+"$PY" -I -B - "$SCRIPT_SRC" "$TABLE_SRC" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ar", sys.argv[1])
+ar = importlib.util.module_from_spec(spec)
+sys.modules["ar"] = ar
+spec.loader.exec_module(ar)
+tests = ar.parse_table(open(sys.argv[2], "rb").read()).self_tests
+checkers = {"structure": "tools/prism/check-structure.sh", "security": "tools/prism/security-check.py"}
+whole = [t for t in tests if t.stage_reads == ("*",)]
+missed = [(t.name, p) for t in whole for p in (t.argv[0], checkers.get(t.name))
+          if p and t.name not in ar.select_self_tests(tests, [p]).chosen]
+for name, path in missed:
+    print(f"        a change to {path} does not select {name}")
+sys.exit(1 if missed else 0)
+PYEOF
+check "00ag a self-test whose stage_reads is the whole tree is still selected by a change to its own script, and structure and security by a change to the checker each one tests" $?
 ! grep -qF 'DETECT_ONLY_ALLOWED' "$SCRIPT_SRC" && grep -qF 'problem = waiver_problem(sid, state, found)' "$SCRIPT_SRC"
 check "00v the shipped script has no detect-only switch: only the human's signed waiver allows it" $?
 ! grep -qE '^[^#]*\bshell=True' "$SCRIPT_SRC"
@@ -2366,8 +2430,10 @@ cp "$TARGET_SELF" "$TABLE_SRC" "$GUARD_SRC" "$TC/tools/prism/"
 ln -s "$ROOT/.venv" "$TC/.venv"
 check_targets "$TARGET_SELF" "$SCRIPT_SRC" "$TABLE_SRC" list >"$TMP/targets/list"
 "$PY" -I - "$TMP/targets/list" "$SCRIPT_SRC" "$TMP/targets" <<'PYEOF'
-import json, sys
+import json, re, sys
 calls = [json.loads(line) for line in open(sys.argv[1], encoding="utf-8")]
+for c in calls:  # a target that names its function, by its text alone
+    c["needle"] = c["needle"] and re.sub(r"^def [A-Za-z_][A-Za-z0-9_]*: ", "", c["needle"])
 runner = open(sys.argv[2], encoding="utf-8").read()
 out = sys.argv[3]
 present = [c for c in calls if c["file"] == "runner" and c["how"].startswith("checked")]
@@ -2429,6 +2495,21 @@ nested_rc=$?
   && grep -qxF 'targets: 4 helper calls: 1 checked, 0 checked via a variable, 0 after an earlier edit, 0 dynamic, 0 no target, 3 stale' <<<"$nested_out" \
   && [ "$(targets_count "$TMP/targets/nested.sh")" -eq 4 ]
 check "00af a helper called inside \$(...), backticks or <(...) is checked and its stale target named, and the cross-check counts no helper name in a comment or a here-document body" $?
+# 00ah: a target in two places would break both, so it must be there once, or once in the
+# function it names. The same rule holds when mutate runs.
+twice='if head != fields["head"]:'
+printf '%s\n' "$nh '$twice' 'x'" "$nh 'def verify_binding: $twice' 'x'" "$nh 'def no_such_function: $twice' 'x'" >"$TMP/targets/twice.sh"
+twice_out="$(check_targets "$TMP/targets/twice.sh" "$SCRIPT_SRC" "$TABLE_SRC")"
+twice_rc=$?
+new_fixture
+mutate "${twice:?}" x
+twice_all=$?
+mutate "def verify_binding: ${twice:?}" x
+twice_one=$?
+[ "$twice_rc" -eq 1 ] && [ "$(grep -c '^targets: repeated target at line 1 ' <<<"$twice_out")" = 1 ] && [ "$(grep -c '^targets: repeated target ' <<<"$twice_out")" = 1 ] \
+  && [ "$(grep -c '^targets: stale target at line 3 ' <<<"$twice_out")" = 1 ] && [ "$twice_all" -eq 3 ] && [ "$twice_one" -eq 0 ] \
+  && [ "$(($(grep -cF "$twice" "$SCRIPT_SRC") - $(grep -cF "$twice" "$FX/tools/prism/agent-run.py")))" -eq 1 ]
+check "00ah a sabotage target that is in the runner twice is named and refused, and one that names its function changes that function alone" $?
 OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/targets" "$PY" -I -c 'import sys, tomllib
 print(tomllib.load(open(sys.argv[1], "rb"))["agents"]["claude-code"]["tested_version"])' "$TABLE_SRC" 2>&1)"
 new_fixture
@@ -3466,7 +3547,7 @@ check "12d without the outer sandbox Codex gets -s read-only, never danger-full-
 # The runtime guard, behind the table's: strip the table's check, and it still refuses.
 new_fixture
 add_approval_key
-if mutate 'found = dangerous(levels["detect-only"])' 'found = []' && table_edit 'detect-only = ["-s", "read-only"]' 'detect-only = ["-s", "danger-full-access"]'; then
+if mutate 'def load_readonly: found = dangerous(levels["detect-only"])' 'found = []' && table_edit 'detect-only = ["-s", "read-only"]' 'detect-only = ["-s", "danger-full-access"]'; then
   waived_planner codex
   [ "$RC" -eq 3 ] && grep -qF 'danger-full-access is refused without the outer sandbox' <<<"$OUT" && [ ! -s "$PDIR/stderr.log" ]
   check "12e danger-full-access with no outer sandbox is refused at run time too, and the agent never starts" $?
@@ -4136,7 +4217,7 @@ sabotage "18a2 a check that runs the agent's headless command" '    check = agen
 sabotage "18b dropping --die-with-parent leaves a survivor" '"--die-with-parent"]' ']' daemon_goes
 sabotage "18c dropping --unshare-pid leaves a survivor" '"--unshare-pid", ' '' daemon_goes
 sabotage "18d dropping the .git bind makes hooks writable" 'args += ["--ro-bind", f"{checkout}/.git", f"{checkout}/.git"]' 'pass' git_read_only
-sabotage "18e dropping the .prism tmpfs unmasks it" 'args += ["--tmpfs", f"{checkout}/.prism"]' 'pass' prism_masked
+sabotage "18e dropping the .prism tmpfs unmasks it" 'def checkout_args: args += ["--tmpfs", f"{checkout}/.prism"]' 'pass' prism_masked
 sabotage "18f passing the prompt in argv shows up" '        argv = command
 ' '        argv = command
     if level == "overlay":
@@ -4496,14 +4577,14 @@ fenced_heading_ignored() {
 control new_impl_fixture "18y1 a changed nonce in Prompt #2's receipt is refused as tampered" receipt_byte_refused
 sabotage2 "18y the receipt's own hash not compared" 'if phase != spec.approved_phase or hashlib.sha256(data).hexdigest() != recorded:' 'if False:' setup_or_hold receipt_byte_refused
 sabotage "18z the gate not compared" 'if fields["gate"] != gate:' 'if False:' gate_refused
-sabotage "18aa the session and repo not compared" 'if fields["session"] != sid or fields["repo"] != repo_text():' 'if False:' repo_refused
+sabotage "18aa the session and repo not compared" 'def verify_binding: if fields["session"] != sid or fields["repo"] != repo_text():' 'if False:' repo_refused
 control new_impl_fixture "18ab1 another prompt hash in Prompt #2's receipt is refused as a changed prompt" receipt_prompt_refused
 sabotage2 "18ab the prompt not compared" 'if digest != fields["prompt_sha256"] or digest != state.get(spec.prompt_key):' 'if False:' setup_or_hold receipt_prompt_refused
-sabotage "18ac HEAD not compared" 'if head != fields["head"]:' 'if False:' head_refused
-sabotage "18ad the tree not compared" 'if tree != fields["tree"]:' 'if False:' tree_refused
+sabotage "18ac HEAD not compared" 'def verify_binding: if head != fields["head"]:' 'if False:' head_refused
+sabotage "18ad the tree not compared" 'def verify_binding: if tree != fields["tree"]:' 'if False:' tree_refused
 control new_impl_fixture "18ae1 more attempts in Prompt #2's receipt are refused as a changed scope" receipt_scope_refused
 sabotage2 "18ae the planners and caps not compared" 'if "\n".join(gate_scope_lines(gate, state)) != normalize_scope(fields["scope"]):' 'if False:' setup_or_hold receipt_scope_refused
-sabotage "18af the table not compared" 'if table_hash() != fields["table_sha256"]:' 'if False:' table_refused
+sabotage "18af the table not compared" 'def verify_binding: if table_hash() != fields["table_sha256"]:' 'if False:' table_refused
 sabotage "18ag the enforcement level not compared" 'if problem is None and level != fields["level"]:' 'if False:' level_refused
 sabotage "18ah one start per draft not enforced" 'raise ReceiptRefused("already used: one start per draft. Draft it again")' 'pass' used_refused
 sabotage "18ai a Prompt #1 missing a mandatory text drafts anyway" $'if missing:\n        raise Refused(' $'if False:\n        raise Refused(' missing_text_refused
@@ -5820,6 +5901,22 @@ grep -qxF 'plan of a' "$SDIR/planners/1-claude-code/plan.md" && grep -qxF 'plan 
 check "28u two planners' plan files under one name stay apart" $?
 [ "$(cat "$FH/.claude/plans/human.md")" = human-plan ] && [ ! -e "$FH/.claude/plans/same-name.md" ]
 check "28v and neither touches the real ~/.claude/plans" $?
+new_fixture
+LONG28="$("$PY" -I -c 'print("the whole plan, step by step. " * 80)')"
+set_result "$LONG28" 'My plan is in my final message.'
+start_planners claude-code
+wait_run
+PDIR="$SDIR/planners/1-claude-code"
+nstatus_is 1 ok && [ "$(mfield plan_source)" = '"stream"' ] && cmp -s "$PDIR/plan.md" "$PDIR/final.md" && [[ "$(mfield plan_others)" == *'/.claude/plans/p.md"'* ]] \
+  && [ "$(nfield 1 plan_sha256)" = "\"$(sha256sum <"$PDIR/plan.md" | cut -d' ' -f1)\"" ]
+check "28ab a plan file that only points at the final message gives way to it, and is listed beside it" $?
+new_fixture
+set_result "$LONG28" "$("$PY" -I -c 'print("a full plan file. " * 60)')"
+start_planners claude-code
+wait_run
+PDIR="$SDIR/planners/1-claude-code"
+grep -qF 'a full plan file.' "$PDIR/plan.md" && [[ "$(mfield plan_source)" == '"file:'* ]]
+check "28ac a plan file of its own size still wins over a longer final message" $?
 group_end 28
 
 # --- 29 the developer's table -------------------------------------------------------
@@ -6810,7 +6907,7 @@ else
   fail "35o and it says why (mutant did not apply)"
 fi
 new_impl_fixture
-if mutate '"--cleanup=verbatim",' '"--cleanup=whitespace",'; then
+if mutate 'def commit_attempt: "--cleanup=verbatim",' '"--cleanup=whitespace",'; then
   git -C "$FX" add -A
   git -C "$FX" commit -q --no-verify -m mutant
   git -C "$FX" push -q origin "$BRANCH"
@@ -7825,11 +7922,11 @@ a_gate_self_test() { table_edit 'baseline = 5' $'baseline = 5\nprofile = "gate"'
 sabotage2 "41a the artifact list unchecked" 'if path not in artifacts:' 'if False:' a_outside
 sabotage2 "41b writes applied despite a violation" $'        if landing.violations:\n            for line in landing.lines:' $'        if False:\n            for line in landing.lines:' a_mixed
 sabotage2 "41c .git writable in the profile" 'args = ["--ro-bind", f"{checkout}/.git", f"{checkout}/.git"]' 'args = []' a_probe_fails 'git update-ref refs/heads/evil HEAD'
-sabotage2 "41d gate directories writable" 'args += ro_children(folder, listed)' 'pass' a_probe_fails 'echo x >>tools/prism/fake-verify.sh'
+sabotage2 "41d gate directories writable" $'        if (ROOT / folder).is_dir():\n            args += ro_children(folder, listed)' $'        if False:\n            pass' a_probe_fails 'echo x >>tools/prism/fake-verify.sh'
 sabotage2 "41e the Makefile writable" 'if name not in listed and path.exists() and not path.is_symlink():' 'if False:' a_probe_fails 'echo x >>Makefile'
 sabotage2 "41f .prism not masked" $'    args += ["--tmpfs", f"{checkout}/.prism"]\n    return args, made' '    return args, made' a_probe_ok 'test -z "$(ls -A .prism)"'
 sabotage2 "41g a runner mountpoint counted as a write" 'if kind == "added" and bare in made:' 'if False:' a_clean_cycle
-sabotage2 "41h an ignored path not dropped" 'elif path in cleared:' 'elif False:' a_cache_dropped
+sabotage2 "41h an ignored path not dropped" 'def plan_apply: elif path in cleared:' 'elif False:' a_cache_dropped
 sabotage2 "41i a symlink allowed to land" 'elif not stat.S_ISREG(os.lstat(source).st_mode):' 'elif False:' a_symlink
 sabotage2 "41j [developer] allowed to change" 'return bool(after != before)' 'return False' a_table_kept
 sabotage2 "41k attribution allowed in a message" 'found = ATTRIBUTION_RE.search(text)' 'found = None' a_no_trailer
@@ -7842,7 +7939,7 @@ sabotage2 "41q profile = gate ignored" 'sandboxed = item.test.profile == "gate" 
 sabotage2 "41r a count under the baseline" 'green = code == 0 and count is not None and count >= floor' 'green = code == 0' a_low_count_red
 sabotage2 "41s no deploy: OK needed" 'green = code == 0 and deploy_line_ok(log)' 'green = code == 0' a_silent_deploy_red
 sabotage2 "41t make deploy after a red" 'skip=bool(gates_red_before_deploy(run.state))' 'skip=False' a_deploy_skipped
-sabotage2 "41u accept with a red gate" $'    if red:\n        raise Refused(\n            f"{NAME}: FAIL - session {sid}: a gate is not green' $'    if False:\n        raise Refused(\n            f"{NAME}: FAIL - session {sid}: a gate is not green' a_accept_refused_red
+sabotage2 "41u accept with a red gate" $'def accept_locked:     if red:\n        raise Refused(\n            f"{NAME}: FAIL - session {sid}: a gate is not green' $'    if False:\n        raise Refused(\n            f"{NAME}: FAIL - session {sid}: a gate is not green' a_accept_refused_red
 sabotage2 "41v the signature's exit ignored" $'    if done.returncode != 0:\n        raise ReceiptRefused(\n            "bad signature' $'    if False:\n        raise ReceiptRefused(\n            "bad signature' a_self_signed
 sabotage2 "41w approvers from the worktree" 'data = git_output("show", f"{ref}:{APPROVERS_PATH}")' 'data = (ROOT / APPROVERS_PATH).read_bytes()' a_worktree_key
 sabotage2 "41x a range editing approvers" 'if touched.strip():' 'if False:' a_range_refused
@@ -7852,16 +7949,16 @@ sabotage2 "41aa the bookkeeping allow-list" 'if path not in allowed:' 'if False:
 sabotage2 "41ab HEAD's shape unchecked" 'if head != fields["commit"]:' 'if False:' a_head_refused
 sabotage2 "41ac the push URL unchecked" 'if fields["remote_push_url"] != push_url(remote):' 'if False:' a_url_refused
 sabotage2 "41ad a moved upstream ignored" 'if upstream != fields["upstream"]:' 'if False:' a_upstream_refused
-sabotage2 "41ae a push with a force" 'f"{head}:refs/heads/{branch}",' 'f"+{head}:refs/heads/{branch}",' a_no_force
-sabotage2 "41af no overlay allowed" 'if level == "read-only":' 'if False:' a_no_overlay_refused
+sabotage2 "41ae a push with a force" 'def push_locked: f"{head}:refs/heads/{branch}",' 'f"+{head}:refs/heads/{branch}",' a_no_force
+sabotage2 "41af no overlay allowed" 'def implement_level_problem: if level == "read-only":' 'if False:' a_no_overlay_refused
 sabotage2 "41ag a waiver with bubblewrap present" $'        if found != NO_BUBBLEWRAP:\n            raise Refused(' $'        if False:\n            raise Refused(' a_waiver_absent_only
 a_prompt2_no_tty() { plans_ready; draft2; ar_notty approve "$SID" prompt2; [ "$RC" -eq 3 ] && grep -qF 'needs a terminal' <<<"$OUT"; }
 a_prompt2_code() { plans_ready; draft2; ar_approve wrong "$SID" prompt2; [ "$RC" -eq 3 ] && [ ! -e "$SDIR/approvals/prompt2.txt" ]; }
 a_prompt2_nonce() { plans_ready; draft2; ar_approve "$SID" prompt2; local one; one="$(grep '^nonce ' "$SDIR/approvals/prompt2.txt")"; ar_approve "$SID" prompt2; [ "$one" != "$(grep '^nonce ' "$SDIR/approvals/prompt2.txt")" ]; }
 a_screen_escaped() { plans_ready; git -C "$FX" checkout -q -b "$(printf 'x\342\200\256y')"; draft2; ar_notty screen "$SID" prompt2; [ "$RC" -eq 0 ] && grep -qF 'on x\u202ey,' <<<"$OUT" && ! grep -q $'\342\200\256' <<<"$OUT"; }
 sabotage2 "41ah a terminal not required" 'tty = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)' 'tty = os.open("/dev/null", os.O_RDWR)' a_prompt2_no_tty
-sabotage2 "41ai the typed code not compared" 'if review is None:' 'if False:' a_prompt2_code
-sabotage2 "41aj a constant nonce" 'f"nonce {secrets.token_hex(16)}",' 'f"nonce {chr(48) * 32}",' a_prompt2_nonce
+sabotage2 "41ai the typed code not compared" 'def approve_on: if review is None:' 'if False:' a_prompt2_code
+sabotage2 "41aj a constant nonce" 'def record_approval: f"nonce {secrets.token_hex(16)}",' 'f"nonce {chr(48) * 32}",' a_prompt2_nonce
 sabotage2 "41ak the screen shows characters raw" $'return "".join(char if " " <= char <= "~" else ascii(char)[1:-1] for char in text)' 'return text' a_screen_escaped
 group_end 41
 
@@ -8775,7 +8872,8 @@ check "45ag a stamped line's stamp is refused anywhere but where it stands: in a
 r45ab=""
 d45ab="$(draft_as_is)"
 for line in 'Session 9.99 - Completed on 12/25/2026 - A change' '**Session 9.99** - Completed 12/25/2026 - A change' 'Session 9.99 - completed 12/25/2026 - A change' '1. Session 9.99 - Completed 12/25/2026 - A change' '- Session 9.99 - Completed by LLM 12/25/2026 - A change' \
-  '> Session 9.99 - Completed 12/25/2026 - A change' '# Session 9.99 - Completed 12/25/2026 - A change' '- [x] Session 9.99 - Completed 12/25/2026 - A change' '| Session 9.99 | Completed 12/25/2026 | A change |' 'Session 9.99 (Completed 12/25/2026) - A change' '[Session 9.99] - Completed 12/25/2026 - A change'; do
+  '> Session 9.99 - Completed 12/25/2026 - A change' '# Session 9.99 - Completed 12/25/2026 - A change' '- [x] Session 9.99 - Completed 12/25/2026 - A change' '| Session 9.99 | Completed 12/25/2026 | A change |' 'Session 9.99 (Completed 12/25/2026) - A change' '[Session 9.99] - Completed 12/25/2026 - A change' \
+  '| Session 9.99 | A change | Completed 12/25/2026 |' '[Session 9.99](docs/x.md) - Completed 12/25/2026 - A change' '<b>Session 9.99</b> - Completed 12/25/2026 - A change' 'Session 9.99 is completed - A change' '- > Session 9.99 - Completed 12/25/2026 - A change' 'Session 9.99 - A change, completed on 12/25/2026'; do
   change_file "$TMP/f$SEQ/alike" replace 3 'Session 9.99 - A change' "$line"
   ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/alike"
   not_a_stamp 'Completed by LLM' "$line" || r45ab="$r45ab [$line]"
@@ -8785,9 +8883,14 @@ r45ab_1=$?
 change_file "$TMP/f$SEQ/prose-ok" replace 3 'Session 9.99 - A change' 'Session 9.99 - Mark completed items'
 ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/prose-ok"
 [ "$r45ab_1" -eq 0 ] && [ "$RC" -eq 0 ] && cmp -s "$TMP/f$SEQ/prose-ok" "$SDIR/close/roadmap-change.txt"
-check "45ab a line that only reads as a stamp is refused, with the shape the runner writes: Completed on a date, a bold Session, a lowercase completed, a numbered, bulleted, quoted, heading or task-list line, a table row, and parentheses or brackets around the word or the Session; a line whose first word after the item is not completed is taken" $?
+check "45ab a line that only reads as a stamp is refused, with the shape the runner writes: Completed on a date, a bold Session, a lowercase completed, a numbered, bulleted, quoted, heading or task-list line, a table row, parentheses or brackets around the word or the Session, a link, an HTML tag, is completed, and completed with a date later in the line; a line whose first word after the item is not completed is taken" $?
 [ -z "$r45ab" ] || printf '        not refused as reading like a stamp:%s\n' "$r45ab"
 [ "$r45ab_1" -ne 0 ] || [ "$RC" -eq 0 ] || printf '        refused, though completed is not its first word: %s\n' "$(head -c 400 <<<"$OUT")"
+d45ah="$(draft_as_is)"
+change_file "$TMP/f$SEQ/unstamp" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Done before'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/unstamp"
+[ "$RC" -eq 3 ] && grep -qF "removes Session 9.98's stamp 'Completed 1/2/2026'" <<<"$OUT" && [ "$(draft_as_is)" = "$d45ah" ]
+check "45ah a change that replaces a stamped line with one that leaves its stamp out is refused" $?
 d45ac="$(draft_as_is)"
 change_file "$TMP/f$SEQ/prose" insert-after 3 'Session 9.99 - A change' 'Session 9.99c - Completed work cleanup'
 ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/prose"
@@ -10828,6 +10931,60 @@ detect_cycle "$TMP/review-router"
 FP="$FP_BASE"
 impl_status_is review_failed && [ "$(rfield "[x['outcome'] for x in r['rounds'][0]['runs']]")" = '["violated"]' ]
 check "56s detect-only: a reviewer that writes into its copy is violated, never retried" $?
+limited_review() { # limited_review: a reviewer at its usage limit until the runner is on record as waiting, then one that answers; the limit reset two minutes ago, so the wait is the margin
+  mutate_more 'LIMIT_MARGIN_S = 60.0' 'LIMIT_MARGIN_S = 4.0' || return 2
+  git -C "$FX" commit -q --no-verify -am 'a short margin'
+  git -C "$FX" push -q origin "$BRANCH"
+  cat >"$FH/.claude/review.sh" <<'EOF'
+if [ ! -e "$HOME/.claude/limit-over" ]; then
+  at="$(TZ=UTC date -d '-2 minutes' '+%-I:%M%P')"
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"You'"'"'ve hit your 5-hour limit · resets '"$at"' (UTC)","session_id":"s-review"}'
+  exit 0
+fi
+EOF
+  review_dev "echo \"$DEV_LINE\" >>docs/d.md"
+  plans_ready
+  draft2
+  approve2_in_place
+  developer_does <"$TMP/dev-counted"
+  ar implement "$SID"
+  [ "$RC" -eq 0 ] || return 2
+  local tries=0
+  until grep -qF '"event": "limit_wait"' "$SDIR/events.jsonl" 2>/dev/null || [ "$tries" -ge 600 ]; do
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  touch "$FH/.claude/limit-over"
+  wait_impl
+  impl_status_is ok && [ "$(rfield "[r['status'], [x['outcome'] for x in r['rounds'][0]['runs']], len(r['limit_waits']) >= 1]")" = '["green", ["answered"], true]' ] && [ "$(ifield detail)" = null ]
+}
+control review_fixture "56t a review at the account's usage limit runs again once the reset time the CLI prints has passed, uncounted, and the cycle goes on" limited_review
+review_fixture
+cat >"$FH/.claude/review.sh" <<'EOF'
+echo '{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"result":"You'"'"'ve hit your weekly limit · resets Jan 3 at 5am (UTC)","session_id":"s-review"}'
+exit 1
+EOF
+failed_review "56u a limit whose reset is a date is not waited for: review_failed" '["builtin_failed", "failed"]'
+new_fixture
+(cd "$FX" && "$PY" -I -B "$TMP/armod.py" "$SCRIPT_UNDER" '
+import calendar
+at = float(calendar.timegm((2026, 12, 26, 3, 24, 0)))
+def left(said, now=at):
+    return ar.limit_wait_seconds(said, now)
+five = "You\u2019ve hit your 5-hour limit \u00b7 resets %s (America/New_York)"
+ok = (
+    left(five % "11:20pm") == 56 * 60 + 60
+    and left(five % "10:20pm") == 60
+    and left(five % "10pm") is None
+    and left(five % "3am") == 4 * 3600 + 36 * 60 + 60
+    and left(five % "5am") is None
+    and left(five % "13:00pm") is None
+    and left("You\u2019ve hit your 5-hour limit \u00b7 resets 11pm (No/Where)") is None
+    and left("You\u2019ve hit your weekly limit \u00b7 resets Jan 3 at 5am (UTC)") is None
+)
+' >/dev/null 2>&1 </dev/null)
+check "56v the wait runs to the printed reset time in its own zone, plus the margin, and is refused past the longest wait, for a date, or for a zone the host does not know" $?
+sabotage2 "56w sabotage: a usage limit that counts as a failed run" 'and waited < LIMIT_WAITS' 'and False' setup_or_hold limited_review
 group_end 56
 
 # --- 57 a session approved before 1.43b, and older sessions (ADR-0036) -------------------
@@ -11345,7 +11502,7 @@ sabotage "59as the guard dropped from the layer's verdict" 'if guard_match(path,
 new_fixture
 if mutate 'elif kind == "deleted" and not os.path.lexists(path):' 'elif kind == "modified":
             copies.append(name)
-        elif kind == "deleted" and not os.path.lexists(path):' && mutate_more 'os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW' 'os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW'; then
+        elif kind == "deleted" and not os.path.lexists(path):' && mutate_more 'def copy_one: os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW' 'os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW'; then
   if volatile_kept; then
     fail "59at copy-back allowed to overwrite a real file (the assertion still holds on the mutant)"
   else
@@ -14205,13 +14362,13 @@ ar park "$SID"
 [ "$rc_human" -eq 3 ] && grep -qF 'only a session approved with --auto is parked' <<<"$out_human" && [ "$(git -C "$FX" rev-parse "$B_HEAD~2")" = "$H_HEAD" ] && [ "$RC" -eq 3 ] && grep -qF 'it is bookkept, so it stays' <<<"$OUT" && [ "$(head_76)" = "$B_HEAD" ]
 check "76l park refuses an item the human approved and one close --auto bookkept, and moves nothing" $?
 control run_fixture "76m control: close --auto refuses a green item the human approved" human_close_auto_refused
-sabotage2 "76n sabotage: close --auto that skips the approved_by check" $'    if (\n        not auto_approved\n        or receipt_by != "auto"\n        or approval.get("approved_by") != "auto"\n    ):' '    if False:' setup_or_hold human_close_auto_refused
+sabotage2 "76n sabotage: close --auto that skips the approval check" 'def close_auto:     if not auto_approved:' '    if False:' setup_or_hold human_close_auto_refused
 control run_fixture "76o control: park refuses when a commit sits on the item's" park_moved_head_refused
 sabotage2 "76p sabotage: park that skips the HEAD check" 'if tip != commit:' 'if False:' setup_or_hold park_moved_head_refused
 control run_fixture "76q control: close --auto refuses a green item the human approved whose state.json was edited to say auto" edited_approval_refused human
-sabotage2 "76r sabotage: close --auto that skips the receipt's approved_by" $'        or receipt_by != "auto"\n' '' setup_or_hold edited_approval_refused human
+sabotage2 "76r sabotage: close --auto that skips the receipt's approved_by and the guard journal" $'        and receipt_by == "auto"\n        and journal_auto_stands(sid)\n' '' setup_or_hold edited_approval_refused human
 control run_fixture "76s control: close --auto refuses a green item approved with --auto whose state.json was edited to say human" edited_approval_refused auto
-sabotage2 "76t sabotage: close --auto that skips the state's approved_by" $'        or approval.get("approved_by") != "auto"\n' '' setup_or_hold edited_approval_refused auto
+sabotage2 "76t sabotage: close --auto that skips the state's approved_by" $'        and approval.get("approved_by") == "auto"\n' '' setup_or_hold edited_approval_refused auto
 approvals_76() { # the guard journal's approval records for this session: their kinds, in journal order
   "$PY" -I -c 'import json, sys
 print(" ".join(e["kind"] for e in map(json.loads, open(sys.argv[1])) if e.get("kind") in ("auto", "human") and e.get("session") == sys.argv[2]))' "$FG/journal.jsonl" "$SID" 2>/dev/null
@@ -14271,9 +14428,39 @@ ar_approve "$SID" prompt2
 check "76w the human's approval that the guard journal cannot record, its chain cut short or its lock unopenable, still approves and says so in one note, and the next one, with the journal back, records it and says nothing" $?
 [ "$rc76w" -eq 0 ] && [ -z "$r76w" ] || printf '        setup %s; no approval with its one note for:%s; records before the last approval: %s\n' "$rc76w" "$r76w" "$A76W"
 control run_fixture "76x control: park refuses a reported item the human approved whose state.json was edited to say auto, and moves nothing" edited_approval_park_refused human
-sabotage2 "76y sabotage: park that skips the receipt's approved_by" ' and receipt_by == "auto"' '' setup_or_hold edited_approval_park_refused human
+sabotage2 "76y sabotage: park that skips the receipt's approved_by and the guard journal" $'        and receipt_by == "auto"\n        and journal_auto_stands(sid)\n' '' setup_or_hold edited_approval_park_refused human
 control run_fixture "76z control: park refuses a reported item approved with --auto whose state.json was edited to say human, and moves nothing" edited_approval_park_refused auto
-sabotage2 "76aa sabotage: park that skips the state's approved_by" ' and approval.get("approved_by") == "auto"' '' setup_or_hold edited_approval_park_refused auto
+sabotage2 "76aa sabotage: park that skips the state's approved_by" $'        and approval.get("approved_by") == "auto"\n' '' setup_or_hold edited_approval_park_refused auto
+forged_auto_refused() { # forged_auto_refused <close|park>: a green item the human approved, its state.json and its receipt then both rewritten to say auto with their hashes made to agree: the guard journal holds no --auto approval, so it is refused and nothing moves; 2 if a step failed
+  local before
+  rm -f "$conf_c"
+  good_cycle
+  [ "$RC" -eq 0 ] || return 2
+  close_ready --no-roadmap
+  [ "$RC" -eq 0 ] || return 2
+  receipt2_edit 'approved_by human' 'approved_by auto' || return 2
+  state_edit "s['approvals']['prompt2']['approved_by'] = 'auto'"
+  [ -z "$(approvals_76)" ] || return 2
+  before="$(head_76)"
+  if [ "$1" = close ]; then ar_notty close "$SID" --auto; else ar park "$SID"; fi
+  [ "$RC" -eq 3 ] && grep -qF 'only a session approved with --auto' <<<"$OUT" && [ "$(head_76)" = "$before" ] && ! git -C "$FX" rev-parse -q --verify "refs/heads/attempt/$SID" >/dev/null
+}
+control run_fixture "76ab control: close --auto refuses a human-approved item whose receipt and state.json were both rewritten to say auto, as the guard journal holds no --auto approval of it" forged_auto_refused close
+sabotage2 "76ac sabotage: close --auto that never asks the guard journal" $'        and journal_auto_stands(sid)\n' '' setup_or_hold forged_auto_refused close
+control run_fixture "76ad control: park refuses that item too, and moves nothing" forged_auto_refused park
+receipt_says_human_refused() { # receipt_says_human_refused: a green item approved with --auto whose receipt alone was then rewritten to say human, its hash made to agree: close --auto refuses it and commits nothing; 2 if a step failed
+  local before
+  auto_item "edited line"
+  [ "$RC" -eq 0 ] || return 2
+  close_ready --no-roadmap
+  [ "$RC" -eq 0 ] || return 2
+  receipt2_edit 'approved_by auto' 'approved_by human' || return 2
+  before="$(head_76)"
+  ar_notty close "$SID" --auto
+  [ "$RC" -eq 3 ] && grep -qF 'only a session approved with --auto closes with --auto' <<<"$OUT" && [ "$(head_76)" = "$before" ]
+}
+control run_fixture "76ae control: close --auto refuses an item approved with --auto whose receipt alone was rewritten to say human" receipt_says_human_refused
+sabotage2 "76af sabotage: close --auto that skips the receipt's approved_by alone" $'        and receipt_by == "auto"\n' '' setup_or_hold receipt_says_human_refused
 group_end 76
 
 # --- 77 the guard: hard backstops at the runner (ADR-0056) ------------------------------
@@ -14595,7 +14782,7 @@ PYEOF
 new_impl_fixture
 review_reserves_cap
 check "77w each review call admits and settles with no dollar cap, while review.json keeps observational cost_usd" $?
-sabotage2 "77x sabotage: approve --auto that trusts an unverified upstream" 'trust = mod.auto_problems(ROOT, policy)' 'trust = []' setup_or_hold unverified_refused
+sabotage2 "77x sabotage: approve --auto that trusts an unverified upstream" 'def guard_auto_approve: trust = mod.auto_problems(ROOT, policy)' 'trust = []' setup_or_hold unverified_refused
 sabotage2 "77y sabotage: a judge refusal counted as a failed run" '        runs.pop()' '        pass' setup_or_hold halted_judge_uncounted
 sabotage2 "77z sabotage: a developer attempt that skips guard_settle" $'    tokens, cost = usage_of_attempt(run, parsed, resumed)\n    guard_settle(proc)' $'    tokens, cost = usage_of_attempt(run, parsed, resumed)\n    pass' setup_or_hold resumed_share_settles
 sabotage2 "77aa sabotage: a review call that skips guard_admit" '    ticket = guard_admit("reviewer", sid_of_dir(directory))' '    ticket = GuardTicket("fake", "reviewer", sid_of_dir(directory))' setup_or_hold review_reserves_cap
@@ -14633,6 +14820,32 @@ fi
 FP="$FP_BASE"
 [ "$r1" -eq 0 ] && impl_status_is guard_stopped && grep -q '^"guard_landing: ' <<<"$(sfield stop_reason)"
 check "77ad an --auto landing keeps its limits when state.json is edited to say human: the journal's own --auto record counts" $?
+landing_77() { # landing_77 <human|rewritten>: an item approved with --auto under a one-line landing limit, then approved by the human at their terminal, or with state.json and the receipt only rewritten to say so, that lands two lines; 2 if a step failed
+  guard_toml_77 landing.added_lines=1
+  plans_ready
+  draft2
+  ar_notty approve "$SID" prompt2 --auto
+  [ "$RC" -eq 0 ] || return 2
+  if [ "$1" = human ]; then
+    ar_approve "$SID" prompt2
+    [ "$RC" -eq 0 ] || return 2
+  else
+    receipt2_edit 'approved_by auto' 'approved_by human' || return 2
+    state_edit "s['approvals']['prompt2']['approved_by'] = 'human'"
+  fi
+  developer_does <"$TMP/dev-77-two"
+  ar implement "$SID"
+  [ "$RC" -eq 0 ] || return 2
+  wait_impl
+}
+new_impl_fixture
+landing_77 human
+[ "$?" -ne 2 ] && impl_status_is ok && phase_is reported
+check "77ae an item approved with --auto and then by the human at their terminal lands by the list the human approved, past the --auto landing limits" $?
+new_impl_fixture
+landing_77 rewritten
+[ "$?" -ne 2 ] && impl_status_is guard_stopped && grep -q '^"guard_landing: ' <<<"$(sfield stop_reason)"
+check "77af one whose receipt and state.json were only rewritten to say human keeps them, by the guard journal alone" $?
 group_end 77
 
 # --- 78 managed local checkpoints and unsigned HUMAN completion ---------------------
@@ -17254,6 +17467,60 @@ impl_status_is red_gate && [ "$(attempts_made)" = 2 ] \
   && grep -qF -- "- Finding $MAJOR_ID major correctness docs/d.md:2: the new line is wrong (open, round 1)" "$SDIR/report.md"
 check "81n an early check still red on the last attempt keeps the review record: the major an earlier round left open stays in state.json, review.json and report.md" $?
 
+# 81p: many changed groups run in the early check as the parts that own them, side by side,
+# with one record; the feedback names each red part's own log. The bodies are stubs.
+new_impl_fixture
+good_cycle
+armod '
+import types
+from pathlib import Path
+cut = ar.ScriptCut(3, tuple(ar.GroupCut(f"0{i}", 1 + (i - 1) // 2, 3, i, i * 10, i * 10 + 9) for i in range(1, 7)), (), frozenset())
+text = "GROUP_SECONDS=\"01:100 02:100 03:100 04:100 05:100 06:100\"\n"
+unit = (
+    ar.early_parts(cut, text, ("01", "02")) == ()
+    and ar.early_parts(cut, text, ("01", "02", "05")) == (1, 3)
+    and ar.early_parts(cut, text, ("01", "02", "03", "09")) == ()
+    and ar.early_parts(cut, "no seconds", ("01", "02", "05")) == ()
+)
+sid = args[0]
+state = ar.read_state(sid)
+def entry(name):
+    return ar.replace(ar.load_table().self_tests[0], name=name, argv=(f"tools/prism/{name}-gate-test.sh",), profile="host", requires="")
+tests = (entry("agent-run"), entry("canary"))
+run = types.SimpleNamespace(self_tests=tests, home=str(Path.home()), sid=sid, state=state)
+ran = []
+def stub(run, item, whole=True):
+    ran.append((item.test.name, item.shard, item.shards, item.parts, item.groups, item.log_name, whole))
+    green = item.shard != 3
+    record = ar.gate_record(0 if green else 1, 5, "host", green=green)
+    record["count"] = item.expected_count if green else None
+    record["log_offset"] = 0
+    return record
+ar.SELF_TEST_SHARDS = {"agent-run": 3}
+ar.read_script_cut = lambda n: cut
+ar.early_groups_for_hunks = lambda *a: ("01", "02", "05")
+ar.git_names = lambda *a: {"tools/prism/agent-run-gate-test.sh"}
+ar.git_output = lambda *a: b""
+ar.parse_diff_u0 = lambda raw: ()
+ar.save_run = lambda run: None
+ar.run_self_test = stub
+(ar.ROOT / ar.AGENT_RUN_TEST_REL).write_text(text)
+red, again = ar.run_early_check(run, "a", "b", {})
+record = state["gates"]["early_check"]["tests"]["agent-run"]
+logs = ar.red_test_logs({"agent-run": record}, {}, ["agent-run"], "early-test")
+ok = (
+    unit
+    and sorted(ran) == [
+        ("agent-run", 1, 3, (), (), "early-test-agent-run-shard-1", False),
+        ("agent-run", 3, 3, (), (), "early-test-agent-run-shard-3", False),
+        ("canary", 0, 0, (("agent-run", (1, 3)),), (), "early-test-canary", False),
+    ]
+    and red == ["agent-run"] and again == {"agent-run": ["01", "02", "05"]}
+    and record["status"] == "red" and record["parts"] == [1, 3] and "whole" not in record
+    and [item[2] for item in logs] == ["early-test-agent-run-shard-3.log"]
+)
+' "$SID"
+check "81p an early check of many changed groups runs the parts that own them side by side, keeps one record, and names the red part's log" $?
 # 81o: the guard group is green on its own. It was red in every --groups run, so an
 # early check that named it sent a false red back to the developer.
 g81_o_out="$(bash "$SELF_SRC" --groups guard 2>&1 </dev/null)"

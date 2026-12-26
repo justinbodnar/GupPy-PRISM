@@ -228,6 +228,17 @@ A copy keeps MIT and the existing notice unless it chooses otherwise. MIT requir
 
 **What no check can do:** tell a lawful change from a wrongful one. A copy that edits both `copyright_holder` and the notice passes, and so does a new license that drops the existing MIT text. Both are decisions for a person who holds the rights, or has advice.
 
+## Optional hardening: the guard's root layer
+
+The guard (ADR-0056) bounds an Orchestrator that uses the runner, and detects one that does not. The runner installs nothing below. The first two steps need root, and each one is the human's choice:
+
+- `sudo chattr +i tools/prism/guard.py tools/prism/guard.toml` makes them immutable to this user, and `sudo chattr +a ~/.local/state/prism-guard/journal.jsonl` makes the journal append-only. Only root clears either, so clear them before you edit those files or pull a change to them.
+- A vendor's managed settings, such as Claude Code's `/etc/claude-code/managed-settings.json`, which user and project settings cannot override.
+- A spend limit at the vendor. The runner has none (ADR-0064).
+- Branch protection on the remote's default branch.
+
+`.venv/bin/python -I -B -S tools/prism/agent-run.py guard status` reports the posture. A member of the `lxd` group, or a user for whom `sudo -n true` succeeds, can become root, which voids every root-owned layer above.
+
 ## Move to a new dev machine
 
 1. Set `dev_host` and `dev_checkout` in `tools/prism/project.toml`, and `chrome_profile` if the browser's profile differs there. The last segment of `dev_checkout` must stay the repository's name.

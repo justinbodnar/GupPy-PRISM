@@ -90,6 +90,7 @@ Self-test: tools/prism/agent-run-gate-test.sh
 import calendar
 import concurrent.futures
 import contextlib
+import datetime
 import errno
 import fcntl
 import fnmatch
@@ -120,6 +121,7 @@ import tomllib
 import traceback
 import types
 import unicodedata
+import zoneinfo
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -276,6 +278,10 @@ CODEX_REFUSALS = {
 SELF_TEST_JOBS = 6
 PEAK_TEST_BODIES = 11
 SELF_TEST_SHARDS = {"agent-run": 6}
+# The early check runs changed groups in one body up to this many predicted seconds, and
+# past it as the parts that own them, side by side (ADR-0067).
+EARLY_SERIAL_S = 240
+GROUP_SECONDS_RE = re.compile(r'^GROUP_SECONDS="([^"\n]*)"$', re.MULTILINE)
 # Target upper bound on a full self-test pass on an idle host: half the 2404 s measured
 # on 2026-12-24 (ADR-0063). Recorded beside load average in a pass (never red on wall
 # time alone); enforced statically on the seeds by case 81h and on demand by --limit.
@@ -332,10 +338,25 @@ def simulate_pass_seconds(seeds: Mapping[str, int], jobs: int = SELF_TEST_JOBS) 
 # timed out or, in a record from before ADR-0064, over budget, gets none (ADR-0044).
 PLANNER_GRACE_S = 300
 NO_PLAN_STREAK = 2
+# A plan file under STUB_PLAN_BYTES beside a final message STUB_PLAN_RATIO times its size
+# or more only points at that message, which is then the plan (ADR-0067).
+STUB_PLAN_BYTES = 1024
+STUB_PLAN_RATIO = 4
 # An attempt refused at login before it changed anything is tried again, every
 # LOGIN_POLL_S, until LOGIN_WAIT_S has passed since the first refusal (ADR-0038).
 LOGIN_POLL_S = 60.0
 LOGIN_WAIT_S = 3600.0
+# A review refused by the account's usage limit is run again once the reset time the CLI
+# printed has passed, plus LIMIT_MARGIN_S. A reset further off than LIMIT_WAIT_S, or one
+# with a date, is not waited for, and a round waits at most LIMIT_WAITS times (ADR-0067).
+LIMIT_WAIT_S = 5.25 * 3600
+LIMIT_MARGIN_S = 60.0
+LIMIT_WAITS = 2
+LIMIT_POLL_S = 10.0
+USAGE_LIMIT_RE = re.compile(
+    r"You.ve hit your [A-Za-z0-9 -]{1,40} limit[^A-Za-z0-9]{1,8}resets "
+    r"([0-9]{1,2})(?::([0-9]{2}))? ?([ap]m) \(([A-Za-z0-9_+/-]{1,64})\)[ .]*"
+)
 # The ETA that status and wait print reads the latest HISTORY_SESSIONS sessions, then the
 # ledger's latest HISTORY_SESSIONS lines, each file at most HISTORY_LIMIT_BYTES (ADR-0039).
 HISTORY_SESSIONS = 20
@@ -688,17 +709,23 @@ ROADMAP_SESSION_STAMP_RE = re.compile(
     r"(Completed(?: by LLM| with autonomous LLM)?) "
     r"([0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4})"
 )
-# A line that reads as a completion stamp to a person, whatever its shape (ADR-0064).
-# Markdown emphasis is taken out first. Then, before Session: whitespace, quote and
-# heading markers and table pipes, a list marker, a task-list box, an opening bracket.
-# After Session: an item, which may be bracketed, then spaces, hyphens, colons, pipes and
-# brackets, then the whole word completed, in any letter case. The word must be the first
-# after the item, so "Session 1.05 - Mark completed items" is prose and no stamp.
+# A line that reads as a completion stamp to a person, whatever its shape (ADR-0064,
+# ADR-0066). Markdown emphasis goes first, then HTML tags and link targets. Before
+# Session: whitespace, quote and heading markers, table pipes, list markers, a task-list
+# box, an opening bracket, in any order. After Session, an item, which may be bracketed,
+# and then one of two. The word completed, in any letter case, as the first word after
+# spaces, punctuation and at most one of is, was, now, has been. Or, anywhere later in the
+# line, completed with a date right after it. So "Session 1.05 - Mark completed items" is
+# prose and no stamp.
 STAMP_DECORATION_RE = re.compile(r"[*_`~]")
+STAMP_MARKUP_RE = re.compile(r"<[^<>]{0,200}>|(?<=\])\([^()]{0,300}\)")
 STAMP_READS_RE = re.compile(
-    r"[ \t>#|]*(?:(?:[-+]|[0-9]{1,9}[.)])[ \t]+)?(?:\[[ x]\][ \t]+)?"
-    r"(?:[(\[][ \t(\[]*)?session[ \t(\[]{1,8}[a-z0-9.-]{1,64}"
-    r"[ \t:|()\[\]-]{0,64}completed\b",
+    r"(?:[ \t>#|(\[]|[-+][ \t]|[0-9]{1,9}[.)][ \t]|\[[ x]\][ \t]){0,64}"
+    r"session[ \t(\[]{1,8}[a-z0-9.-]{1,64}"
+    r"(?:[ \t:|()\[\]-]{0,64}(?:(?:is|was|now|has been)[ \t]{1,8})?completed\b"
+    r"|\b.{0,2000}?\bcompleted\b[ \t:|()\[\]-]{0,8}"
+    r"(?:(?:on|by llm|with autonomous llm)[ \t:|()\[\]-]{1,8})?"
+    r"[0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4})",
     re.IGNORECASE,
 )
 STAMP_SHOWN = 60
@@ -1396,9 +1423,11 @@ def under_run_all(path: str) -> str | None:
     return None
 
 
-def cover_problem(entry: str) -> str | None:
+def cover_problem(entry: str, mapped_ok: bool = False) -> str | None:
     """Why a covers or stage_reads entry is refused, or None. An exact path, `dir/`, a
-    suffix `*.ext`, or `*`. One under a run-all path would never decide anything."""
+    suffix `*.ext`, or `*`. One under a run-all path would never decide anything. With
+    mapped_ok, covers' own case, an exact file under tools/prism/ is taken: it adds that
+    self-test to what the file's map row selects (ADR-0065)."""
     if entry == "*" or COVER_SUFFIX_RE.fullmatch(entry):
         return None
     if not COVER_PATH_RE.fullmatch(entry):
@@ -1409,6 +1438,10 @@ def cover_problem(entry: str) -> str | None:
         return "must be a plain path from the repo root"
     if under_run_all(entry):
         return "is under a run-all path, so it would never decide anything"
+    if entry in UNMAPPED_FILES:
+        return "decides or measures selection itself, so it runs every self-test"
+    if mapped_ok and entry.startswith(MAPPED_DIR) and not entry.endswith("/"):
+        return None
     if entry.startswith(MAPPED_DIR) or (
         entry.endswith("/") and MAPPED_DIR.startswith(entry)
     ):
@@ -1416,10 +1449,10 @@ def cover_problem(entry: str) -> str | None:
     return None
 
 
-def covers_of(value: object, where: str) -> tuple[str, ...]:
+def covers_of(value: object, where: str, mapped_ok: bool = False) -> tuple[str, ...]:
     entries = strs_of(value, where)
     for entry in entries:
-        problem = cover_problem(entry)
+        problem = cover_problem(entry, mapped_ok)
         if problem:
             raise bad_table(where, f"entry {ascii(entry)} {problem}")
     if len(set(entries)) != len(entries):
@@ -1985,7 +2018,7 @@ def load_self_tests(value: object) -> tuple[SelfTest, ...]:
                     data["timeout_s"], f"{where}.timeout_s", 1, TIMEOUT_LIMIT_S
                 ),
                 profile=profile,
-                covers=covers_of(data["covers"], f"{where}.covers"),
+                covers=covers_of(data["covers"], f"{where}.covers", mapped_ok=True),
                 stage_reads=covers_of(
                     data.get("stage_reads", []), f"{where}.stage_reads"
                 ),
@@ -3705,6 +3738,8 @@ class Parsed:
     # How many actions agy's own permission check auto-denied, because headless it cannot
     # ask: the run did not do what it tried, so it is no success (ADR-0060).
     denied: int = 0
+    # Claude Code's own line saying the account's usage limit is reached (ADR-0067).
+    usage_limit: str | None = None
 
 
 def read_rows(path: Path) -> tuple[list[JsonObject], int]:
@@ -3819,6 +3854,8 @@ def parse_claude(rows: Sequence[JsonObject]) -> Parsed:
     parsed.cost_source = "client-estimate" if parsed.cost is not None else None
     text = result.get("result")
     parsed.text = text if isinstance(text, str) else None
+    if parsed.text and USAGE_LIMIT_RE.fullmatch(parsed.text.strip()):
+        parsed.usage_limit = parsed.text.strip()
     subtype = result.get("subtype")
     if subtype == "success" and result.get("is_error") is False and synthetic is None:
         parsed.success = True
@@ -5593,7 +5630,8 @@ def collect_plan(
     parser: str = "",
     shared_plans: Sequence[str] = (),
 ) -> tuple[str | None, str | None, list[str]]:
-    """(sha256, source, other files). The newest file wins over the stream's text. For agy
+    """(sha256, source, other files). The newest file wins over the stream's text, unless
+    it is a stub that only points at that text (ADR-0067). For agy
     only its implementation_plan.md is a plan, its own conversation's first, because it
     writes a metadata file beside it after it (ADR-0060). `shared_plans` are the real
     plan folders of a run with no private one, below the sandboxed levels: there agy's
@@ -5636,6 +5674,14 @@ def collect_plan(
             data = handle.read()
         source = f"file:{files[-1][2]}"
         others += [entry[2] for entry in files[:-1]]
+        final = (parsed.text or "").encode("utf-8", "replace")
+        if (
+            parser != AGY_PARSER
+            and len(data.strip()) < STUB_PLAN_BYTES <= len(final.strip())
+            and len(final.strip()) >= STUB_PLAN_RATIO * len(data.strip())
+        ):
+            others.append(files[-1][2])
+            data, source = final, "stream"
     elif parsed.text:
         data = parsed.text.encode("utf-8", "replace")
         source = "stream"
@@ -8867,15 +8913,22 @@ def guard_close_note(sid: str) -> None:
 
 def guard_landing_problem(run: "DeveloperRun") -> str | None:
     """A session approved with --auto lands inside the landing limits and off the
-    protected paths; a human-approved one is bounded by the list the human approved."""
+    protected paths; a human-approved one is bounded by the list the human approved, also
+    when an --auto approval came before the human's (ADR-0066)."""
     approval = as_dict(as_dict(run.state.get("approvals")).get("prompt2"))
     try:
-        # state.json is the Orchestrator's to edit, so the journal's own --auto record
-        # for this session counts too, and either one applies the limits.
+        # state.json is the Orchestrator's to edit, so the receipt and the journal's
+        # latest approval record count too, and any one of the three applies the limits.
         g = guard_obj()
-        auto = approval.get("approved_by") == "auto" or any(
-            a.get("checkout") == g.ck and a.get("session") == run.sid
-            for a in g.view().autos
+        try:
+            receipt = parse_receipt(read_receipt(run.sid, "prompt2"), "prompt2")
+            receipt_by = receipt["approved_by"]
+        except ReceiptRefused:
+            receipt_by = "auto"
+        auto = (
+            approval.get("approved_by") == "auto"
+            or receipt_by == "auto"
+            or guard_module().auto_stands(g.view(), g.ck, run.sid)
         )
         if not auto:
             return None
@@ -11211,15 +11264,20 @@ def feedback_of(
     early_records = as_dict(as_dict(gates.get("early_check")).get("tests"))
     entries = {test.name: test for test in run.self_tests}
     logs = red_test_logs(records, entries, red_tests)
-    early_logs = [
-        (
-            name,
-            as_dict(early_records.get(name)),
-            early_log_name(name, as_dict(early_records.get(name))),
-            verdict_prefix(entries.get(name), name),
-        )
-        for name in red_early
-    ]
+    early_logs: list[tuple[str, dict[str, object], str, bytes]] = []
+    for name in red_early:
+        early_record = as_dict(early_records.get(name))
+        if early_record.get("shards"):
+            early_logs += red_test_logs(early_records, entries, [name], "early-test")
+        else:
+            early_logs.append(
+                (
+                    name,
+                    early_record,
+                    early_log_name(name, early_record),
+                    verdict_prefix(entries.get(name), name),
+                )
+            )
     # One share per part that carries a log, each red shard and each red check its own,
     # so the bound holds however many parts there are (ADR-0040 section 10, ADR-0041).
     share = feedback_share(len(logs) + len(early_logs) + len(red_gates))
@@ -11276,6 +11334,7 @@ def red_test_logs(
     records: Mapping[str, object],
     entries: Mapping[str, SelfTest],
     red_tests: Sequence[str],
+    prefix: str = "self-test",
 ) -> list[tuple[str, dict[str, object], str, bytes]]:
     """(label, record, log file, verdict prefix) for each part of the feedback: a red
     self-test, or each red shard of a sharded one, by its own log (ADR-0041). A file
@@ -11297,19 +11356,19 @@ def red_test_logs(
             if item.get("status") != "green"
         ]
         if not numbered:
-            found.append((name, record, f"self-test-{name}.log", verdict))
+            found.append((name, record, f"{prefix}-{name}.log", verdict))
         elif not red:
             # Every shard green but the sum under the baseline: the record says so.
             first_k = numbered[0][0]
             found.append(
-                (name, record, f"self-test-{name}-shard-{first_k}.log", verdict)
+                (name, record, f"{prefix}-{name}-shard-{first_k}.log", verdict)
             )
         else:
             found.extend(
                 (
                     f"{name} shard {k}/{bound}",
                     {**item, "summed_baseline": record.get("baseline")},
-                    f"self-test-{name}-shard-{k}.log",
+                    f"{prefix}-{name}-shard-{k}.log",
                     verdict,
                 )
                 for k, bound, item in red
@@ -11611,13 +11670,13 @@ class TestRun:
 
     @property
     def log_name(self) -> str:
+        suffix = f"-shard-{self.shard}" if self.shards else ""
         if self.early and (
             self.groups
             or self.test.name == CANARY_NAME
             or self.test.name in SELF_TEST_SHARDS
         ):
-            return f"early-test-{self.test.name}"
-        suffix = f"-shard-{self.shard}" if self.shards else ""
+            return f"early-test-{self.test.name}{suffix}"
         return f"self-test-{self.test.name}{suffix}"
 
     @property
@@ -11952,6 +12011,8 @@ def precreate_gate_logs(run: DeveloperRun, tests: Sequence[SelfTest]) -> None:
         names.extend(item.log_name for item in test_runs(test, (), 1))
         if test.name in SELF_TEST_SHARDS or test.name == CANARY_NAME:
             names.append(f"early-test-{test.name}")
+        for shard in range(1, SELF_TEST_SHARDS.get(test.name, 0) + 1):
+            names.append(f"early-test-{test.name}-shard-{shard}")
     for name in names:
         path = gates / f"{name}.log"
         if not path.exists():
@@ -12671,7 +12732,8 @@ def select_self_tests(
     """A self-test runs when a change can turn it red while `make verify` stays green.
     Its stage_reads are read only by a case repeating a stage `make verify` has just run,
     so they select nothing (ADR-0027). A path under tools/prism/ selects what the map says
-    opens it, every gate-profile self-test, which the canary cannot watch, and the canary
+    opens it, each self-test whose covers name that exact file (ADR-0065), every
+    gate-profile self-test, which the canary cannot watch, and the canary
     scoped to the host self-tests chosen (ADR-0029). Any doubt runs them all, saying why."""
     if not changed:
         return run_all_selection(
@@ -14086,6 +14148,8 @@ def review_attempt(
     cost = first.cost
     model = first.model
     outcome, detail = "", ""
+    if first.usage_limit is not None:
+        record["usage_limit"] = first.usage_limit
     if timed_out:
         outcome, detail = "timeout", f"no review within {who.timeout} s"
     elif first.refusal is not None:
@@ -14108,6 +14172,7 @@ def review_attempt(
     elif (
         code != 0
         or not first.success
+        or first.usage_limit is not None
         or len(flat(first.text or "")) < (BUILTIN_TEXT_MIN if mode == "builtin" else 1)
     ):
         outcome = "builtin_failed" if mode == "builtin" else "failed"
@@ -14148,6 +14213,8 @@ def review_attempt(
         if second.cost is not None:
             cost = round((cost or 0.0) + second.cost, 6)
         model = model or second.model
+        if second.usage_limit is not None:
+            record["usage_limit"] = second.usage_limit
         if timed_out:
             outcome, detail = "timeout", f"no findings within {who.timeout} s"
         elif second.refusal is not None:
@@ -14159,7 +14226,7 @@ def review_attempt(
             )
         elif second.failure == "auth":
             outcome, detail = "auth_failed", "the reviewer is not logged in"
-        elif code != 0 or not second.success:
+        elif code != 0 or not second.success or second.usage_limit is not None:
             outcome, detail = (
                 "failed",
                 f"the findings call's final answer is a client error: "
@@ -14311,6 +14378,67 @@ def replace_reviewer(
     return picked_who(pick, slot)
 
 
+def limit_wait_seconds(text: str, at: float) -> float | None:
+    """How long from `at` until the reset time in Claude Code's usage-limit line, with
+    the margin, or None when it is not one to wait for: no such line, a zone this host
+    does not know, or a reset past LIMIT_WAIT_S. A time up to ten minutes ago has just
+    passed; any earlier one is tomorrow's (ADR-0067)."""
+    match = USAGE_LIMIT_RE.fullmatch(text)
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2) or 0)
+    if not 1 <= hour <= 12 or minute > 59:
+        return None
+    try:
+        zone = zoneinfo.ZoneInfo(match.group(4))
+    except (OSError, ValueError, zoneinfo.ZoneInfoNotFoundError):
+        return None
+    here = datetime.datetime.fromtimestamp(at, zone)
+    reset = here.replace(
+        hour=hour % 12 + (12 if match.group(3) == "pm" else 0),
+        minute=minute,
+        second=0,
+        microsecond=0,
+    )
+    left = reset.timestamp() - at
+    if left < -600:
+        left = (reset + datetime.timedelta(days=1)).timestamp() - at
+    wait = max(0.0, left) + LIMIT_MARGIN_S
+    return wait if wait <= LIMIT_WAIT_S else None
+
+
+def wait_for_limit(
+    run: DeveloperRun, record: JsonObject, label: str, text: str
+) -> bool:
+    """Wait until the reviewer's usage limit resets, on record, polling the guard. False,
+    at once, when the reset is not one to wait for or the guard stops the session, and
+    the run stands as it ended (ADR-0067)."""
+    wait = limit_wait_seconds(text, time.time())
+    if wait is None:
+        return False
+    waits = as_list(record.get("limit_waits"))
+    until = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + wait))
+    waits.append({"run": label, "at": now(), "until": until, "said": text})
+    record["limit_waits"] = waits[-LIST_LIMIT:]
+    held = run.impl.get("detail")
+    run.impl["detail"] = (
+        f"review {label} met the account's usage limit: it runs again at {until}"
+    )
+    save_run(run)
+    append_event(session_dir(run.sid), "limit_wait", f"review {label} until {until}")
+    end = time.monotonic() + wait
+    stopped = False
+    while time.monotonic() < end and not stopped:
+        time.sleep(min(LIMIT_POLL_S, max(0.0, end - time.monotonic())))
+        stopped = guard_poll(run.sid) is not None
+    if held is None:
+        run.impl.pop("detail", None)
+    else:
+        run.impl["detail"] = held
+    save_run(run)
+    return not stopped
+
+
 def run_review(run: DeveloperRun, *, last: bool) -> JsonObject:
     """One round on the commit, up to REVIEW_RUNS runs. A run that cannot use the
     built-in falls back to the runner's prompt where the table says so. Every earlier
@@ -14350,12 +14478,15 @@ def run_review(run: DeveloperRun, *, last: bool) -> JsonObject:
     # A run a safeguard refused is replaced in the same run index, on the same commit and
     # Prompt #2: no REVIEW_RUNS retry, developer attempt or self-test pass goes on it, and
     # a later run keeps what replaced it (ADR-0045 D8).
-    k, j = 1, 1
+    # One the account's usage limit refused runs again after the reset, uncounted.
+    k, j, waited = 1, 1, 0
     while k <= REVIEW_RUNS:
         if j == 1 and who is not None:
             who = who.fresh()
             slot = Slot(who.agent.name, who.effort, who.seconds, role=True)
         label = f"{round_n}-{k}" if j == 1 else f"{round_n}-{k}-{j}"
+        if waited:
+            label += f"-w{waited}"
         directory = review_dir(run.sid) / label
         os.makedirs(directory, mode=0o700)
         folder = os.path.join(run.keep, run.sid, f"review-{label}")
@@ -14414,6 +14545,17 @@ def run_review(run: DeveloperRun, *, last: bool) -> JsonObject:
                         "earlier": grounded[2],
                     },
                 )
+        said = str(item.pop("usage_limit", ""))
+        if (
+            said
+            and outcome in ("builtin_failed", "failed")
+            and waited < LIMIT_WAITS
+            and wait_for_limit(run, record, label, said)
+        ):
+            waited += 1
+            continue
+        if said and outcome in ("builtin_failed", "failed"):
+            detail = f"the account's usage limit: {ascii(said)[1:-1]}"
         item.update(
             {
                 "outcome": outcome,
@@ -14907,6 +15049,38 @@ def write_allow(path: Path, value: int, last: list[int]) -> None:
     last[:] = [value]
 
 
+def early_parts_of(cut: ScriptCut | None, gids: Sequence[str]) -> tuple[int, ...]:
+    if cut is None:
+        return ()
+    try:
+        text = (ROOT / AGENT_RUN_TEST_REL).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ()
+    return early_parts(cut, text, gids)
+
+
+def early_parts(
+    cut: ScriptCut, script_text: str, gids: Sequence[str]
+) -> tuple[int, ...]:
+    """The parts that own `gids`, when those groups' GROUP_SECONDS sum past
+    EARLY_SERIAL_S, so the early check runs them side by side as the pass does. Empty
+    keeps the one --groups body, as do a sum or a group it cannot read (ADR-0067)."""
+    found = GROUP_SECONDS_RE.search(script_text)
+    if not found:
+        return ()
+    seconds = {
+        gid: int(count)
+        for gid, _, count in (item.partition(":") for item in found.group(1).split())
+        if count.isdigit()
+    }
+    if sum(seconds.get(gid, 0) for gid in gids) <= EARLY_SERIAL_S:
+        return ()
+    owner = {group.gid: group.part for group in cut.groups}
+    if any(gid not in owner for gid in gids):
+        return ()
+    return tuple(sorted({owner[gid] for gid in gids}))
+
+
 def run_early_check(
     run: DeveloperRun,
     base: str,
@@ -14915,6 +15089,7 @@ def run_early_check(
 ) -> tuple[list[str], dict[str, list[str]]]:
     """Run changed self-test scripts and changed agent-run groups (plus a scoped canary
     covering them) on the host right after run_gates and before review_gate (ADR-0063).
+    Groups too many for one body run as the --shard parts that own them (ADR-0067).
     Returns (red_names, next_prev_red)."""
     try:
         changed = git_names("diff", "--name-only", "-z", "--no-renames", base, commit)
@@ -14923,6 +15098,7 @@ def run_early_check(
     tests_by_name = {t.name: t for t in run.self_tests}
     items: list[TestRun] = []
     ar_groups_by_name: dict[str, tuple[str, ...]] = {}
+    ar_parts: dict[str, tuple[int, ...]] = {}
     for test in run.self_tests:
         if test.name == CANARY_NAME:
             continue
@@ -14956,17 +15132,33 @@ def run_early_check(
             else:
                 ordered = tuple(dict.fromkeys(picked))
             if ordered:
+                ar_groups_by_name[test.name] = ordered
+                wide = early_parts_of(cut, ordered) if n > 1 else ()
+                if cut is not None and wide:
+                    ar_parts[test.name] = wide
+                    items.extend(
+                        TestRun(
+                            test,
+                            shard=part,
+                            shards=n,
+                            expected_count=cut.part_cases(part),
+                            early=True,
+                        )
+                        for part in wide
+                    )
+                    continue
                 expected = cut.group_cases(ordered) if cut is not None else None
                 items.append(
                     TestRun(test, groups=ordered, expected_count=expected, early=True)
                 )
-                ar_groups_by_name[test.name] = ordered
         elif (script_rel and script_rel in changed) or test.name in prev_red:
             items.append(TestRun(test, early=True))
     if not items:
         return [], {}
     canary = tests_by_name.get(CANARY_NAME)
-    host_early = tuple(item.test.name for item in items if item.test.profile == "host")
+    host_early = tuple(
+        dict.fromkeys(item.test.name for item in items if item.test.profile == "host")
+    )
     if canary is not None and host_early and not missing_requirement(canary, run.home):
         width = self_test_width()
         items.append(
@@ -14974,7 +15166,14 @@ def run_early_check(
                 canary,
                 only=host_early,
                 jobs=max(1, PEAK_TEST_BODIES - (width - 1)),
-                groups=ar_groups_by_name.get(AGENT_RUN_TEST_NAME, ()),
+                parts=tuple(
+                    (name, nums)
+                    for name, nums in ar_parts.items()
+                    if len(nums) < SELF_TEST_SHARDS.get(name, 0)
+                ),
+                groups=()
+                if ar_parts
+                else ar_groups_by_name.get(AGENT_RUN_TEST_NAME, ()),
                 early=True,
             )
         )
@@ -14987,29 +15186,39 @@ def run_early_check(
             create_empty(log_path)
     gates = as_dict(run.state.get("gates"))
     results: dict[str, JsonObject] = {}
+    shard_parts: dict[str, list[tuple[TestRun, JsonObject]]] = {}
     gates["early_check"] = {"status": "running", "commit": commit, "tests": results}
     save_run(run)
 
     def started(item: TestRun) -> None:
-        results[item.test.name] = {"status": "running", "started_at": now()}
-        save_run(run)
+        if item.test.name not in results:
+            results[item.test.name] = {"status": "running", "started_at": now()}
+            save_run(run)
 
     def body(item: TestRun) -> JsonObject:
-        whole = not item.groups and item.test.name != CANARY_NAME
+        whole = not item.groups and not item.shards and item.test.name != CANARY_NAME
         rec = run_self_test(run, item, whole=whole)
         if whole:
             rec["whole"] = True
         return rec
 
     def ended(item: TestRun, record: JsonObject) -> None:
-        results[item.test.name] = record
+        name = item.test.name
+        if item.shards:
+            shard_parts.setdefault(name, []).append((item, record))
+            if len(shard_parts[name]) < len(ar_parts[name]):
+                return
+            record = shard_record(item.test, shard_parts[name], subset=True)
+        results[name] = record
         save_run(run)
 
+    if ar_parts:
+        items.sort(key=expected_seconds(), reverse=True)
     schedule(items, self_test_width(), body, started, ended)
     red = [
-        item.test.name
-        for item in items
-        if as_dict(results.get(item.test.name)).get("status") != "green"
+        name
+        for name in dict.fromkeys(item.test.name for item in items)
+        if as_dict(results.get(name)).get("status") != "green"
     ]
     gates["early_check"] = {
         "status": "red" if red else "green",
@@ -19131,8 +19340,44 @@ def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
     return False
 
 
+def journal_auto_stands(sid: str) -> bool:
+    """Whether the guard journal itself holds an --auto approval that stands for this
+    session. approve --auto always writes one, so a receipt and a state.json rewritten
+    to agree do not make one (ADR-0066). Raises JournalRefused when it cannot say."""
+    try:
+        g = guard_obj()
+        view = g.view()
+    except (GuardStop, OSError) as exc:
+        raise JournalRefused(
+            f"the guard journal cannot be read ({exc}), {JOURNAL_UNKNOWN}. Fix that "
+            "and run this again"
+        ) from None
+    if view.problem is not None:
+        raise JournalRefused(
+            f"the guard journal cannot be verified ({view.problem}), "
+            f"{JOURNAL_UNKNOWN}. {JOURNAL_RESUME}"
+        )
+    return bool(guard_module().auto_stands(view, g.ck, sid))
+
+
+def auto_approval_stands(sid: str, state: Mapping[str, object]) -> bool:
+    """What close --auto and park ask: the receipt, state.json and the guard journal must
+    each say this session was approved with --auto. Any one of them saying so is enough
+    for the stamp, and never enough to act without the human (ADR-0066)."""
+    approved = session_approved_auto(sid, state)
+    receipt_by = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")["approved_by"]
+    approval = as_dict(as_dict(state.get("approvals")).get("prompt2"))
+    return (
+        approved
+        and approval.get("approved_by") == "auto"
+        and receipt_by == "auto"
+        and journal_auto_stands(sid)
+    )
+
+
 def reads_as_stamp(text: str) -> bool:
-    return STAMP_READS_RE.match(STAMP_DECORATION_RE.sub("", text)) is not None
+    plain = STAMP_MARKUP_RE.sub(" ", STAMP_DECORATION_RE.sub("", text))
+    return STAMP_READS_RE.match(plain) is not None
 
 
 def stamps_at_commit(state: Mapping[str, object]) -> list[tuple[str, str, str] | None]:
@@ -19167,9 +19412,9 @@ def check_roadmap_stamps(
     runner writes it, for an item not stamped there, with the label this session's
     provenance derives (Completed with autonomous LLM for autonomous work, Completed by
     LLM for human-approved work, never plain Completed). A line that only looks like a
-    stamp is neither. Raises ReceiptRefused."""
-    if not any(reads_as_stamp(text) for op in ops for text in op.texts):
-        return
+    stamp is neither. A replace of a stamped line that leaves its stamp out is refused
+    too: a completed item is never unstamped by a change (ADR-0066). Raises
+    ReceiptRefused."""
     rows = stamps_at_commit(state)
     stamped: dict[str, set[tuple[str, str]]] = {}
     for row in rows:
@@ -19230,6 +19475,12 @@ def check_roadmap_stamps(
             raise ReceiptRefused(
                 f"the ROADMAP change uses '{match.group(2)}', but this session requires "
                 f"'{want}' (ADR-0064). {hint}"
+            )
+        if here is not None:
+            raise ReceiptRefused(
+                f"the ROADMAP change removes Session {here[0]}'s stamp '{here[1]} "
+                f"{here[2]}': a replace of a stamped line keeps it as 'Session {here[0]} "
+                f"- {here[1]} {here[2]} - <text>' (ADR-0066)"
             )
 
 
@@ -20082,21 +20333,13 @@ def close_auto(sid: str, table: Table) -> int:
             f"{NAME}: FAIL - session {sid}: only a reported session that no accept names "
             "closes with --auto"
         )
-    approval = as_dict(as_dict(state.get("approvals")).get("prompt2"))
     try:
-        auto_approved = session_approved_auto(sid, state)
-        receipt_by = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")[
-            "approved_by"
-        ]
+        auto_approved = auto_approval_stands(sid, state)
     except JournalRefused as exc:
         raise Refused(f"{NAME}: FAIL - session {sid}: {exc}") from None
     except ReceiptRefused as exc:
         raise Refused(f"{NAME}: FAIL - session {sid}: receipt refused: {exc}") from None
-    if (
-        not auto_approved
-        or receipt_by != "auto"
-        or approval.get("approved_by") != "auto"
-    ):
+    if not auto_approved:
         raise Refused(
             f"{NAME}: FAIL - session {sid}: only a session approved with --auto closes "
             "with --auto. The human closes this one"
@@ -20210,21 +20453,14 @@ def park_locked(sid: str) -> int:
     if not commit:
         print(f"{NAME}: session {sid}: it has no commit to park, and HEAD stays")
         return EX_OK
-    # state.json is the Orchestrator's to edit, so it alone never shows who approved:
-    # the receipt and the state must both say --auto, as close --auto asks (ADR-0064).
-    approval = as_dict(as_dict(state.get("approvals")).get("prompt2"))
+    # state.json is the Orchestrator's to edit, so it alone never shows who approved.
     try:
-        approved_auto = session_approved_auto(sid, state)
-        receipt_by = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")[
-            "approved_by"
-        ]
+        approved_auto = auto_approval_stands(sid, state)
     except JournalRefused as exc:
         raise Refused(f"{NAME}: FAIL - session {sid}: {exc}") from None
     except ReceiptRefused as exc:
         raise Refused(f"{NAME}: FAIL - session {sid}: receipt refused: {exc}") from None
-    if not (
-        approved_auto and receipt_by == "auto" and approval.get("approved_by") == "auto"
-    ):
+    if not approved_auto:
         raise Refused(
             f"{NAME}: FAIL - session {sid}: only a session approved with --auto is "
             "parked. The human decides on this one"
