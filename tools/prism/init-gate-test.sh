@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:16 14:11 11:17 12:26 13:21 15:6 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:17 14:11 11:17 12:26 13:21 15:6 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -769,6 +769,9 @@ sealed() { # sealed <fixture> <bind .venv: 0|1> <command>...: read-only root, $T
 toml_get() { # toml_get <file> <python expression over d>: one value, printed
   "$PYTHON3" -I -c 'import sys, tomllib; d = tomllib.load(open(sys.argv[1], "rb")); print(eval(sys.argv[2]))' "$1" "$2" 2>&1
 }
+money_lines() { # money_lines <agents.toml>: its retired money lines (ADR-0064), in file order
+  grep -E '^(budget_flag|max_budget_usd) = ' "$1"
+}
 # The files rule 9 scans in a fixture, outside history: a grep for a name there.
 scanned_hits() { # scanned_hits <fixture> <name>...: the files that still name one of them
   local fx="$1"
@@ -1373,7 +1376,8 @@ OUT="$(ls "$FX2/ledger")"
 [ ! -e "$FX2/ledger/$REPO1.md" ] && [ "$(cat "$FX2/ledger/$REPO2.md")" = "# $REPO2 Session Ledger" ]
 check "06g the first run's uncommitted ledger title is replaced by the new one" $?
 OUT="$(sed -n '/^\[developer\]/,/^$/p' "$FX2/tools/prism/agents.toml")"
-[ "$(toml_get "$FX2/tools/prism/agents.toml" '(d["developer"]["agent"], d["developer"]["model"], d["developer"]["effort"])')" = "('codex', 'gpt-fixture', 'medium')" ]
+[ "$(toml_get "$FX2/tools/prism/agents.toml" '(d["developer"]["agent"], d["developer"]["model"], d["developer"]["effort"])')" = "('codex', 'gpt-fixture', 'medium')" ] \
+  && [ "$(money_lines "$FX2/tools/prism/agents.toml")" = "$(money_lines "$TEMPLATE/tools/prism/agents.toml")" ]
 check "06h another developer is set with no money key written" $?
 OUT="$(bash "$FX2/tools/prism/check-structure.sh" "$FX2" 2>&1)"
 errors="$(grep '^STRUCTURE ERROR' <<<"$OUT")"
@@ -1878,6 +1882,34 @@ for name in sys.argv[2:]:
     text = head + sep + nxt + tail if sep else ""
 print(hashlib.sha256(text.encode()).hexdigest())' "$@"
 }
+as_schema() { # as_schema <agents.toml> <7|6>: rewrite it with the retired money keys as that schema has them (ADR-0064): none in 7; in 6, where a copy keeps them, budget_flag and max_budget_usd in each [agents.<name>] and max_budget_usd in [developer], [judge] and [reviewer]. 0 only if it ends up so
+  "$PYTHON3" -I - "$1" "$2" <<'PYEOF'
+import re, sys
+p, schema = sys.argv[1], sys.argv[2]
+t = open(p, encoding="utf-8").read()
+t = re.sub(r"^(?:budget_flag|max_budget_usd) = .*\n", "", t, flags=re.MULTILINE)
+t, stated = re.subn(r"^schema = [0-9]+$", f"schema = {schema}", t, flags=re.MULTILINE)
+want = []
+def add(table, after, line):  # that line, under the table's <after> line
+    global t
+    head, sep, rest = t.partition(f"\n[{table}]\n")
+    body, nxt, tail = rest.partition("\n[")
+    body = re.sub(rf"^{after} = .*$", lambda m: f"{m.group(0)}\n{line}", body, count=1, flags=re.MULTILINE)
+    t = head + sep + body + nxt + tail
+    want.append(line)
+agents = re.findall(r"^\[agents\.([a-z0-9-]+)\]$", t, re.MULTILINE)
+if schema == "6":
+    for name in agents:  # as the schema-6 template had them: claude-code alone has a cost cap
+        capped = name == "claude-code"
+        add(f"agents.{name}", "effort_flag", 'budget_flag = ["--max-budget-usd", "{usd}"]' if capped else "budget_flag = []")
+        add(f"agents.{name}", "timeout_s", f"max_budget_usd = {'10.0' if capped else '0.0'}")
+    for name, cap in (("developer", "0.0"), ("judge", "5.0"), ("reviewer", "10.0")):
+        add(name, "timeout_s", f"max_budget_usd = {cap}")
+open(p, "w", encoding="utf-8").write(t)
+got = re.findall(r"^(?:budget_flag|max_budget_usd) = .*$", t, re.MULTILINE)
+sys.exit(0 if stated == 1 and agents and sorted(got) == sorted(want) else 1)
+PYEOF
+}
 REVIEWER_OF='tuple(d["reviewer"][k] for k in ("agent", "model", "effort", "timeout_s"))'
 H_CODEX="$TMP/home-codex"
 H_CLAUDE="$TMP/home-claude"
@@ -1988,16 +2020,10 @@ F10S7="$TMP/fx/s7/$REPO1"
 rm -rf "$TMP/fx/s7"
 mkdir -p "$TMP/fx/s7"
 cp -a "$PRISTINE/." "$F10S7/"
-"$PYTHON3" -I - "$F10S7/tools/prism/agents.toml" <<'PYEOF'
-import re, sys
-p = sys.argv[1]
-t = open(p, encoding="utf-8").read()
-t = re.sub(r"^schema = 6$", "schema = 7", t, count=1, flags=re.MULTILINE)
-t = re.sub(r"^(?:budget_flag|max_budget_usd) = .*\n", "", t, flags=re.MULTILINE)
-open(p, "w", encoding="utf-8").write(t)
-PYEOF
+as_schema "$F10S7/tools/prism/agents.toml" 7
+s7_fx=$?
 g "$F10S7" add -A
-g "$F10S7" commit -q -m "Schema 7 fixture"
+g "$F10S7" commit -q --allow-empty -m "Schema 7 fixture"
 answers "$F10S7" "$(variant reviewer_agent 'reviewer_agent = "codex"')"
 run_in "$F10S7" "$FHOME"
 s7_rc=$RC
@@ -2014,8 +2040,36 @@ print("schema7-ok")
 PYEOF
 )"
 OUT="$s7_out"$'\n'"$s7_parse"
-[ "$s7_rc" -eq 0 ] && [ "$s7_parse" = "schema7-ok" ] && ! grep -qE '^(budget_flag|max_budget_usd) =' "$F10S7/tools/prism/agents.toml"
+[ "$s7_fx" -eq 0 ] && [ "$s7_rc" -eq 0 ] && [ "$s7_parse" = "schema7-ok" ] && ! grep -qE '^(budget_flag|max_budget_usd) =' "$F10S7/tools/prism/agents.toml"
 check "10p make init runs cleanly on a schema-7 agents.toml with no money keys and parse_table accepts it" $?
+F10S6="$TMP/fx/s6/$REPO1"
+rm -rf "$TMP/fx/s6"
+mkdir -p "$TMP/fx/s6"
+cp -a "$PRISTINE/." "$F10S6/"
+as_schema "$F10S6/tools/prism/agents.toml" 6
+s6_fx=$?
+g "$F10S6" add -A
+g "$F10S6" commit -q -m "Schema 6 fixture"
+s6_money="$(money_lines "$F10S6/tools/prism/agents.toml")"
+answers "$F10S6" "$(variant reviewer_agent 'reviewer_agent = "codex"')"
+run_in "$F10S6" "$FHOME"
+s6_rc=$RC
+s6_out="$OUT"
+s6_parse="$(venv_py -S - "$F10S6/tools/prism/agent-run.py" "$F10S6/tools/prism/agents.toml" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["runner"] = m
+spec.loader.exec_module(m)
+t = m.parse_table(open(sys.argv[2], "rb").read())
+assert t.schema == 6 and set(t.ignored_money_keys) == {"budget_flag", "max_budget_usd"} and t.reviewer.agent == "codex"
+print("schema6-ok")
+PYEOF
+)"
+OUT="fixture=$s6_fx init=$s6_rc parse=$s6_parse; the money lines before and after:"$'\n'"$s6_money"$'\n'"--"$'\n'"$(money_lines "$F10S6/tools/prism/agents.toml")"$'\n'"$s6_out"
+[ "$s6_fx" -eq 0 ] && [ "$s6_rc" -eq 0 ] && [ "$s6_parse" = "schema6-ok" ] && grep -qx 'schema = 6' "$F10S6/tools/prism/agents.toml" \
+  && [ -n "$s6_money" ] && [ "$(money_lines "$F10S6/tools/prism/agents.toml")" = "$s6_money" ]
+check "10q make init on a schema-6 agents.toml leaves every money line as it was, and parse_table accepts it" $?
 OUT="$(cat "$LOG/agent-ran" 2>/dev/null)"
 [ ! -e "$LOG/agent-ran" ]
 check "10o init only looked for agents: no agent stub ran in any run" $?

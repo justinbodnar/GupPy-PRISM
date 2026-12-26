@@ -48,7 +48,7 @@ for t in git ssh-keygen setsid sha256sum; do
   fi
 done
 
-PLAN=71
+PLAN=73
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/guard.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
 N=0
@@ -408,16 +408,29 @@ ok = (
     view.problem is None
     and live_mid == [tok]
     and live_end == []
+    and len(view.spawns) == 2
+    and guard.usage(view)["day_spawns"] == 2
     and "reserve_usd" not in admit_new
     and "cost_usd" not in settle_new
     and settle_new.get("settled_usd") == 0.0
 )
-print("ok" if ok else json.dumps({"problem": view.problem, "live_mid": live_mid, "live_end": live_end, "admit": admit_new, "settle": settle_new}))
+print("ok" if ok else json.dumps({"problem": view.problem, "live_mid": live_mid, "live_end": live_end, "spawns": sorted(view.spawns), "admit": admit_new, "settle": settle_new}))
 sys.exit(0 if ok else 1)
 PY
 )"
 [ "$?" -eq 0 ] && [ "$OUT" = "ok" ]
 check "04d shared journal reads pre-1.03 money lines, omits reserve_usd on admit, and writes settled_usd: 0.0 on settle for older checkouts" $?
+fixture
+g admit --session s1 --role planner
+r1=$RC
+T="$OUT"
+g settle --token "$T"
+r2=$RC
+o2="$OUT"
+cp "$FG/journal.jsonl" "$TMP/j04h"
+g settle --token "$T"
+[ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] && grep -qF "guard: settled $T" <<<"$o2" && [ "$(grep -c "\"kind\":\"settle\".*\"token\":\"$T\"" "$TMP/j04h")" -eq 1 ] && [ "$RC" -eq 0 ] && cmp -s "$TMP/j04h" "$FG/journal.jsonl"
+check "04h settle from the command line marks an admitted agent finished, and a repeat adds no line" $?
 fixture
 write_toml "$FX/tools/prism/guard.toml" session.spawns=2
 g admit --session s1 --role planner && g admit --session s1 --role developer
@@ -755,6 +768,29 @@ r1=$RC
 g admit --session i3 --role judge
 [ "$r1" -eq 0 ] && [ "$RC" -eq 0 ]
 check "09c an autonomous run enforces no dollar cap even when schema-1 guard.toml carries small usd limits" $?
+fixture
+OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" "$(git -C "$FX" rev-parse HEAD)" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+guard = g.Guard.here(g.Path(sys.argv[2]))
+pol = g.load_policy(guard.checkout, None, None, check_remote=False, directory=guard.directory)
+# r1's --auto approval as auto() records it, dated an hour more than the run's wall hours ago.
+with g.locked(guard.directory):
+    v = g.read_view(guard.directory)
+    guard.baseline(v)
+    g.append(guard.directory, v, {"kind": "auto", "checkout": guard.ck, "session": "r1", "upstream": sys.argv[3], "at": g.now() - (pol.limits["run_wall_hours"] + 1) * 3600})
+PY
+)"
+r0=$?
+g admit --session r1 --role developer
+r1=$RC
+o1="$OUT"
+g admit --session r2 --role developer
+[ "$r0" -eq 0 ] && [ "$r1" -eq 3 ] && grep -qF 'guard_run_wall_hours' <<<"$o1" && [ "$RC" -eq 0 ]
+check "09e an item's agents are held to their run's wall hours at admit, and a session outside the run is admitted" $?
 
 # --- 10 where the journal lives -------------------------------------------------------
 OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/elsewhere" XDG_STATE_HOME="$TMP/elsewhere" "$PY" -I -B -S - "$GUARD_SRC" <<'PYEOF'

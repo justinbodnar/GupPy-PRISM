@@ -88,11 +88,11 @@
 # the outer sandbox, so `-c sandbox_mode="danger-full-access"` there is what readonly_args'
 # `-s danger-full-access` is: `exec review` has no -s. extract_args is all the findings call
 # gets, so it repeats isolate_args. Schema 7 (ADR-0064) removes budget_flag and
-# max_budget_usd; this file stays at schema 6 until the follow-up hand commit drops those
-# retired keys, which the runner already ignores. Schema 5 was dropped; only a session
-# approved before that still reads it, through accept (ADR-0036).
+# max_budget_usd; a copy's schema-6 table is still read, with those keys ignored.
+# Schema 5 was dropped; only a session approved before that still reads it, through
+# accept (ADR-0036).
 
-schema = 6
+schema = 7
 
 [recommend]
 topics = [
@@ -165,7 +165,6 @@ help_argv = [["claude", "--help"]]
 help_skip = []
 model_flag = ["--model", "{model}"]
 effort_flag = ["--effort", "{effort}"]
-budget_flag = ["--max-budget-usd", "{usd}"]
 resume_argv = ["claude", "-p", "--resume", "{session_id}", "--output-format", "stream-json", "--verbose", "{args}"]
 tested_version = "2.1.330"
 output_parser = "claude-stream-json"
@@ -189,7 +188,6 @@ install_paths = [
   "~/.npm-global/lib/node_modules/@anthropic-ai",
 ]
 timeout_s = 1800
-max_budget_usd = 10.0
 max_parallel = 2
 models = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1"]
 efforts = ["xhigh", "high", "medium"]
@@ -239,7 +237,6 @@ help_argv = [["codex", "--help"], ["codex", "exec", "--help"], ["codex", "exec",
 help_skip = ["sandbox_mode=\"danger-full-access\""]
 model_flag = ["-m", "{model}"]
 effort_flag = ["-c", "model_reasoning_effort=\"{effort}\""]
-budget_flag = []
 resume_argv = ["codex", "exec", "{args}", "resume", "{session_id}", "-", "--json"]
 tested_version = "0.166.0"
 output_parser = "codex-jsonl"
@@ -258,7 +255,6 @@ install_paths = [
   "~/.npm-global/lib/node_modules/@openai",
 ]
 timeout_s = 1800
-max_budget_usd = 0.0
 max_parallel = 2
 models = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol"]
 efforts = ["xhigh", "high", "medium"]
@@ -339,14 +335,12 @@ help_argv = [["opencode", "--help"], ["opencode", "run", "--help"]]
 help_skip = ["plan", "build"]
 model_flag = ["-m", "{model}"]
 effort_flag = ["--variant", "{effort}"]
-budget_flag = []
 resume_argv = ["opencode", "run", "-s", "{session_id}", "--format", "json", "{args}"]
 tested_version = "1.19.5"
 output_parser = "opencode-json"
 plan_paths = [".opencode/plans", "~/.local/share/opencode/plans"]
 install_paths = ["~/.opencode"]
 timeout_s = 3600
-max_budget_usd = 0.0
 max_parallel = 1
 models = []
 efforts = []
@@ -422,7 +416,6 @@ help_argv = [["agy", "--help"]]
 help_skip = []
 model_flag = ["--model", "{model}"]
 effort_flag = ["--effort", "{effort}"]
-budget_flag = []
 resume_argv = ["agy", "--conversation", "{session_id}", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands", "{args}"]
 tested_version = "1.6.1"
 output_parser = "agy-stream-json"
@@ -439,7 +432,6 @@ transcript_paths = [
 ]
 install_paths = ["~/.local/bin/agy"]
 timeout_s = 1800
-max_budget_usd = 0.0
 max_parallel = 1
 models = ["gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high"]
 efforts = []
@@ -506,7 +498,6 @@ agent = "antigravity"
 model = "gemini-4-neon-xhigh"
 effort = "xhigh"
 timeout_s = 14400
-max_budget_usd = 0.0
 max_attempts = 5
 
 [judge]
@@ -514,14 +505,12 @@ agent = "claude-code"
 model = "claude-sonnet-5-5"
 effort = "high"
 timeout_s = 1800
-max_budget_usd = 5.0
 
 [reviewer]
 agent = "claude-code"
 model = "claude-opus-5-5"
 effort = "xhigh"
 timeout_s = 1800
-max_budget_usd = 10.0
 
 [[self_tests]]
 name = "structure"
@@ -707,7 +696,7 @@ name = "guard"
 argv = ["tools/prism/guard-gate-test.sh"]
 # Group 07 signs resume requests with throwaway keys, as init's case 02w does.
 requires = "/usr/bin/ssh-keygen"
-baseline = 71
+baseline = 73
 timeout_s = 1800
 # Every case runs guard.py, or the runner's halt and resume, in temp fixtures; it reads
 # nothing outside tools/prism/ (ADR-0056).
@@ -718,7 +707,7 @@ name = "init"
 argv = ["tools/prism/init-gate-test.sh"]
 # Case 02w runs ssh-keygen -l on synthetic public halves, as an oracle for init's check.
 requires = "/usr/bin/ssh-keygen"
-baseline = 249
+baseline = 250
 timeout_s = 1800
 # Its fixture is HEAD's tree through git archive, with only what differs from HEAD laid
 # over it, so it reads every tools/prism/ file through git (the map), and the rest of the
