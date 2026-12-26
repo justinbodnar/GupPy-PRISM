@@ -24,7 +24,7 @@ steps 2-8, which stay the by-hand list):
      uncommitted draft. Any other text is the human's (ADR-0030): init prints
      "docs/ROADMAP.md: kept - <reason>" and never touches it, and never uses git rm -f.
   9. tools/prism/agents.toml [developer]: agent, model, effort; and [reviewer]: agent,
-     model, effort, timeout_s 1800 and max_budget_usd (ADR-0036). [judge] defaults to
+     model, effort and timeout_s 1800 (ADR-0036, ADR-0064). [judge] defaults to
      the chosen developer; optional judge answers select an independent judge.
  10. tools/prism/approvers: its header and the human's line, if any. The template's key
      is always removed, so the base repo's maintainer cannot sign this copy's accepts.
@@ -111,11 +111,10 @@ APPROVER_LINE_RE = re.compile(
 )
 VALUE_RE = re.compile(r"[A-Za-z0-9._:/@+-]{1,128}")
 # agent-run.py's output parsers, which the self-test also compares. The reviewer is
-# claude-code where it can review and is installed, with the human's caps (ADR-0036).
+# claude-code where it can review and is installed, with the human's timeout (ADR-0036, ADR-0064).
 PARSERS = ("claude-stream-json", "codex-jsonl", "opencode-json", "agy-stream-json")
 REVIEWER_DEFAULT = "claude-code"
 REVIEWER_TIMEOUT_S = 1800
-REVIEWER_BUDGET_USD = 10.0
 # The two key types APPROVER_LINE_RE takes, and the size of an Ed25519 public key.
 KEY_TYPES = ("ssh-ed25519", "sk-ssh-ed25519@openssh.com")
 ED25519_KEY_BYTES = 32
@@ -304,16 +303,13 @@ class Values:
     agent: str
     model: str
     effort: str
-    budget: float
     reviewer: str
     reviewer_model: str
     reviewer_effort: str
-    reviewer_budget: float
     reviewer_warning: str | None
     judge: str
     judge_model: str
     judge_effort: str
-    judge_budget: float
     judge_warning: str | None
     roadmap: tuple[str, ...]
     approver_line: str | None
@@ -681,14 +677,13 @@ def checkout_of(root: Path, home: str) -> str:
     return str(root)
 
 
-def developer_of(repo: Repo, answers: dict[str, Any]) -> tuple[str, str, str, float]:
+def developer_of(repo: Repo, answers: dict[str, Any]) -> tuple[str, str, str]:
     """The [developer] values, checked as agent-run.py's load_developer checks them."""
     try:
         table = tomllib.loads(repo.read(AGENTS_TOML))
     except tomllib.TOMLDecodeError as error:
         raise Refused(f"{AGENTS_TOML} is not TOML: {error}") from error
     agents = table.get("agents", {})
-    developer = table.get("developer", {})
     name = text_of(answers, "developer_agent")
     model = text_of(answers, "developer_model")
     effort = text_of(answers, "developer_effort")
@@ -703,15 +698,7 @@ def developer_of(repo: Repo, answers: dict[str, Any]) -> tuple[str, str, str, fl
     for key, value in (("developer_model", model), ("developer_effort", effort)):
         if not VALUE_RE.fullmatch(value):
             raise Refused(f"{key} '{value}' must match {VALUE_RE.pattern}")
-    # agent-run.py: above 0 exactly when the agent has a native cost cap.
-    kept = developer.get("max_budget_usd") if isinstance(developer, dict) else None
-    budget = kept if isinstance(kept, float) else 0.0
-    if not agent.get("budget_flag"):
-        budget = 0.0
-    elif budget <= 0:
-        own = agent.get("max_budget_usd")
-        budget = own if isinstance(own, float) and own > 0 else 10.0
-    return name, model, effort, budget
+    return name, model, effort
 
 
 def expand_home(path: str, home: str) -> str:
@@ -811,9 +798,9 @@ def default_reviewer(table: dict[str, Any], home: str) -> tuple[str, str]:
 
 def reviewer_of(
     repo: Repo, answers: dict[str, Any]
-) -> tuple[str, str, str, float, str | None]:
+) -> tuple[str, str, str, str | None]:
     """The [reviewer] values, checked as agent-run.py's parse_table, load_developer and
-    reviewer_problem check them. (agent, model, effort, budget, a warning or None)."""
+    reviewer_problem check them. (agent, model, effort, a warning or None)."""
     table = agents_of(repo)
     agents = table.get("agents", {})
     name = text_of(answers, "reviewer_agent")
@@ -852,19 +839,14 @@ def reviewer_of(
     for key, value in (("reviewer_model", model), ("reviewer_effort", effort)):
         if not VALUE_RE.fullmatch(value):
             raise Refused(f"{key} '{value}' must match {VALUE_RE.pattern}")
-    # agent-run.py: above 0 exactly when the agent has a native cost cap.
-    budget = REVIEWER_BUDGET_USD if agent.get("budget_flag") else 0.0
-    return name, model, effort, budget, warning
+    return name, model, effort, warning
 
 
 def judge_of(
     repo: Repo, answers: dict[str, Any], developer: tuple[str, str, str]
-) -> tuple[str, str, str, float, str | None]:
-    """Use the chosen developer by default, or an explicitly independent judge.
-
-    Keep the judge's timeout and native dollar cap; a backend without a native
-    cap must have 0.0, exactly as agent-run.py's load_developer requires.
-    """
+) -> tuple[str, str, str, str | None]:
+    """Use the chosen developer by default, or an explicitly independent judge,
+    retaining the judge's timeout (ADR-0064)."""
     table = agents_of(repo)
     agents = table.get("agents", {})
     name = text_of(answers, "judge_agent") or developer[0]
@@ -889,18 +871,13 @@ def judge_of(
     for key, value in (("judge_model", model), ("judge_effort", effort)):
         if not VALUE_RE.fullmatch(value):
             raise Refused(f"{key} '{value}' must match {VALUE_RE.pattern}")
-    current = table.get("judge", {})
-    kept = current.get("max_budget_usd") if isinstance(current, dict) else None
-    budget = kept if isinstance(kept, float) and kept > 0 else 5.0
-    if not agent.get("budget_flag"):
-        budget = 0.0
     warning = None
     if not installed(agent, table, repo.home):
         warning = (
             f"judge_agent '{name}' is not installed here, so make agents-check fails "
             'and plan judging refuses until it is (INSTALL.md "The agent")'
         )
-    return name, model, effort, budget, warning
+    return name, model, effort, warning
 
 
 def ssh_strings(blob: bytes) -> list[bytes] | None:
@@ -1159,24 +1136,14 @@ def values_of(
     shown.append(
         ("chrome_profile", chrome or "(kept)", "answers" if chrome else "kept")
     )
-    agent, model, effort, budget = developer_of(repo, answers)
+    agent, model, effort = developer_of(repo, answers)
     shown.append(("developer", f"{agent} {model} {effort}", "answers"))
-    shown.append(
-        ("max_budget_usd", f"{budget}", "kept, or 0.0 for an agent with no cap")
-    )
-    reviewer, r_model, r_effort, r_budget, r_warning = reviewer_of(repo, answers)
+    reviewer, r_model, r_effort, r_warning = reviewer_of(repo, answers)
     given = all(text_of(answers, key) for key in ("reviewer_model", "reviewer_effort"))
     source = "answers" if given else "answers; else the agent's first model and effort"
     shown.append(("reviewer", f"{reviewer} {r_model} {r_effort}", source))
-    caps = f"${r_budget}" if r_budget > 0 else "no dollar cap"
-    shown.append(
-        (
-            "reviewer caps",
-            f"{REVIEWER_TIMEOUT_S} s, {caps}",
-            "fixed; no dollar cap for an agent with no cost cap",
-        )
-    )
-    judge, j_model, j_effort, j_budget, j_warning = judge_of(
+    shown.append(("reviewer timeout", f"{REVIEWER_TIMEOUT_S} s", "fixed"))
+    judge, j_model, j_effort, j_warning = judge_of(
         repo, answers, (agent, model, effort)
     )
     given = any(
@@ -1184,8 +1151,6 @@ def values_of(
     )
     source = "answers" if given else "chosen developer"
     shown.append(("judge", f"{judge} {j_model} {j_effort}", source))
-    caps = f"${j_budget}" if j_budget > 0 else "no dollar cap"
-    shown.append(("judge budget", caps, "kept for capped agents; otherwise none"))
     given_items = tuple(" ".join(str(item).split()) for item in answers["roadmap"])
     if any(not item or not item.isprintable() for item in given_items):
         raise Refused("each roadmap item must be one printable line")
@@ -1244,16 +1209,13 @@ def values_of(
         agent=agent,
         model=model,
         effort=effort,
-        budget=budget,
         reviewer=reviewer,
         reviewer_model=r_model,
         reviewer_effort=r_effort,
-        reviewer_budget=r_budget,
         reviewer_warning=r_warning,
         judge=judge,
         judge_model=j_model,
         judge_effort=j_effort,
-        judge_budget=j_budget,
         judge_warning=j_warning,
         roadmap=roadmap,
         approver_line=approver,
@@ -1845,8 +1807,6 @@ def developer_change(v: Values) -> Callable[[str], str]:
             body = set_lines(
                 body, rf'^{key} = "[^"]*"$', f'{key} = "{value}"', AGENTS_TOML
             )
-        budget = f"max_budget_usd = {v.budget}"
-        body = set_lines(body, r"^max_budget_usd = .*$", budget, AGENTS_TOML)
         after = head + body + tail
         developer = tomllib.loads(after).get("developer", {})
         got = (developer.get("agent"), developer.get("model"), developer.get("effort"))
@@ -1868,7 +1828,6 @@ def reviewer_change(v: Values) -> Callable[[str], str]:
         v.reviewer_model,
         v.reviewer_effort,
         REVIEWER_TIMEOUT_S,
-        v.reviewer_budget,
     )
 
     def change(text: str) -> str:
@@ -1883,11 +1842,9 @@ def reviewer_change(v: Values) -> Callable[[str], str]:
             )
         timeout = f"timeout_s = {REVIEWER_TIMEOUT_S}"
         body = set_lines(body, r"^timeout_s = .*$", timeout, AGENTS_TOML)
-        budget = f"max_budget_usd = {v.reviewer_budget}"
-        body = set_lines(body, r"^max_budget_usd = .*$", budget, AGENTS_TOML)
         after = head + body + tail
         reviewer = tomllib.loads(after).get("reviewer", {})
-        keys = ("agent", "model", "effort", "timeout_s", "max_budget_usd")
+        keys = ("agent", "model", "effort", "timeout_s")
         if tuple(reviewer.get(key) for key in keys) != want:
             raise Refused(f"{AGENTS_TOML} [reviewer] did not take the new values")
         return after
@@ -1900,7 +1857,7 @@ def step_reviewer(repo: Repo, v: Values) -> None:
 
 
 def judge_change(v: Values) -> Callable[[str], str]:
-    """Change only the judge identity and compatible budget, retaining its timeout."""
+    """Change only the judge identity, retaining its timeout."""
 
     def change(text: str) -> str:
         head, body, tail = table_part(text, "judge", AGENTS_TOML)
@@ -1912,12 +1869,6 @@ def judge_change(v: Values) -> Callable[[str], str]:
             body = set_lines(
                 body, rf'^{key} = "[^"]*"$', f'{key} = "{value}"', AGENTS_TOML
             )
-        body = set_lines(
-            body,
-            r"^max_budget_usd = .*$",
-            f"max_budget_usd = {v.judge_budget}",
-            AGENTS_TOML,
-        )
         return head + body + tail
 
     return change

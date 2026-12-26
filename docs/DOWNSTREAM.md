@@ -176,9 +176,15 @@ git remote add template <template-url>
 
 ## The reviewer and the table's schema
 
-`tools/prism/agents.toml` is schema 6 (ADR-0036), and a copy keeps it. Schema 5 was dropped: `make agents-check`, `draft`, `start` and `implement` refuse it. To move a table from before the drop by hand, set `schema = 6`, add a `[reviewer]` with the five keys `[developer]` requires, and give every agent, a disabled one too, an `[agents.<name>.review]` table with every key, as this repo's has. Only a session approved before the drop still reads its own schema-5 table, when it is accepted.
+`tools/prism/agents.toml` is schema 7 (ADR-0064), and `tools/prism/guard.toml` is schema 2. Both drop all money limits: `agents.toml` schema 6 (with `budget_flag` and `max_budget_usd`) and `guard.toml` schema 1 (with `[session]/[run]/[day].usd` and `[assume_usd]`) are still read so copies keep working after a merge, and `make agents-check` prints once which retired money keys are ignored. Schema 5 of `agents.toml` remains dropped (`make agents-check`, `draft`, `start` and `implement` refuse it; only a session approved before the drop still reads its own schema-5 table at accept).
 
-`make init` sets `[reviewer]` from `reviewer_agent` (`INSTALL.md` question 3). To change it by hand, edit its keys: an enabled agent that can review (here `claude-code` or `codex`), its model and effort, `timeout_s = 1800`, and `max_budget_usd = 10.0`, or `0.0` for an agent with no `budget_flag`, which means no dollar cap, only the time limit. Then run `make agents-check`: it names the reviewer, and fails while the reviewer is not installed. Only the human changes it. The review stays on by default in every cycle; the human can switch it off for one session only, by typing the approval code with `-off` (ADR-0041).
+To drop a copy's retired money keys by hand after merging:
+
+1. In `tools/prism/agents.toml`, set `schema = 7`, remove every `budget_flag` line from `[agents.*]`, and remove every `max_budget_usd` line from `[agents.*]`, `[developer]`, `[judge]`, and `[reviewer]`.
+2. In `tools/prism/guard.toml`, set `schema = 2`, remove `usd` from `[session]`, `[run]`, and `[day]`, and remove the `[assume_usd]` table.
+3. Run `make agents-check` (the ignored-key notice disappears) and `make verify`.
+
+`make init` sets `[reviewer]` from `reviewer_agent` (`INSTALL.md` question 2). To change it by hand, edit its keys: an enabled agent that can review (here `claude-code` or `codex`), its model and effort, and `timeout_s = 1800`. Then run `make agents-check`: it names the reviewer, and fails while the reviewer is not installed. Only the human changes it. The review stays on by default in every cycle; the human can switch it off for one session only, by typing the approval code with `-off` (ADR-0041).
 
 ## What blocks a half-done rename
 

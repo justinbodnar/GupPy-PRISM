@@ -7,12 +7,12 @@ through the wrapper tools/prism/agent-run, which runs exactly
 `.venv/bin/python -I -B -S tools/prism/agent-run.py` from the checkout's root:
 
     tools/prism/agent-run draft \
-        --planner AGENT[,model=M][,effort=E][,timeout=S][,budget=USD] ... \
+        --planner AGENT[,model=M][,effort=E][,timeout=S] ... \
         [--overlay-root DIR] [--task-type T] [--roadmap-item I] [--request FILE] < prompt
     tools/prism/agent-run start SESSION [--plan-only]
     tools/prism/agent-run draft-prompt2 SESSION --choose N \
         --why TEXT --summary FILE --artifacts FILE --commit-message FILE [--override] \
-        [--comparison FILE] [--timeout S] [--budget USD] < prompt
+        [--comparison FILE] [--timeout S] < prompt
     tools/prism/agent-run screen SESSION prompt2
     tools/prism/agent-run approve SESSION prompt2 [--auto]
     tools/prism/agent-run implement SESSION
@@ -173,14 +173,16 @@ SETTLED_PHASES = (
     *DONE_PHASES,
     JUDGE_PHASE,
 )
-# Schema 6 adds [reviewer] and a review table per agent (ADR-0036). 1.43b dropped schema
-# 5: load_table and parse_table refuse it, and only table_at reads it, for the table
-# approved at the head_start of a session from before the drop.
-TABLE_SCHEMAS = (6,)
+# Schema 6 adds [reviewer] and a review table per agent (ADR-0036); schema 7 drops all
+# money-limit keys (ADR-0064). Schema 6 is still read (ignoring retired money keys) so
+# existing checkouts and downstream copies work unchanged until migrated to schema 7.
+# Schema 5 was dropped by 1.43b: only table_at reads it for pre-drop head_start tables.
+TABLE_SCHEMAS = (6, 7)
 LEGACY_SCHEMA = 5
 REVIEW_SCHEMA = 6
+NO_MONEY_SCHEMA = 7
 SCHEMA_DROPPED = (
-    "5 was dropped (ADR-0036): set schema = 6, with a [reviewer] and an "
+    "5 was dropped (ADR-0036): set schema = 7, with a [reviewer] and an "
     "[agents.<name>.review] table for every agent, as docs/DOWNSTREAM.md says"
 )
 STATE_SCHEMA = 2
@@ -231,14 +233,14 @@ BWRAP_OVERLAY_VERSION = "0.11.0"
 # it, and draft-prompt2 binds the session's value (ADR-0051).
 MAX_ATTEMPTS = 3
 ATTEMPTS_LIMIT = 5
-# A safeguard refusal (ADR-0045). A slot is one planner position, one developer round or
-# one review run: its refused run and every replacement together may spend at most this
-# many times the slot's normal cap, in dollars and in seconds. A replacement never starts
-# on less than SLOT_FLOOR_FRACTION of its own cap.
+# A safeguard refusal (ADR-0045, ADR-0064). A slot is one planner position, one developer
+# round or one review run: its refused run and every replacement together may spend at
+# most this many times the slot's normal timeout in seconds. A replacement never starts on
+# less than SLOT_FLOOR_FRACTION of its own timeout.
 SLOT_SPEND_FACTOR = 2
 SLOT_FLOOR_FRACTION = 0.1
-# How long a run that has refused gets to end by itself, so its own result keeps its real
-# cost, before stop() ends it.
+# How long a run that has refused gets to end by itself, so its own result flushes its
+# final stream events, before stop() ends it.
 REFUSAL_EXIT_WAIT_S = 5.0
 REFUSAL_TAIL_BYTES = 256 * 1024
 REFUSAL_LINE_LIMIT = 1024 * 1024
@@ -374,9 +376,7 @@ REVIEW_DIR = ".review"
 REVIEW_MODES = ("builtin", "prompt", "none")
 REVIEW_FALLBACKS = ("prompt", "none")
 REVIEW_LEVELS = ("low", "medium", "high", "xhigh")
-REVIEW_PLACEHOLDERS = frozenset(
-    {"{level}", "{base}", "{head}", "{model}", "{effort}", "{usd}"}
-)
+REVIEW_PLACEHOLDERS = frozenset({"{level}", "{base}", "{head}", "{model}", "{effort}"})
 SEVERITY = {
     "correctness": "major",
     "security": "major",
@@ -670,8 +670,20 @@ SYNTHETIC_AUTH_RE = re.compile(
     r"authenticat|oauth|api key|logged in|/login|\b40[13]\b", re.IGNORECASE
 )
 SYNTHETIC_ERROR_LIMIT = 200
-BUDGET_RE = re.compile(r"\d{1,6}(?:\.\d{1,2})?")
 ROADMAP_ITEM_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")
+STAMP_LLM = "Completed by LLM"
+STAMP_AUTO_LLM = "Completed with autonomous LLM"
+ROADMAP_STAMP_RE = re.compile(
+    r"Completed(?: by LLM| with autonomous LLM)? [1-9][0-9]?/[1-9][0-9]?/[0-9]{4} - "
+)
+ROADMAP_SESSION_STAMP_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?Session [A-Za-z0-9._-]{1,32} - "
+    r"(Completed(?: by LLM| with autonomous LLM)?) "
+    r"[0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4}(?: - |$)"
+)
+LEGACY_BUDGET_TOKEN_RE = re.compile(
+    r" (?:budget_usd=[0-9.]{1,16}|budget=no-cost-cap)(?=$| )"
+)
 COVER_SUFFIX_RE = re.compile(r"\*\.[A-Za-z0-9_-]{1,32}")
 COVER_PATH_RE = re.compile(r"[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]{0,255}")
 RANGE_RE = re.compile(r"[A-Za-z0-9._/@{}^~-]{1,128}\.\.[A-Za-z0-9._/@{}^~-]{1,128}")
@@ -803,7 +815,7 @@ RECEIPT_CLASSIFICATION_RE = re.compile(
 RECEIPT_PLANNER_RE = re.compile(
     r"planner \d{1,2} agent=[a-z][a-z0-9-]{0,31}"
     r" model=[A-Za-z0-9._:/@+-]{1,128} effort=[A-Za-z0-9._:/@+-]{1,128}"
-    r" timeout_s=\d{1,6} (?:budget_usd=[0-9.]{1,16}|budget=no-cost-cap)"
+    r" timeout_s=\d{1,6}(?: (?:budget_usd=[0-9.]{1,16}|budget=no-cost-cap))?"
 )
 RECEIPT_PROMPT2_RES = (
     re.compile(
@@ -813,9 +825,10 @@ RECEIPT_PROMPT2_RES = (
     re.compile(
         r"developer agent=[a-z][a-z0-9-]{0,31} version=[0-9A-Za-z.]{1,32}"
         r" model=[A-Za-z0-9._:/@+-]{1,128} effort=[A-Za-z0-9._:/@+-]{1,128}"
-        r" timeout_s=\d{1,6} (?:budget_usd=[0-9.]{1,16}|budget=no-cost-cap)"
-        # A receipt approved before ADR-0045 has no slot_factor, and still parses for
-        # accept, push and close; implement renders the field, so it refuses that one.
+        r" timeout_s=\d{1,6}(?: (?:budget_usd=[0-9.]{1,16}|budget=no-cost-cap))?"
+        # A receipt approved before ADR-0045 has no slot_factor, and one approved
+        # before ADR-0064 carries a budget token; both still parse for close-draft,
+        # accept, bookkeep, push, close and finish-local.
         r" attempts=\d{1,2}(?: slot_factor=\d{1,2})?"
     ),
     re.compile(r"author [\x20-\x7e]{1,600}"),
@@ -834,8 +847,6 @@ HEADLESS_NOTE = (
     "your final message is how you stop and wait; the human answers later in a separate "
     "prompt. Decide every implementation question yourself, and ask only about decisions "
     "that change requirements: scope, deliverables, priorities or cost. "
-    "If your CLI shows you a budget, stop researching once 60% of it is spent and "
-    "write the plan, because a run that reaches its cap delivers no plan. "
     "Print your whole plan as your final message, even if you also write a plan "
     f"file. End it with a section headed exactly `{QUESTIONS_HEADING}`, listing each "
     "decision you need with your recommended default and what changes if the human "
@@ -942,12 +953,12 @@ DETECT_ONLY_REPORT = "detect-only: writes were detected, not prevented"
 USAGE = (
     "usage: agent-run.py recommend TASK_TYPE [TOPIC ...] [--planners N]\n"
     "       agent-run.py draft --planner AGENT[,model=M][,effort=E][,timeout=S]"
-    "[,budget=USD] ... [--overlay-root DIR] [--task-type T] [--topic TOPIC]... "
+    " ... [--overlay-root DIR] [--task-type T] [--topic TOPIC]... "
     "[--roadmap-item I] [--request FILE] < prompt\n"
     "       agent-run.py start SESSION [--plan-only]\n"
     "       agent-run.py draft-prompt2 SESSION --choose N --why TEXT --summary FILE "
-    "--artifacts FILE --commit-message FILE [--override] [--comparison FILE] [--timeout S] "
-    "[--budget USD] < prompt\n"
+    "--artifacts FILE --commit-message FILE [--override] [--comparison FILE] [--timeout S]"
+    " < prompt\n"
     "       agent-run.py screen SESSION prompt2\n"
     "       agent-run.py approve SESSION prompt2 [--auto]\n"
     "       agent-run.py implement SESSION\n"
@@ -1087,7 +1098,6 @@ class Agent:
     help_skip: tuple[str, ...]
     model_flag: tuple[str, ...]
     effort_flag: tuple[str, ...]
-    budget_flag: tuple[str, ...]
     readonly_args: Mapping[str, tuple[str, ...]]
     implement_args: Mapping[str, tuple[str, ...]]
     resume_argv: tuple[str, ...]
@@ -1099,7 +1109,6 @@ class Agent:
     install_paths: tuple[str, ...]
     state_paths: StatePaths
     timeout_s: int
-    max_budget_usd: float
     max_parallel: int
     # What `recommend` spreads across. Empty means the agent's own default.
     models: tuple[str, ...]
@@ -1147,15 +1156,14 @@ DEFAULT_REPLACEMENT: Mapping[str, Mapping[str, tuple[Candidate, ...]]] = {
 
 @dataclass(frozen=True)
 class Developer:
-    """The project's fixed developer, or its fixed judge. Its caps are its own, per
-    attempt or per run (ADR-0026, ADR-0030). Only [developer] may set max_attempts
-    (ADR-0051)."""
+    """The project's fixed developer, judge or reviewer. Its timeout is its own, per
+    attempt or per run (ADR-0026, ADR-0030, ADR-0064). Only [developer] may set
+    max_attempts (ADR-0051)."""
 
     agent: str
     model: str
     effort: str
     timeout_s: int
-    max_budget_usd: float
     max_attempts: int = MAX_ATTEMPTS
 
 
@@ -1195,10 +1203,12 @@ class Table:
     self_tests: tuple[SelfTest, ...]
     recommend: Recommend
     judge: Developer
-    schema: int = REVIEW_SCHEMA
-    # The project's fixed reviewer, which schema 6 requires. None only in a schema-5 table
-    # approved before 1.43b, which only table_at reads (ADR-0036).
+    schema: int = NO_MONEY_SCHEMA
+    # The project's fixed reviewer, which schema 6+ requires. None only in a schema-5
+    # table approved before 1.43b, which only table_at reads (ADR-0036).
     reviewer: Developer | None = None
+    # Retired money keys ignored when reading a schema-6 table (ADR-0064).
+    ignored_money_keys: tuple[str, ...] = ()
 
 
 AGENT_KEYS = frozenset(
@@ -1211,7 +1221,6 @@ AGENT_KEYS = frozenset(
         "help_skip",
         "model_flag",
         "effort_flag",
-        "budget_flag",
         "readonly_args",
         "implement_args",
         "resume_argv",
@@ -1223,7 +1232,6 @@ AGENT_KEYS = frozenset(
         "install_paths",
         "state_paths",
         "timeout_s",
-        "max_budget_usd",
         "max_parallel",
         "models",
         "efforts",
@@ -1532,10 +1540,18 @@ def load_review(value: object, where: str) -> ReviewMode:
     )
 
 
-def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
+def load_agent(
+    name: str,
+    value: object,
+    schema: int = NO_MONEY_SCHEMA,
+    ignored: list[str] | None = None,
+) -> Agent:
     where = f"agents.{name}"
     if not AGENT_RE.fullmatch(name):
         raise bad_table(where, "has a name outside [a-z][a-z0-9-]{0,31}")
+    legacy_money = (
+        {"budget_flag", "max_budget_usd"} if schema <= REVIEW_SCHEMA else set()
+    )
     data = table_of(
         value,
         where,
@@ -1543,6 +1559,7 @@ def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
         frozenset(
             {"disabled_reason", "transcript_paths"}
             | ({"replacement"} if schema >= REVIEW_SCHEMA else set())
+            | legacy_money
         ),
     )
     if not isinstance(data["enabled"], bool):
@@ -1570,12 +1587,15 @@ def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
     for key, placeholder in (
         ("model_flag", "{model}"),
         ("effort_flag", "{effort}"),
-        ("budget_flag", "{usd}"),
     ):
         flags[key] = strs_of(data[key], f"{where}.{key}")
         check_tokens(flags[key], f"{where}.{key}", frozenset({placeholder}))
         if flags[key] and not any(placeholder in token for token in flags[key]):
             raise bad_table(f"{where}.{key}", f"must hold {placeholder}")
+    if "budget_flag" in data:
+        strs_of(data["budget_flag"], f"{where}.budget_flag")
+        if ignored is not None and "budget_flag" not in ignored:
+            ignored.append("budget_flag")
 
     resume = strs_of(data["resume_argv"], f"{where}.resume_argv")
     check_tokens(resume, f"{where}.resume_argv", frozenset({"{args}", "{session_id}"}))
@@ -1617,11 +1637,17 @@ def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
     plans = strs_of(data["plan_paths"], f"{where}.plan_paths")
     for plan in plans:
         check_path(plan, f"{where}.plan_paths", relative_ok=True)
-    budget = data["max_budget_usd"]
-    if not isinstance(budget, float) or budget < 0:
-        raise bad_table(f"{where}.max_budget_usd", "must be a float, 0.0 or above")
-    if bool(flags["budget_flag"]) != (budget > 0):
-        raise bad_table(where, "needs max_budget_usd above 0 exactly with budget_flag")
+    if "max_budget_usd" in data:
+        budget = data["max_budget_usd"]
+        if (
+            isinstance(budget, bool)
+            or not isinstance(budget, float)
+            or not math.isfinite(budget)
+            or budget < 0
+        ):
+            raise bad_table(f"{where}.max_budget_usd", "must be a float, 0.0 or above")
+        if ignored is not None and "max_budget_usd" not in ignored:
+            ignored.append("max_budget_usd")
     endpoint = str_of(data["endpoint"], f"{where}.endpoint")
     if not AGENT_RE.fullmatch(endpoint):
         raise bad_table(f"{where}.endpoint", "has a name outside [a-z][a-z0-9-]{0,31}")
@@ -1643,7 +1669,6 @@ def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
         help_skip=strs_of(data["help_skip"], f"{where}.help_skip"),
         model_flag=flags["model_flag"],
         effort_flag=flags["effort_flag"],
-        budget_flag=flags["budget_flag"],
         readonly_args=readonly,
         implement_args=implement,
         resume_argv=resume,
@@ -1655,7 +1680,6 @@ def load_agent(name: str, value: object, schema: int = REVIEW_SCHEMA) -> Agent:
         install_paths=paths_of(data["install_paths"], f"{where}.install_paths"),
         state_paths=load_state_paths(data["state_paths"], f"{where}.state_paths"),
         timeout_s=int_of(data["timeout_s"], f"{where}.timeout_s", 1, TIMEOUT_LIMIT_S),
-        max_budget_usd=budget,
         max_parallel=int_of(data["max_parallel"], f"{where}.max_parallel", 1, 256),
         models=models,
         efforts=efforts,
@@ -1714,10 +1738,10 @@ def load_replacement(
 
 
 def check_replacements(agents: Mapping[str, Agent], tabled: Collection[str]) -> None:
-    """Every candidate a table lists runs on an enabled agent that can cap its cost, with a
-    model and an effort that agent takes: a replacement is never uncapped (ADR-0045 D4).
-    The built-in lists are checked when picked instead, so a copy that disables or drops
-    an agent they name still loads; such a candidate is no_agent, and the slot ends."""
+    """Every candidate a table lists runs on an enabled agent with a model flag and an
+    effort that agent takes (ADR-0045 D4, ADR-0064). The built-in lists are checked when
+    picked instead, so a copy that disables or drops an agent they name still loads; such
+    a candidate is no_agent, and the slot ends."""
     for name in sorted(tabled):
         for key, items in sorted(agents[name].replacement.items()):
             at = f"agents.{name}.replacement.{key}"
@@ -1727,10 +1751,6 @@ def check_replacements(agents: Mapping[str, Agent], tabled: Collection[str]) -> 
                     raise bad_table(f"{at}.agent", "names no agent in the table")
                 if not agent.enabled:
                     raise bad_table(f"{at}.agent", "names a disabled agent")
-                if not agent.budget_flag:
-                    raise bad_table(
-                        f"{at}.agent", "names an agent with no native cost cap"
-                    )
                 if not agent.model_flag:
                     raise bad_table(f"{at}.agent", "names an agent with no model flag")
                 if item.effort is not None and item.effort not in agent.efforts:
@@ -1824,15 +1844,22 @@ def check_shared_tables(
 
 
 def load_developer(
-    value: object, agents: Mapping[str, Agent], where: str = "developer"
+    value: object,
+    agents: Mapping[str, Agent],
+    where: str = "developer",
+    schema: int = NO_MONEY_SCHEMA,
+    ignored: list[str] | None = None,
 ) -> Developer:
     """Strict like the rest of the table. Only the human sets it, so a run can always say
     exactly who wrote the code (ROADMAP L45), or who scored the plans (ADR-0030)."""
+    optional = {"max_attempts"} if where == "developer" else set()
+    if schema <= REVIEW_SCHEMA:
+        optional.add("max_budget_usd")
     data = table_of(
         value,
         where,
-        frozenset({"agent", "model", "effort", "timeout_s", "max_budget_usd"}),
-        frozenset({"max_attempts"}) if where == "developer" else frozenset(),
+        frozenset({"agent", "model", "effort", "timeout_s"}),
+        frozenset(optional),
     )
     name = str_of(data["agent"], f"{where}.agent")
     agent = agents.get(name)
@@ -1849,20 +1876,22 @@ def load_developer(
         raise bad_table(f"{where}.agent", "names an agent with no model flag")
     if not agent.effort_flag:
         raise bad_table(f"{where}.agent", "names an agent with no effort flag")
-    budget = data["max_budget_usd"]
-    if not isinstance(budget, float) or budget < 0:
-        raise bad_table(f"{where}.max_budget_usd", "must be a float, 0.0 or above")
-    if bool(agent.budget_flag) != (budget > 0):
-        raise bad_table(
-            f"{where}.max_budget_usd",
-            "must be above 0 exactly when the agent has a native cost cap",
-        )
+    if "max_budget_usd" in data:
+        budget = data["max_budget_usd"]
+        if (
+            isinstance(budget, bool)
+            or not isinstance(budget, float)
+            or not math.isfinite(budget)
+            or budget < 0
+        ):
+            raise bad_table(f"{where}.max_budget_usd", "must be a float, 0.0 or above")
+        if ignored is not None and "max_budget_usd" not in ignored:
+            ignored.append("max_budget_usd")
     return Developer(
         name,
         model,
         effort,
         int_of(data["timeout_s"], f"{where}.timeout_s", 1, TIMEOUT_LIMIT_S),
-        budget,
         int_of(
             data.get("max_attempts", MAX_ATTEMPTS),
             f"{where}.max_attempts",
@@ -2003,8 +2032,10 @@ def read_table(data: bytes, source: str, schemas: tuple[int, ...]) -> Table:
     entries = top["agents"]
     if not isinstance(entries, dict) or not entries:
         raise bad_table("agents", "must be a non-empty table")
+    ignored: list[str] = []
     agents = {
-        str(name): load_agent(str(name), item, schema) for name, item in entries.items()
+        str(name): load_agent(str(name), item, schema, ignored)
+        for name, item in entries.items()
     }
     check_shared_tables(agents, endpoints)
     check_replacements(
@@ -2015,10 +2046,10 @@ def read_table(data: bytes, source: str, schemas: tuple[int, ...]) -> Table:
             if isinstance(item, dict) and "replacement" in item
         ],
     )
-    developer = load_developer(top["developer"], agents)
+    developer = load_developer(top["developer"], agents, "developer", schema, ignored)
     self_tests = load_self_tests(top["self_tests"])
     recommend = load_recommend(top["recommend"])
-    judge = load_developer(top["judge"], agents, "judge")
+    judge = load_developer(top["judge"], agents, "judge", schema, ignored)
     judging = agents[judge.agent]
     if not judging.transcript_paths:
         raise bad_table("judge.agent", "names an agent with no transcript_paths")
@@ -2026,7 +2057,7 @@ def read_table(data: bytes, source: str, schemas: tuple[int, ...]) -> Table:
         raise bad_table("judge.agent", "names an agent with no output parser")
     reviewer = None
     if schema >= REVIEW_SCHEMA:
-        reviewer = load_developer(top["reviewer"], agents, "reviewer")
+        reviewer = load_developer(top["reviewer"], agents, "reviewer", schema, ignored)
         reviewing = agents[reviewer.agent]
         if not reviewing.transcript_paths:
             raise bad_table("reviewer.agent", "names an agent with no transcript_paths")
@@ -2046,6 +2077,7 @@ def read_table(data: bytes, source: str, schemas: tuple[int, ...]) -> Table:
         judge,
         schema,
         reviewer,
+        tuple(ignored),
     )
 
 
@@ -3068,11 +3100,10 @@ def agent_command(
     level: str,
     model: str | None,
     effort: str | None,
-    usd: float | None,
 ) -> list[str]:
     """The agent's argv, with no prompt in it. Refuses a flag that turns off the agent's
     own sandbox unless the outer sandbox is what holds it (ADR-0023 Consequences)."""
-    args = flag_args(agent, agent.readonly_args[level], level, model, effort, usd)
+    args = flag_args(agent, agent.readonly_args[level], level, model, effort)
     command: list[str] = []
     for word in agent.argv:
         if word == "{args}":
@@ -3088,7 +3119,6 @@ def flag_args(
     level: str,
     model: str | None,
     effort: str | None,
-    usd: float | None,
 ) -> list[str]:
     """What {args} expands to. The refusal sits here so no command can skip it, and so
     does agy's --settings, which keeps AI credits off for every run (ADR-0060)."""
@@ -3101,8 +3131,6 @@ def flag_args(
         args += [token.replace("{model}", model) for token in agent.model_flag]
     if effort is not None:
         args += [token.replace("{effort}", effort) for token in agent.effort_flag]
-    budget = f"{agent.max_budget_usd if usd is None else usd}"
-    args += [token.replace("{usd}", budget) for token in agent.budget_flag]
     if agent.output_parser == AGY_PARSER:
         args += AGY_SETTINGS_ARGS
     return args
@@ -3131,11 +3159,10 @@ def developer_command(
     level: str,
     model: str | None,
     effort: str | None,
-    usd: float | None,
     session_ref: str | None,
 ) -> list[str]:
     """The developer's argv, resuming `session_ref` when one is given. No prompt in it."""
-    args = flag_args(agent, agent.implement_args[level], level, model, effort, usd)
+    args = flag_args(agent, agent.implement_args[level], level, model, effort)
     template = agent.resume_argv if session_ref is not None else agent.argv
     command: list[str] = []
     for word in template:
@@ -3763,8 +3790,6 @@ def parse_claude(rows: Sequence[JsonObject]) -> Parsed:
     subtype = result.get("subtype")
     if subtype == "success" and result.get("is_error") is False and synthetic is None:
         parsed.success = True
-    elif subtype == "error_max_budget_usd":
-        parsed.failure = "budget"
     elif auth or result.get("api_error_status") in (401, 403):
         parsed.failure = "auth"
     else:
@@ -4217,8 +4242,7 @@ def refusal_lines(
         caps = caps_of(state, n)
         lines.append(
             f"planner {n} replaces planner {planner.get('replaces')} in slot "
-            f"{planner.get('slot')}, cap ${caps.get('max_budget_usd')} of the slot's "
-            f"${caps.get('slot_max_usd')}, {caps.get('timeout_s')} s of "
+            f"{planner.get('slot')}, {caps.get('timeout_s')} s of "
             f"{caps.get('slot_max_s')} s"
         )
     refusal = as_dict(planner.get("refusal"))
@@ -5892,7 +5916,7 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
     started = not sandboxed or b'"child-pid"' in status_out
 
     parsed = parse_stream(agent.output_parser, directory / "stdout.jsonl")
-    guard_settle(proc, parsed.cost)
+    guard_settle(proc)
     planner["session_id"] = parsed.session_ref
     reported = as_dict(planner.get("reported"))
     reported["model"] = parsed.model
@@ -6006,12 +6030,10 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
         detail = f"stopped after {run.timeout} s; partial stream kept"
     elif parsed.refusal is not None:
         # What the runner saw outranks the stream, and a refusal outranks the CLI's own
-        # budget, login or error report (ADR-0045 D3).
+        # login or error report (ADR-0045 D3).
         planner["refusal"] = parsed.refusal
         status = "model_refused"
         detail = f"a safeguard refused the task [{parsed.refusal.get('category')}]"
-    elif parsed.failure == "budget":
-        status, detail = "over_budget", "the agent reported its budget reached"
     elif parsed.failure == "auth":
         status, detail = "auth_failed", "the agent reported a login failure"
     elif parsed.denied:
@@ -6034,13 +6056,11 @@ def finalize(sup: Supervision, run: PlannerRun) -> None:
 
 @dataclass(frozen=True)
 class Pick:
-    """The next run of a refused slot, and what it may spend (ADR-0045 D5)."""
+    """The next run of a refused slot, and its time bound (ADR-0045 D5, ADR-0064)."""
 
     agent: Agent
     model: str
     effort: str | None
-    budget: float
-    ceiling: float
     timeout: int
     ceiling_s: int
 
@@ -6048,43 +6068,36 @@ class Pick:
 @dataclass
 class Slot:
     """What a refused slot has done so far: the run it started with, every model it has
-    tried, and each run's cost, cap and seconds. An unknown cost is never zero: it is
-    booked at the run's cap (ADR-0045 D5)."""
+    tried, and each run's seconds. An unknown duration is never zero: it is booked at
+    the slot's timeout (ADR-0045 D5, ADR-0064)."""
 
     origin: str
-    cap: float | None
     effort: str | None
     timeout: int
-    # A developer round's or a review run's caps are its role's, on any agent; a planner
+    # A developer round's or a review run's timeout is its role's, on any agent; a planner
     # replaced on another agent takes that agent's (ADR-0045 D5).
     role: bool = False
     tried: set[tuple[str, str]] = field(default_factory=set)
-    runs: list[tuple[float | None, float | None, float]] = field(default_factory=list)
+    runs: list[float] = field(default_factory=list)
 
     def add(
         self,
         agent: object,
         models: Sequence[object],
-        cost: object,
-        cap: object,
         seconds: object,
     ) -> None:
         for model in models:
             if isinstance(model, str):
                 self.tried.add((str(agent), model))
         self.runs.append(
-            (
-                float(cost) if isinstance(cost, int | float) else None,
-                float(cap) if isinstance(cap, int | float) else None,
-                float(seconds) if isinstance(seconds, int | float) else self.timeout,
-            )
+            float(seconds) if isinstance(seconds, int | float) else float(self.timeout)
         )
 
 
 def usable_agent(table: Table, name: str) -> Agent | None:
-    """An enabled, installed agent with a native cost cap and a model flag, or None."""
+    """An enabled, installed agent with a model flag, or None (ADR-0064)."""
     agent = table.agents.get(name)
-    if agent is None or not agent.enabled or not agent.budget_flag:
+    if agent is None or not agent.enabled:
         return None
     if not agent.model_flag or agent.output_parser not in PARSERS:
         return None
@@ -6099,11 +6112,10 @@ def pick_replacement(
 ) -> tuple[Pick | None, str]:
     """(the next run, "") or (None, why the slot is exhausted). The list is the refused
     run's agent's, for the category or else default; a model the slot has tried is never
-    tried again. A run is capped at its normal cap and at what the slot has left: twice
-    the slot's own cap, or twice the candidate agent's where the slot had none, in
-    dollars, and twice the slot's timeout in seconds. A developer round or a review run
-    keeps its role's timeout, and its cap where it has one, on another agent too; a
-    planner there takes that agent's (ADR-0045 D4, D5)."""
+    tried again. A run is bounded by its normal timeout and by what the slot has left:
+    twice the slot's timeout in seconds. A developer round or a review run keeps its
+    role's timeout on another agent too; a planner there takes that agent's
+    (ADR-0045 D4, D5; ADR-0064)."""
     listed = refused.replacement.get(category)
     if listed is None:
         listed = refused.replacement.get("default", ())
@@ -6119,18 +6131,10 @@ def pick_replacement(
         return None, "no_agent"
     same = candidate.agent == slot.origin
     keep = same or slot.role
-    base = slot.cap if slot.cap else agent.max_budget_usd
-    cap = slot.cap if slot.cap and keep else agent.max_budget_usd
-    ceiling = SLOT_SPEND_FACTOR * base
-    spent = sum(
-        cost if cost is not None else (run_cap or agent.max_budget_usd)
-        for cost, run_cap, _ in slot.runs
-    )
-    budget = math.floor(min(cap, ceiling - spent) * 100) / 100
     normal = slot.timeout if keep else agent.timeout_s
     ceiling_s = SLOT_SPEND_FACTOR * slot.timeout
-    timeout = int(min(normal, ceiling_s - sum(seconds for _, _, seconds in slot.runs)))
-    if budget < SLOT_FLOOR_FRACTION * cap or timeout < SLOT_FLOOR_FRACTION * normal:
+    timeout = int(min(normal, ceiling_s - sum(slot.runs)))
+    if timeout < SLOT_FLOOR_FRACTION * normal:
         return None, "cap_spent"
     effort: str | None
     if candidate.effort is not None:
@@ -6140,7 +6144,7 @@ def pick_replacement(
     else:
         effort = agent.efforts[0] if agent.efforts else None
     return (
-        Pick(agent, candidate.model, effort, budget, ceiling, timeout, ceiling_s),
+        Pick(agent, candidate.model, effort, timeout, ceiling_s),
         "",
     )
 
@@ -6160,8 +6164,7 @@ def pick_text(label: str, role: str, pick: Pick) -> str:
     """The replacement event's detail."""
     return (
         f"{label} -> {role} {pick.agent.name} {pick.model} "
-        f"{pick.effort or 'default'}, ${pick.budget} of ${pick.ceiling}, "
-        f"{pick.timeout} s of {pick.ceiling_s} s"
+        f"{pick.effort or 'default'}, {pick.timeout} s of {pick.ceiling_s} s"
     )
 
 
@@ -6174,24 +6177,19 @@ def planner_slot(state: JsonObject, slot: int) -> tuple[Slot, JsonObject, JsonOb
     members = [item for item in planners_of(state) if slot_of(item) == slot]
     origin = next(item for item in members if item.get("n") == slot)
     origin_caps = caps_of(state, slot)
-    budget = origin_caps.get("max_budget_usd")
     effort = as_dict(origin.get("requested")).get("effort")
     facts = Slot(
         origin=str(origin.get("agent")),
-        cap=float(budget) if isinstance(budget, int | float) else None,
         effort=effort if isinstance(effort, str) else None,
         timeout=int(str(origin_caps.get("timeout_s"))),
     )
     for item in members:
-        caps = caps_of(state, item.get("n"))
         facts.add(
             item.get("agent"),
             [
                 as_dict(item.get(side)).get("model")
                 for side in ("requested", "reported")
             ],
-            item.get("cost_usd"),
-            caps.get("max_budget_usd"),
             item.get("seconds"),
         )
     return facts, origin, origin_caps
@@ -6243,16 +6241,13 @@ def replace_planner(sup: Supervision, run: PlannerRun, refusal: JsonObject) -> N
         {"slot": slot, "replaces": run.n, "enforcement": sup.level, "status": "queued"}
     )
     origin_caps["slot"] = slot
-    origin_caps["slot_max_usd"] = pick.ceiling
     origin_caps["slot_max_s"] = pick.ceiling_s
     caps = as_list(as_dict(state.get("caps")).get("planners"))
     caps.append(
         {
             "n": n,
             "timeout_s": pick.timeout,
-            "max_budget_usd": pick.budget,
             "slot": slot,
-            "slot_max_usd": pick.ceiling,
             "slot_max_s": pick.ceiling_s,
         }
     )
@@ -6273,9 +6268,7 @@ def replace_planner(sup: Supervision, run: PlannerRun, refusal: JsonObject) -> N
     planners.append(record)
     planner["replaced_by"] = n
     try:
-        command = agent_command(
-            pick.agent, sup.level, pick.model, pick.effort, pick.budget
-        )
+        command = agent_command(pick.agent, sup.level, pick.model, pick.effort)
         prepare_planner(
             sup.table,
             sup.sid,
@@ -6333,7 +6326,7 @@ def spawn(sup: Supervision, run: PlannerRun) -> None:
     if run.stage != "queued" or sup.stop_reason is not None:
         return
     try:
-        ticket = guard_admit("planner", sup.sid, planner_cap(sup.state, run.n))
+        ticket = guard_admit("planner", sup.sid)
     except GuardStop as exc:
         guard_note_stop(sup.state, exc)
         sup.stop_reason = f"{exc} (planner {run.n})"
@@ -6550,6 +6543,7 @@ def reap_ended(sup: Supervision) -> None:
 # A planner run that ends with no plan, and one whose plan came in; any other status
 # says nothing about whether its agent, model and effort deliver (ADR-0044). A run a
 # safeguard refused is one of those: it neither extends a streak nor ends it (ADR-0045).
+# over_budget is retained for historical records; no new run produces it (ADR-0064).
 NO_PLAN_STATUSES = ("over_budget", "timed_out")
 
 
@@ -6822,7 +6816,6 @@ class PlannerSpec:
     model: str | None = None
     effort: str | None = None
     timeout: int | None = None
-    budget: float | None = None
 
 
 @dataclass
@@ -6836,7 +6829,7 @@ class DraftOptions:
 
 
 def parse_planner(value: str) -> PlannerSpec:
-    """AGENT[,model=M][,effort=E][,timeout=S][,budget=USD]. VALUE_RE admits no comma."""
+    """AGENT[,model=M][,effort=E][,timeout=S]. VALUE_RE admits no comma."""
     name, *pairs = value.split(",")
     if not AGENT_RE.fullmatch(name):
         raise Usage
@@ -6847,6 +6840,11 @@ def parse_planner(value: str) -> PlannerSpec:
         if not sep or key in seen:
             raise Usage
         seen.add(key)
+        if key == "budget":
+            raise Refused(
+                f"{NAME}: FAIL - money limits were removed (ADR-0064): omit budget= "
+                "from --planner"
+            )
         if key == "model" and VALUE_RE.fullmatch(item):
             spec.model = item
         elif key == "effort" and VALUE_RE.fullmatch(item):
@@ -6854,10 +6852,6 @@ def parse_planner(value: str) -> PlannerSpec:
         elif key == "timeout" and item.isascii() and item.isdigit():
             spec.timeout = int(item)
             if not 1 <= spec.timeout <= TIMEOUT_LIMIT_S:
-                raise Usage
-        elif key == "budget" and BUDGET_RE.fullmatch(item):
-            spec.budget = float(item)
-            if spec.budget <= 0:
                 raise Usage
         else:
             raise Usage
@@ -7155,10 +7149,9 @@ def validate_planner(
     model: object,
     effort: object,
     timeout: object,
-    budget: object,
 ) -> Agent:
-    """Everything that does not need a sandbox. A cap may only be lowered, and an agent
-    with no native cost cap can have none (ADR-0023 section 4)."""
+    """Everything that does not need a sandbox. A timeout may only be lowered
+    (ADR-0023 section 4, ADR-0064)."""
     agent = table.agents.get(name)
     if agent is None:
         raise Refused(f"{NAME}: FAIL - unknown agent {name}")
@@ -7175,17 +7168,6 @@ def validate_planner(
         raise Refused(f"{NAME}: FAIL - {agent.name} has no model flag")
     if effort is not None and not agent.effort_flag:
         raise Refused(f"{NAME}: FAIL - {agent.name} has no effort flag")
-    if isinstance(budget, int | float):
-        if not agent.budget_flag:
-            raise Refused(
-                f"{NAME}: FAIL - {agent.name} has no native cost cap, so a budget "
-                "cannot apply: it runs with no cost cap"
-            )
-        if budget > agent.max_budget_usd:
-            raise Refused(
-                f"{NAME}: FAIL - a budget may only lower {agent.name}'s max_budget_usd "
-                f"of {agent.max_budget_usd}, never raise it"
-            )
     binary = find_binary(agent)
     if binary is None:
         raise Refused(f"{NAME}: FAIL - {agent.name} is not installed")
@@ -7352,9 +7334,7 @@ def cmd_draft(args: Sequence[str]) -> int:
         if problem:
             raise Refused(f"{NAME}: FAIL - --roadmap-item: {problem}")
     agents = [
-        validate_planner(
-            table, spec.agent, spec.model, spec.effort, spec.timeout, spec.budget
-        )
+        validate_planner(table, spec.agent, spec.model, spec.effort, spec.timeout)
         for spec in options.planners
     ]
     request = read_request(options.request) if options.request else None
@@ -7397,14 +7377,10 @@ def cmd_draft(args: Sequence[str]) -> int:
         ):
             create_empty(directory / name)
         planners.append(new_planner(n, agent, spec))
-        budget = None
-        if agent.budget_flag:
-            budget = agent.max_budget_usd if spec.budget is None else spec.budget
         caps.append(
             {
                 "n": n,
                 "timeout_s": agent.timeout_s if spec.timeout is None else spec.timeout,
-                "max_budget_usd": budget,
             }
         )
     state: JsonObject = {
@@ -7561,13 +7537,11 @@ def scope_lines(state: Mapping[str, object]) -> list[str]:
     for planner in planners_of(state):
         caps = caps_of(state, planner.get("n"))
         requested = as_dict(planner.get("requested"))
-        budget = caps.get("max_budget_usd")
-        cost = f"budget_usd={budget}" if budget is not None else "budget=no-cost-cap"
         lines.append(
             f"planner {planner.get('n')} agent={planner.get('agent')} "
             f"model={requested.get('model') or '-'} "
             f"effort={requested.get('effort') or '-'} "
-            f"timeout_s={caps.get('timeout_s')} {cost}"
+            f"timeout_s={caps.get('timeout_s')}"
         )
     return lines
 
@@ -7593,15 +7567,13 @@ def prompt2_scope_lines(state: Mapping[str, object]) -> list[str]:
     choice = as_dict(state.get("choice"))
     impl = as_dict(state.get("implementation"))
     dev = as_dict(impl.get("developer"))
-    budget = dev.get("max_budget_usd")
-    cost = f"budget_usd={budget}" if budget is not None else "budget=no-cost-cap"
     lines = [
         f"chosen planner={choice.get('planner')} agent={choice.get('agent')} "
         f"plan_sha256={choice.get('plan_sha256')} status={choice.get('status')} "
         f"override={'yes' if choice.get('override') else 'no'}",
         f"developer agent={dev.get('agent')} version={dev.get('version') or 'unknown'} "
         f"model={dev.get('model')} effort={dev.get('effort')} "
-        f"timeout_s={dev.get('timeout_s')} {cost} attempts={bound_attempts(dev)} "
+        f"timeout_s={dev.get('timeout_s')} attempts={bound_attempts(dev)} "
         f"slot_factor={SLOT_SPEND_FACTOR}",
         f"author {impl.get('author')}",
         f"commit_message_sha256 {impl.get('commit_message_sha256')}",
@@ -7615,6 +7587,17 @@ def prompt2_scope_lines(state: Mapping[str, object]) -> list[str]:
 
 def gate_scope_lines(gate: str, state: Mapping[str, object]) -> list[str]:
     return prompt2_scope_lines(state)
+
+
+def normalize_scope(scope: str) -> str:
+    """Strip retired pre-1.03 budget tokens from planner/developer lines so bindings and
+    receipts drafted or approved before ADR-0064 match current scope lines."""
+    out: list[str] = []
+    for line in scope.split("\n"):
+        if line.startswith(("planner ", "developer ")):
+            line = LEGACY_BUDGET_TOKEN_RE.sub("", line, count=1)
+        out.append(line)
+    return "\n".join(out)
 
 
 def parse_scope(gate: str, scope: Sequence[str]) -> None:
@@ -7821,7 +7804,7 @@ def verify_binding(sid: str, state: Mapping[str, object]) -> dict[str, str]:
     if head != fields["head"]:
         raise ReceiptRefused("stale HEAD: it moved since the draft. Draft it again")
     check_prompt1_inputs(sid, state, fields)
-    if "\n".join(scope_lines(state)) != fields["scope"]:
+    if "\n".join(scope_lines(state)) != normalize_scope(fields["scope"]):
         raise ReceiptRefused("changed scope: the planners or caps differ")
     if table_hash() != fields["table_sha256"]:
         raise ReceiptRefused("changed scope: agents.toml changed since the draft")
@@ -7860,7 +7843,7 @@ def verify_receipt(sid: str, gate: str, state: Mapping[str, object]) -> dict[str
     if head != fields["head"]:
         raise ReceiptRefused("stale HEAD: it moved since approval. Approve it again")
     check_prompt2_inputs(sid, state)
-    if "\n".join(gate_scope_lines(gate, state)) != fields["scope"]:
+    if "\n".join(gate_scope_lines(gate, state)) != normalize_scope(fields["scope"]):
         raise ReceiptRefused("changed scope: the planners or caps differ")
     # The table is tracked, so this comes before the tree check, which would also see it.
     if table_hash() != fields["table_sha256"]:
@@ -8104,8 +8087,6 @@ def prompt2_screen_lines(
         if selection.run_all
         else fold("Self-tests: ", screen_tests(selection), "all listed in Prompt #2", 1)
     )
-    budget = dev.get("max_budget_usd")
-    cap = f"${budget} each" if budget is not None else "no cost cap"
     override = "OVERRIDE, " if choice.get("override") else ""
     identity = " ".join(
         clip(printable(str(item)), 20)
@@ -8118,10 +8099,8 @@ def prompt2_screen_lines(
     developer = " ".join(
         clip(printable(str(dev.get(key))), 20) for key in ("agent", "model", "effort")
     )
-    worst = worst_case_line(dev, table)
     # The code and the review-off line take two lines below these, so where both lists
-    # folded to their limit would push the code off, the files fold to one (ADR-0041),
-    # and then the planners give up the one line the worst case takes (ADR-0045 D5).
+    # folded to their limit would push the code off, the files fold to one (ADR-0041).
     # Each step is taken once: a layout that still does not fit goes to screen_problem,
     # which refuses it.
     files_limit = SCREEN_FOLD_LINES
@@ -8147,9 +8126,8 @@ def prompt2_screen_lines(
                 f"Files ({len(files)}): ", files, "all listed in Prompt #2", files_limit
             ),
             *tests,
-            f"Developer: {developer}, {dev.get('timeout_s')} s, {cap}, "
+            f"Developer: {developer}, {dev.get('timeout_s')} s, "
             f"{bound_attempts(dev)} attempts",
-            worst,
             f"Prompt #2: .prism/sessions/{sid}/prompt2.md",
             f"sha256 {hashlib.sha256(prompt).hexdigest()}",
         ]
@@ -8162,36 +8140,6 @@ def prompt2_screen_lines(
             planners_limit -= 1
         else:
             return [fit(line) for line in lines]
-
-
-def worst_case_line(dev: Mapping[str, object], table: Table) -> str:
-    """What the cycle may spend at most: every round's slot at SLOT_SPEND_FACTOR times
-    the developer's cap, and every review run's at that factor times the reviewer's,
-    since a refused run's replacements share its slot (ADR-0045 D5). A developer or a
-    reviewer with no native cost cap has no ceiling at all, its refused runs' capped
-    replacements on top, so it shows as uncapped and the line gives no total."""
-    factor = SLOT_SPEND_FACTOR
-    rounds = bound_attempts(dev)
-    budget = dev.get("max_budget_usd")
-    parts: list[str] = []
-    total: float | None = 0.0
-    if isinstance(budget, int | float):
-        parts.append(f"{rounds} x {factor} x ${budget} developer")
-        total = rounds * factor * budget
-    else:
-        parts.append("developer uncapped")
-        total = None
-    reviewer = table.reviewer
-    if reviewer is not None and reviewer.max_budget_usd > 0:
-        runs = rounds * REVIEW_RUNS
-        parts.append(f"{runs} x {factor} x ${reviewer.max_budget_usd} review")
-        if total is not None:
-            total += runs * factor * reviewer.max_budget_usd
-    elif reviewer is not None:
-        parts.append("review uncapped")
-        total = None
-    sum_text = f" = ${round(total, 2)}" if total is not None else ""
-    return f"Worst case: {' + '.join(parts)}{sum_text}"
 
 
 @dataclass
@@ -8496,14 +8444,12 @@ def prepare_session(
         requested = as_dict(planner.get("requested"))
         model = requested.get("model")
         effort = requested.get("effort")
-        budget = caps_of(state, planner.get("n")).get("max_budget_usd")
         commands.append(
             agent_command(
                 table.agents[str(planner["agent"])],
                 level,
                 model if isinstance(model, str) else None,
                 effort if isinstance(effort, str) else None,
-                float(budget) if isinstance(budget, int | float) else None,
             )
         )
     problems = [
@@ -8622,12 +8568,12 @@ def guard_policy(check_remote: bool = False) -> Any:
     return policy
 
 
-def guard_admit(role: str, sid: str, reserve: float | None) -> GuardTicket:
+def guard_admit(role: str, sid: str) -> GuardTicket:
     """Before any agent starts: its admission, or GuardStop. A refusal starts nothing."""
     mod = guard_module()
     policy = guard_policy()
     try:
-        token = guard_obj().admit(policy, sid, role, float(reserve or 0.0))
+        token = guard_obj().admit(policy, sid, role)
     except mod.Refusal as exc:
         with contextlib.suppress(OSError):
             append_event(
@@ -8667,7 +8613,7 @@ def guarded_popen(
             pass_fds=tuple(pass_fds),
         )
     except OSError:
-        guard_settle_token(ticket.token, 0.0)
+        guard_settle_token(ticket.token)
         raise
     GUARD_TOKENS[proc.pid] = ticket.token
     with contextlib.suppress(Exception):
@@ -8692,16 +8638,16 @@ def guard_stop_implementation(run: "DeveloperRun", exc: GuardStop) -> None:
     stop_implementation(run, "guard_stopped", str(exc))
 
 
-def guard_settle_token(token: str, cost: float | None) -> None:
+def guard_settle_token(token: str) -> None:
     with contextlib.suppress(Exception):
-        guard_obj().settle(token, cost)
+        guard_obj().settle(token)
 
 
-def guard_settle(proc: subprocess.Popen[bytes], cost: float | None) -> None:
-    """Its reported cost replaces the reservation; an unreported one settles at it."""
+def guard_settle(proc: subprocess.Popen[bytes]) -> None:
+    """Mark the admitted spawn finished in the guard journal."""
     token = GUARD_TOKENS.pop(proc.pid, None)
     if token is not None:
-        guard_settle_token(token, cost)
+        guard_settle_token(token)
 
 
 def guard_poll(sid: str, *, force: bool = False) -> GuardStop | None:
@@ -8726,16 +8672,6 @@ def guard_poll(sid: str, *, force: bool = False) -> GuardStop | None:
     with contextlib.suppress(OSError):
         append_event(session_dir(sid), "guard_tripped", str(trip.stop_reason))
     return GuardStop(str(trip.stop_reason), str(trip), bool(trip.host_stop()))
-
-
-def planner_cap(state: Mapping[str, object], n: object) -> float | None:
-    """A planner's own dollar cap, which it reserves; None, or a capless 0, reserves the
-    role's [assume_usd] (ADR-0056 D3)."""
-    try:
-        budget = caps_of(state, n).get("max_budget_usd")
-    except Unreadable:
-        return None
-    return float(budget) if isinstance(budget, int | float) and budget > 0 else None
 
 
 def sid_of_dir(directory: Path) -> str:
@@ -8921,8 +8857,7 @@ def guard_report_lines(sid: str, state: Mapping[str, object]) -> list[str]:
             for s in view.spawns.values()
             if s.checkout == str(ROOT) and s.session == sid
         ]
-        spent = sum(float(s.cost) for s in mine)
-        lines.append(f"- agents admitted: {len(mine)}, counted ${spent:.2f}")
+        lines.append(f"- agents admitted: {len(mine)}")
     reason = str(state.get("stop_reason") or "")
     if reason.startswith("guard_"):
         lines.append(f"- stopped by the guard: {reason}")
@@ -9146,7 +9081,6 @@ def start_locked(sid: str, table: Table, lock_fd: int, plan_only: bool) -> int:
                 requested.get("model"),
                 requested.get("effort"),
                 caps.get("timeout_s"),
-                caps.get("max_budget_usd"),
             )
     except ReceiptRefused as exc:
         append_event(session, "start_refused", str(exc))
@@ -9297,7 +9231,6 @@ class Prompt2Options:
     no_salvage: bool = False
     comparison: str | None = None
     timeout: int | None = None
-    budget: float | None = None
 
 
 def parse_prompt2(args: Sequence[str]) -> tuple[str, Prompt2Options]:
@@ -9309,6 +9242,10 @@ def parse_prompt2(args: Sequence[str]) -> tuple[str, Prompt2Options]:
     index = 0
     while index < len(rest):
         flag = rest[index]
+        if flag == "--budget":
+            raise Refused(
+                f"{NAME}: FAIL - money limits were removed (ADR-0064): omit --budget"
+            )
         if flag in seen:
             raise Usage
         seen.add(flag)
@@ -9339,8 +9276,6 @@ def parse_prompt2(args: Sequence[str]) -> tuple[str, Prompt2Options]:
             options.comparison = value
         elif flag == "--timeout" and digits and 1 <= int(value) <= TIMEOUT_LIMIT_S:
             options.timeout = int(value)
-        elif flag == "--budget" and BUDGET_RE.fullmatch(value) and float(value) > 0:
-            options.budget = float(value)
         else:
             raise Usage
         index += 2
@@ -9703,26 +9638,12 @@ def cmd_draft_prompt2(args: Sequence[str]) -> int:
     if options.comparison:
         comparison = read_flag_file(options.comparison, "--comparison")
     dev = table.developer
-    validate_planner(table, dev.agent, dev.model, dev.effort, None, None)
+    validate_planner(table, dev.agent, dev.model, dev.effort, None)
     if options.timeout is not None and options.timeout > dev.timeout_s:
         raise Refused(
             f"{NAME}: FAIL - a timeout may only lower the developer's timeout_s of "
             f"{dev.timeout_s} s, never raise it"
         )
-    agent = table.agents[dev.agent]
-    budget: float | None = dev.max_budget_usd if agent.budget_flag else None
-    if options.budget is not None:
-        if budget is None:
-            raise Refused(
-                f"{NAME}: FAIL - {dev.agent} has no native cost cap, so a budget cannot "
-                "apply: it runs with no cost cap"
-            )
-        if options.budget > budget:
-            raise Refused(
-                f"{NAME}: FAIL - a budget may only lower the developer's max_budget_usd "
-                f"of {budget}, never raise it"
-            )
-        budget = options.budget
     prompt_body = read_prompt()
     session = session_dir(sid)
     lock_fd: int | None = None
@@ -9787,7 +9708,6 @@ def cmd_draft_prompt2(args: Sequence[str]) -> int:
                 "model": dev.model,
                 "effort": dev.effort,
                 "timeout_s": options.timeout or dev.timeout_s,
-                "max_budget_usd": budget,
                 "max_attempts": dev.max_attempts,
                 "version": developer_version(table),
             },
@@ -10393,51 +10313,43 @@ class DeveloperRun:
 
 @dataclass(frozen=True)
 class Who:
-    """Who runs a developer or review session: its cap and seconds for this run, and its
-    normal ones for a new round or run (ADR-0045)."""
+    """Who runs a developer or review session: its timeout for this run, and its
+    normal timeout for a new round or run (ADR-0045, ADR-0064)."""
 
     agent: Agent
     model: str | None
     effort: str | None
-    budget: float | None
     timeout: int
-    cap: float | None
     seconds: int
 
     def fresh(self) -> "Who":
-        """The same agent and model at its normal cap, for the next round."""
-        return replace(self, budget=self.cap, timeout=self.seconds)
+        """The same agent and model at its normal timeout, for the next round."""
+        return replace(self, timeout=self.seconds)
 
 
 def bound_who(run: DeveloperRun) -> Who:
     """[developer] as Prompt #2's receipt bound it."""
     dev = as_dict(run.impl.get("developer"))
-    budget = dev.get("max_budget_usd")
-    cap = float(budget) if isinstance(budget, int | float) else None
     seconds = int(str(dev.get("timeout_s")))
     return Who(
         run.agent,
         str(dev.get("model")),
         str(dev.get("effort")),
-        cap,
         seconds,
-        cap,
         seconds,
     )
 
 
 def picked_who(pick: Pick, slot: Slot) -> Who:
-    """The replacement's run: its own cap and seconds, and the normal ones a later round
+    """The replacement's run: its own timeout, and the normal timeout a later round
     of its session gets: the slot's where it runs on the slot's agent, and a role's on
-    any agent, its cap where it has one (ADR-0045 D5)."""
+    any agent (ADR-0045 D5, ADR-0064)."""
     keep = pick.agent.name == slot.origin or slot.role
     return Who(
         pick.agent,
         pick.model,
         pick.effort,
-        pick.budget,
         pick.timeout,
-        slot.cap if keep and slot.cap else pick.agent.max_budget_usd,
         slot.timeout if keep else pick.agent.timeout_s,
     )
 
@@ -10587,8 +10499,6 @@ def attempt_status(
         # Never auth_failed, so a refused run never waits for a login (ADR-0045 D3).
         category = parsed.refusal.get("category")
         return "model_refused", f"a safeguard refused the task [{category}]"
-    if parsed.failure == "budget":
-        return "over_budget", "the agent reported its budget reached"
     if parsed.failure == "auth":
         return "auth_failed", "the agent reported a login failure"
     if parsed.denied:
@@ -10618,7 +10528,7 @@ def run_attempt(
     write_atomic(directory / "prompt.md", prompt)
     who = run.current or bound_who(run)
     command = developer_command(
-        run.agent, run.level, who.model, who.effort, who.budget, session_ref
+        run.agent, run.level, who.model, who.effort, session_ref
     )
     sandboxed = run.level == "overlay"
     attempt = Attempt(record={})
@@ -10640,7 +10550,7 @@ def run_attempt(
     rewrites = {} if run.state_layers else rewrite_signatures(run.agent, run.home)
     real_before = real_tree_snapshot(skip_derived=sandboxed, skip_remote_refs=sandboxed)
     write_snapshot(directory / "snapshot-before.txt", real_before, state_before)
-    ticket = guard_admit("developer", run.sid, who.budget)
+    ticket = guard_admit("developer", run.sid)
     status_r, status_w = os.pipe()
     pass_fds: tuple[int, ...] = ()
     if sandboxed:
@@ -10778,8 +10688,7 @@ def run_attempt(
         status, detail = "guard_stopped", str(guard_trip)
     resumed = session_ref is not None
     tokens, cost = usage_of_attempt(run, parsed, resumed)
-    # This attempt's own share: on resume Claude's stream reports the whole conversation.
-    guard_settle(proc, cost)
+    guard_settle(proc)
     bound = as_dict(run.impl.get("developer")).get("agent")
     attempt.record = {
         "n": n,
@@ -10793,7 +10702,6 @@ def run_attempt(
         ),
         "model": who.model,
         "effort": who.effort,
-        "budget_usd": who.budget,
         "timeout_s": timeout,
         "refusal": parsed.refusal,
         "mode": "resume" if resumed else "fresh",
@@ -13354,17 +13262,17 @@ def tree_argv(
 
 
 def review_command(
-    agent: Agent, level: str, who: "Who", usd: float, extra: Sequence[str]
+    agent: Agent, level: str, who: "Who", extra: Sequence[str]
 ) -> list[str]:
     """The agent's argv with its read-only flags, then `extra`, then the reviewer's
-    model, effort and cap, or its replacement's (ADR-0045 D8). Never a developer flag."""
+    model and effort, or its replacement's (ADR-0045 D8, ADR-0064). Never a developer
+    flag."""
     args = flag_args(
         agent,
         [*agent.readonly_args[level], *extra],
         level,
         who.model,
         who.effort,
-        usd,
     )
     command: list[str] = []
     for word in agent.argv:
@@ -13390,18 +13298,12 @@ def review_call(
     deadline: float,
     env: Mapping[str, str],
     parser: str | None = None,
-    *,
-    budget: float,
-    cost_of: Callable[[], float | None],
 ) -> tuple[int | None, bool]:
     """One call, to its end or the shared deadline, or a refusal's wait where its stream
-    names one (ADR-0045 D2). (exit, timed out). The guard admits it at `budget`, the
-    reviewer's cap for this call, and settles it at what `cost_of` reads from its stream.
-    Both are required, so no call can fall back to the flat assumption by leaving them
-    out: only a reviewer with no dollar cap (0.0) reserves `[assume_usd]` (ADR-0056 D3).
-    A refusal is a GuardStop, which stops the implementation on the guard's reason
-    (ADR-0056 D10), never a failed review."""
-    ticket = guard_admit("reviewer", sid_of_dir(directory), budget)
+    names one (ADR-0045 D2). (exit, timed out). A guard refusal is a GuardStop, which
+    stops the implementation on the guard's reason (ADR-0056 D10), never a failed
+    review."""
+    ticket = guard_admit("reviewer", sid_of_dir(directory))
     write_json(directory / f"{label}-argv.json", list(argv))
     write_atomic(directory / f"{label}-prompt.md", stdin)
     stdout = os.open(
@@ -13433,7 +13335,7 @@ def review_call(
     while not exited(proc):
         if time.monotonic() >= deadline:
             stop(proc)
-            guard_settle(proc, review_cost(cost_of))
+            guard_settle(proc)
             return None, True
         if watch is not None and watch.due():
             break
@@ -13442,21 +13344,13 @@ def review_call(
             break
         time.sleep(POLL_S)
     code = stop(proc)
-    guard_settle(proc, review_cost(cost_of))
+    guard_settle(proc)
     # A halt or a wall limit stops a running reviewer as it does the developer: the
     # guard's stop, never a failed review (ADR-0056 D10).
     trip = trip or guard_poll(sid, force=True)
     if trip is not None:
         raise trip
     return code, False
-
-
-def review_cost(cost_of: Callable[[], float | None]) -> float | None:
-    """A review call's reported cost, or None, which settles at its reservation."""
-    try:
-        return cost_of()
-    except (OSError, ValueError):
-        return None
 
 
 def call_output(agent: Agent, directory: Path, label: str, raw: bool) -> Parsed:
@@ -14094,11 +13988,6 @@ def review_attempt(
     prompt2 = (session_dir(run.sid) / "prompt2.md").read_bytes()
     base, head = review_copy(start, commit, tree, prompt2)
     deadline = time.monotonic() + who.timeout
-    cap = who.budget or 0.0
-    # An agent with no budget_flag has no native cost cap, so its reviewer's 0.0 means no
-    # dollar cap: the shared deadline still holds, and a budget failure the vendor reports
-    # still counts (ADR-0036). A positive cap is checked as it always was.
-    capless = not agent.budget_flag and cap == 0.0
     before = copy_digest(tree)
     derived_ok = level == "overlay"
     real_before = real_tree_snapshot(
@@ -14111,13 +14000,12 @@ def review_attempt(
         "{head}": head,
         "{model}": who.model or "",
         "{effort}": who.effort or "",
-        "{usd}": f"{cap}",
     }
     if raw:
         command = [filled(word, values) for word in review.builtin_argv]
         stdin = b""
     else:
-        command = review_command(agent, level, who, cap, review.isolate_args)
+        command = review_command(agent, level, who, review.isolate_args)
         text = (
             filled(review.builtin_stdin, values) + "\n"
             if mode == "builtin"
@@ -14139,8 +14027,6 @@ def review_attempt(
         deadline,
         env,
         parser,
-        budget=cap,
-        cost_of=lambda: call_output(agent, directory, "a", raw).cost,
     )
     first = call_output(agent, directory, "a", raw)
     cost = first.cost
@@ -14155,10 +14041,6 @@ def review_attempt(
             "model_refused",
             f"a safeguard refused the review [{category}]",
         )
-    elif first.failure == "budget" or (
-        not capless and first.cost is not None and first.cost > cap
-    ):
-        outcome, detail = "over_budget", f"the review reached the ${cap} cap"
     elif mode == "builtin" and first.synthetic_error is not None:
         # Claude Code's own client error, which may say success: the built-in gave no
         # review, so the run falls back to the runner's prompt (ADR-0054).
@@ -14181,9 +14063,6 @@ def review_attempt(
             else f"the review exited {code} with no usable text"
         )
     answer: object = None
-    left = round(cap - (first.cost or 0.0), 4)
-    if not outcome and not capless and left <= 0:
-        outcome, detail = "over_budget", f"the review used the ${cap} cap"
     if not outcome:
         prompt = EXTRACT_PROMPT.format(
             bundle=REVIEW_DIR,
@@ -14196,9 +14075,7 @@ def review_attempt(
             + EXTRACT_EARLIER.format(earlier=earlier).encode("ascii")
             + (first.text or "")[-200_000:].encode("utf-8", "replace")
         )
-        extract = review_command(
-            agent, level, who, cap if capless else left, review.extract_args
-        )
+        extract = review_command(agent, level, who, review.extract_args)
         os.makedirs(os.path.join(folder, "b"), mode=0o700)
         argv = tree_argv(
             run.table, agent, level, run.bwrap, tree, os.path.join(folder, "b"), extract
@@ -14212,8 +14089,6 @@ def review_attempt(
             deadline,
             env,
             agent.output_parser,
-            budget=cap if capless else left,
-            cost_of=lambda: call_output(agent, directory, "b", False).cost,
         )
         second = call_output(agent, directory, "b", False)
         if second.cost is not None:
@@ -14228,10 +14103,6 @@ def review_attempt(
                 "model_refused",
                 f"a safeguard refused the findings call [{category}]",
             )
-        elif second.failure == "budget" or (
-            not capless and cost is not None and cost > cap
-        ):
-            outcome, detail = "over_budget", f"the review reached the ${cap} cap"
         elif second.failure == "auth":
             outcome, detail = "auth_failed", "the reviewer is not logged in"
         elif code != 0 or not second.success:
@@ -14270,7 +14141,7 @@ def new_review_record(run: DeveloperRun) -> JsonObject:
         "status": "not_run",
         "agent": spec.agent,
         "requested": {"model": spec.model, "effort": spec.effort},
-        "caps": {"timeout_s": spec.timeout_s, "max_budget_usd": spec.max_budget_usd},
+        "caps": {"timeout_s": spec.timeout_s},
         "mode": review.mode if review else None,
         "fallback": review.fallback if review else None,
         "level": review.level if review else None,
@@ -14325,14 +14196,11 @@ def reviewer_who(table: Table) -> Who | None:
     spec = table.reviewer
     if spec is None:
         return None
-    cap = spec.max_budget_usd if spec.max_budget_usd > 0 else None
     return Who(
         table.agents[spec.agent],
         spec.model,
         spec.effort,
-        cap,
         spec.timeout_s,
-        cap,
         spec.timeout_s,
     )
 
@@ -14359,8 +14227,6 @@ def replace_reviewer(
     slot.add(
         who.agent.name,
         [who.model, model],
-        item.get("cost_usd"),
-        who.budget,
         item.get("seconds"),
     )
     label = refused_label(
@@ -14385,7 +14251,6 @@ def replace_reviewer(
         "agent": pick.agent.name,
         "model": pick.model,
         "effort": pick.effort,
-        "budget_usd": pick.budget,
         "timeout_s": pick.timeout,
     }
     append_event(session, "replacement", pick_text(label, f"review run {where}", pick))
@@ -14435,7 +14300,7 @@ def run_review(run: DeveloperRun, *, last: bool) -> JsonObject:
     while k <= REVIEW_RUNS:
         if j == 1 and who is not None:
             who = who.fresh()
-            slot = Slot(who.agent.name, who.cap, who.effort, who.seconds, role=True)
+            slot = Slot(who.agent.name, who.effort, who.seconds, role=True)
         label = f"{round_n}-{k}" if j == 1 else f"{round_n}-{k}-{j}"
         directory = review_dir(run.sid) / label
         os.makedirs(directory, mode=0o700)
@@ -15577,8 +15442,8 @@ def replacement_lines(impl: Mapping[str, object]) -> list[str]:
         after = as_dict(entry.get("replaced_by"))
         tail = (
             f"replaced by {after.get('agent')} {after.get('model')}/"
-            f"{after.get('effort')}, cap ${after.get('budget_usd')} of the slot's "
-            f"${after.get('slot_max_usd')}"
+            f"{after.get('effort')}, {after.get('timeout_s')} s of the slot's "
+            f"{after.get('slot_max_s')} s"
             if after
             else f"no replacement left ({entry.get('exhausted')})"
         )
@@ -16091,7 +15956,6 @@ def replace_refused(
     who = run.current or bound_who(run)
     slot = Slot(
         origin=who.agent.name,
-        cap=who.cap,
         effort=who.effort,
         timeout=who.seconds,
         role=True,
@@ -16105,8 +15969,6 @@ def replace_refused(
         slot.add(
             who.agent.name,
             [who.model, record.get("reported_model")],
-            record.get("cost_usd"),
-            who.budget,
             record.get("seconds"),
         )
         label = refused_label(
@@ -16163,9 +16025,7 @@ def replace_refused(
             "agent": pick.agent.name,
             "model": pick.model,
             "effort": pick.effort,
-            "budget_usd": pick.budget,
             "timeout_s": pick.timeout,
-            "slot_max_usd": pick.ceiling,
             "slot_max_s": pick.ceiling_s,
         }
         run.current = who
@@ -17234,6 +17094,7 @@ def accept_locked(
     ops = parse_change(change)
     if ops:
         try:
+            check_roadmap_stamps(sid, state, ops)
             apply_change(git_output("show", f"{commit}:{ROADMAP_REL}"), ops)
         except (ReceiptRefused, SnapshotFailed) as exc:
             text = str(exc) or "a git read failed"
@@ -17747,6 +17608,11 @@ def check_push(
         if problem:
             raise ReceiptRefused(f"moved HEAD: {problem}")
     check_close(sid, fields)
+    roadmap_ops = [
+        op for op in as_list(fields["roadmap_ops"]) if isinstance(op, RoadmapOp)
+    ]
+    if roadmap_ops:
+        check_roadmap_stamps(sid, state, roadmap_ops)
     if head == fields["commit"]:
         raise ReceiptRefused(
             f"no bookkeeping commit: run bookkeep {sid} first, which writes the signed "
@@ -18662,9 +18528,7 @@ def judge_argv(
     working directory, and the transcripts are masked (ADR-0030 J3)."""
     judge = table.judge
     agent = table.agents[judge.agent]
-    command = agent_command(
-        agent, level, judge.model, judge.effort, judge.max_budget_usd
-    )
+    command = agent_command(agent, level, judge.model, judge.effort)
     return tree_argv(table, agent, level, bwrap, tree, folder, command)
 
 
@@ -18995,7 +18859,7 @@ def judge_attempt(
     level = str(record.get("enforcement"))
     argv = judge_argv(table, level, as_str(judge.get("bwrap")), tree, folder)
     # A refusal is a GuardStop: run_judge drops the run, so it spends none of JUDGE_RUNS.
-    ticket = guard_admit("judge", sid, table.judge.max_budget_usd)
+    ticket = guard_admit("judge", sid)
     write_json(directory / "argv.json", argv)
     stdout = os.open(directory / "stdout.jsonl", os.O_WRONLY | os.O_CREAT, 0o600)
     stderr = os.open(directory / "stderr.log", os.O_WRONLY | os.O_CREAT, 0o600)
@@ -19023,7 +18887,7 @@ def judge_attempt(
     while not exited(proc):
         if time.monotonic() >= deadline:
             stop(proc)
-            guard_settle(proc, None)
+            guard_settle(proc)
             return "timeout", f"no answer within {table.judge.timeout_s} s", None, None
         trip = guard_poll(sid)
         if trip is not None:
@@ -19032,15 +18896,12 @@ def judge_attempt(
     code = stop(proc)
     agent = table.agents[table.judge.agent]
     parsed = parse_stream(agent.output_parser, directory / "stdout.jsonl")
-    guard_settle(proc, parsed.cost)
+    guard_settle(proc)
     # A halt or a wall limit stops a running judge too; run_judge drops the run, so it
     # spends none of JUDGE_RUNS (ADR-0056 D10).
     trip = trip or guard_poll(sid, force=True)
     if trip is not None:
         raise trip
-    cap = table.judge.max_budget_usd
-    if parsed.failure == "budget" or (parsed.cost is not None and parsed.cost > cap):
-        return "over_budget", f"it reached the ${cap} cap", parsed, None
     if not parsed.success or code != 0:
         return "failed", f"the judge exited {code}", parsed, None
     raw = judge_json(parsed.text)
@@ -19170,8 +19031,68 @@ def local_date() -> tuple[str, str]:
     )
 
 
-def stamp_ops(item: str, roadmap: bytes) -> list[RoadmapOp]:
-    """One replace: `Session ITEM - ` becomes `Session ITEM - Completed M/D/YYYY - `.
+def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
+    """True when any of the three provenance records says this session was approved with
+    --auto: the hash-checked Prompt #2 receipt, state.json, or the host-wide guard
+    journal (ADR-0064). Raises ReceiptRefused if the receipt is missing, altered, or
+    unreadable, or if the guard journal cannot be verified."""
+    data = read_receipt(sid, "prompt2")
+    approved = as_dict(as_dict(state.get("approvals")).get("prompt2"))
+    if hashlib.sha256(data).hexdigest() != approved.get("file_sha256"):
+        raise ReceiptRefused("tampered: it differs from what approve recorded")
+    receipt_auto = parse_receipt(data, "prompt2")["approved_by"] == "auto"
+    state_auto = approved.get("approved_by") == "auto"
+    if receipt_auto or state_auto:
+        return True
+    try:
+        g = guard_obj()
+        view = g.view()
+    except (GuardStop, OSError) as exc:
+        raise ReceiptRefused(f"the guard journal cannot be read: {exc}") from None
+    if any(a.get("checkout") == g.ck and a.get("session") == sid for a in view.autos):
+        return True
+    if view.problem is not None and view.problem != "missing":
+        raise ReceiptRefused(f"the guard journal cannot be verified: {view.problem}")
+    block = as_dict(state.get("guard"))
+    if view.problem == "missing" and block.get("journal") == str(g.directory):
+        raise ReceiptRefused("the guard journal is missing for a guard-aware session")
+    return False
+
+
+def check_roadmap_stamps(
+    sid: str, state: Mapping[str, object], ops: Sequence[RoadmapOp]
+) -> None:
+    """Every completion stamp written by a ROADMAP change must match this session's
+    provenance (Completed with autonomous LLM for autonomous work, Completed by LLM for
+    human-approved work, never plain Completed; ADR-0064). Raises ReceiptRefused."""
+    stamps: list[str] = []
+    for op in ops:
+        for text in op.texts:
+            match = ROADMAP_SESSION_STAMP_RE.match(text)
+            if match:
+                stamps.append(match.group(1))
+    if not stamps:
+        return
+    want = STAMP_AUTO_LLM if session_approved_auto(sid, state) else STAMP_LLM
+    for label in stamps:
+        if label == "Completed":
+            raise ReceiptRefused(
+                "the ROADMAP change uses plain 'Completed' (reserved for human work); "
+                f"this session requires '{want}' (ADR-0064)"
+            )
+        if label != want:
+            raise ReceiptRefused(
+                f"the ROADMAP change uses '{label}', but this session requires "
+                f"'{want}' (ADR-0064)"
+            )
+
+
+def stamp_ops(
+    item: str, roadmap: bytes, *, autonomous: bool = False
+) -> list[RoadmapOp]:
+    """One replace: `Session ITEM - ` becomes `Session ITEM - Completed by LLM M/D/YYYY - `
+    or `Session ITEM - Completed with autonomous LLM M/D/YYYY - ` (ADR-0064). Plain
+    `Completed` is never written by the runner; it is reserved for human work.
     The trailing ` - ` keeps 1.40a apart from 1.40a.1. Raises Refused."""
     if not ROADMAP_ITEM_RE.fullmatch(item):
         raise Usage
@@ -19190,9 +19111,10 @@ def stamp_ops(item: str, roadmap: bytes) -> list[RoadmapOp]:
         old = "\x00"
     if not plain_ascii(old):
         raise Refused(f"{NAME}: FAIL - the {item} line is not printable ascii")
-    if old.startswith(f"{head}Completed "):
+    if ROADMAP_STAMP_RE.match(old[len(head) :]):
         raise Refused(f"{NAME}: FAIL - the {item} line is stamped already")
-    stamped = f"{head}Completed {local_date()[1]} - {old[len(head) :]}"
+    label = STAMP_AUTO_LLM if autonomous else STAMP_LLM
+    stamped = f"{head}{label} {local_date()[1]} - {old[len(head) :]}"
     return [RoadmapOp("replace", found[0] + 1, line_digest(old), (stamped,))]
 
 
@@ -19502,7 +19424,13 @@ def close_locked(sid: str, mode: str, value: str | None, adrs: Sequence[str]) ->
             )
         ops: list[RoadmapOp] = []
     elif mode == "stamp":
-        ops = stamp_ops(str(value), roadmap)
+        try:
+            autonomous = session_approved_auto(sid, state)
+        except ReceiptRefused as exc:
+            raise Refused(
+                f"{NAME}: FAIL - session {sid}: receipt refused: {exc}"
+            ) from None
+        ops = stamp_ops(str(value), roadmap, autonomous=autonomous)
     else:
         try:
             data = Path(str(value)).read_bytes()
@@ -19514,6 +19442,7 @@ def close_locked(sid: str, mode: str, value: str | None, adrs: Sequence[str]) ->
             raise Refused(f"{NAME}: FAIL - {exc}") from None
     try:
         if ops:
+            check_roadmap_stamps(sid, state, ops)
             apply_change(roadmap, ops)
     except ReceiptRefused as exc:
         raise Refused(f"{NAME}: FAIL - session {sid}: {exc}") from None
@@ -19729,7 +19658,10 @@ def local_finish_material(
     }
     if checks != as_dict(state.get("close_draft")):
         raise ReceiptRefused("the report, gates or generated close draft changed")
-    contents = bookkeeping_contents(commit, adrs, parse_change(change), line)
+    ops = parse_change(change)
+    if ops:
+        check_roadmap_stamps(sid, state, ops)
+    contents = bookkeeping_contents(commit, adrs, ops, line)
     tree = bookkeeping_tree(commit, contents)
     head = git_output("rev-parse", "HEAD").decode().strip()
     done = as_dict(state.get("bookkeeping"))
@@ -19996,7 +19928,18 @@ def close_auto(sid: str, table: Table) -> int:
             "closes with --auto"
         )
     approval = as_dict(as_dict(state.get("approvals")).get("prompt2"))
-    if approval.get("approved_by") != "auto":
+    try:
+        auto_approved = session_approved_auto(sid, state)
+        receipt_by = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")[
+            "approved_by"
+        ]
+    except ReceiptRefused as exc:
+        raise Refused(f"{NAME}: FAIL - session {sid}: receipt refused: {exc}") from None
+    if (
+        not auto_approved
+        or receipt_by != "auto"
+        or approval.get("approved_by") != "auto"
+    ):
         raise Refused(
             f"{NAME}: FAIL - session {sid}: only a session approved with --auto closes "
             "with --auto. The human closes this one"
@@ -20037,6 +19980,8 @@ def close_auto(sid: str, table: Table) -> int:
     _, change, line = close_inputs(sid)
     try:
         ops = parse_change(change)
+        if ops:
+            check_roadmap_stamps(sid, state, ops)
         contents = bookkeeping_contents(commit, [], ops, line)
         want = bookkeeping_tree(commit, contents)
     except (ReceiptRefused, SnapshotFailed) as exc:
@@ -20312,7 +20257,6 @@ def flag_tokens(agent: Agent) -> list[str]:
         agent.argv[1:],
         agent.model_flag,
         agent.effort_flag,
-        agent.budget_flag,
         agent.resume_argv[1:],
         *agent.readonly_args.values(),
         *agent.implement_args.values(),
@@ -20927,6 +20871,7 @@ def group_lines(group: EvidenceGroup, rules: Recommend) -> list[str]:
 # `recommend` counts as tried, whether or not a plan came of it. Only a run the human
 # stopped and one whose sandbox never started the agent are not (ADR-0044). A run a
 # safeguard refused started too (ADR-0045 D6).
+# over_budget is retained for historical ledger/session records; no new run produces it (ADR-0064).
 STARTED_STATUSES = (
     "ok",
     "over_budget",
@@ -21234,9 +21179,7 @@ def cmd_classify(args: Sequence[str]) -> int:
     verdict = (
         "ok"
         if parsed.success
-        else {"budget": "over_budget", "auth": "auth_failed"}.get(
-            parsed.failure or "", "crashed"
-        )
+        else {"auth": "auth_failed"}.get(parsed.failure or "", "crashed")
     )
     print(f"{NAME}: no refusal: {verdict}")
     return EX_NOT_OK
@@ -21502,16 +21445,10 @@ def check_reviewer(
     login = "not installed"
     if binary is not None:
         login = login_verdict(table, agent, bwrap, binary, home_dir())
-    # An agent with no native cost cap reviews with no dollar cap, only its time limit.
-    caps = (
-        f"{spec.timeout_s} s ${spec.max_budget_usd}"
-        if agent.budget_flag
-        else f"{spec.timeout_s} s, no dollar cap"
-    )
     say.append(
         f"{CHECK_NAME}: reviewer {spec.agent} {spec.model}/{spec.effort}, mode "
         f"{review.mode}, fallback {review.fallback}, level {review.level}, caps "
-        f"{caps}, login {login}"
+        f"{spec.timeout_s} s, login {login}"
     )
     if binary is None:
         fail.append(
@@ -21525,18 +21462,13 @@ def check_reviewer(
 def check_judge(
     table: Table, bwrap: str | None, home: str, say: list[str], fail: list[str]
 ) -> None:
-    """Readiness for the selected judge, with no model call or inferred dollar cap."""
+    """Readiness for the selected judge, with no model call."""
     spec = table.judge
     agent = table.agents[spec.agent]
     health = agent_health(table, agent, bwrap, home)
-    caps = (
-        f"{spec.timeout_s} s ${spec.max_budget_usd}"
-        if agent.budget_flag
-        else f"{spec.timeout_s} s, no dollar cap"
-    )
     say.append(
         f"{CHECK_NAME}: judge {spec.agent} {spec.model}/{spec.effort}, caps "
-        f"{caps}, login {health.login}"
+        f"{spec.timeout_s} s, login {health.login}"
     )
     problem = judge_problem(table, health)
     if problem:
@@ -21557,6 +21489,22 @@ def cmd_check(args: Sequence[str]) -> int:
     finally:
         remove_tree(scratch)
     say.append(f"{CHECK_NAME}: enforcement {level} ({found})")
+    if table.ignored_money_keys:
+        say.append(
+            f"{CHECK_NAME}: agents.toml (schema {table.schema}): ignoring retired "
+            f"money keys: {', '.join(table.ignored_money_keys)}"
+        )
+    with contextlib.suppress(GuardStop, OSError):
+        mod = guard_module()
+        try:
+            guard_ignored = mod.legacy_ignored(ROOT)
+        except mod.GuardError:
+            guard_ignored = ()
+        if guard_ignored:
+            say.append(
+                f"{CHECK_NAME}: guard.toml (schema 1): ignoring retired money keys: "
+                f"{', '.join(guard_ignored)}"
+            )
     if level not in SANDBOXED:
         fail.append(
             "enforcement detect-only: every start needs the human's signed waiver "

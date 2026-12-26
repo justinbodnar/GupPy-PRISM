@@ -80,14 +80,14 @@ Ask a short group of questions with defaults; do not require a tutorial:
    for `maintainer`/Git name and email only if Git has none. Set the chosen
    identity with `git config --local user.name` and `git config --local
    user.email`; no GitHub account is needed.
-2. **Agents and costs:** confirm the installed Claude Code or Codex for
+2. **Agents:** confirm the installed Claude Code or Codex for
    `developer_agent`, `reviewer_agent`, and plan judge. The judge defaults to the
    chosen developer, so a Codex-only install needs no Claude. Read its supported
    `developer_model`,
    `developer_effort`, `reviewer_model` and `reviewer_effort` from agents.toml;
    let the human choose alternatives. Review remains enabled. Explain the
-   configured per-run and aggregate limits briefly, and offer lower limits.
-   A Codex backend may provide only time limits, not dollar caps. If the human
+   configured time and guard limits briefly; the runner enforces no dollar caps,
+   and account usage remaining is the human's to watch. If the human
    wants a different judge, optional `judge_agent`, `judge_model`, and
    `judge_effort` answers preserve that independent choice; confirm it in this
    same question, without another setup step.
@@ -291,12 +291,12 @@ run commits each item's generated bookkeeping, then the human reviews and
 runs `finish-local` for its final session. Hosted mode retains signed close
 when selected, or its documented human-review/push route without a key.
 
-Explain actual configured costs before paid work: each agent call has its
-own limit, the approval screen reports developer/review worst case, and
-the guard caps session/run/daily runner usage. The template may show $700
-per cycle; that is not a quoted charge or a vendor spending limit. Only a
-vendor limit also bounds the conversational agent. Do not claim a backend
-has a dollar cap when it supports only time limits.
+Explain the active limits before work begins: each agent call has its own
+timeout, the approval screen shows the developer timeout and attempt cap,
+and the guard caps session, run and daily agent counts, wall hours and
+autonomous landing size. The runner enforces no money limits or dollar
+caps; account usage remaining is the human's to watch, and any vendor
+account limit also bounds the conversational agent.
 
 ## Pinned user tools
 

@@ -16,7 +16,7 @@ least of three sources, so an edit to the worktree can only tighten them:
     the worktree guard.toml the operating values; with no upstream copy, these and the
                             ceilings decide, and nothing counts as drift
 
-What it bounds: spend, agent count and wall time per session, per autonomous run and per
+What it bounds: agent count and wall time per session, per autonomous run and per
 rolling day, the size of an autonomous landing and the paths one may touch. A halt latch
 (`agent-run halt`, or `touch <dir>/halt` from any shell) refuses every new agent; only
 the human's signed `agent-run resume` clears it. A journal that is missing or broken
@@ -31,8 +31,8 @@ The CLI is for the self-tests and the human (`agent-run guard status` prints the
 
     guard.py policy   --checkout DIR [--remote R --branch B] [--check-remote]
     guard.py register --checkout DIR --session ID
-    guard.py admit    --checkout DIR --session ID --role ROLE --reserve USD
-    guard.py settle   --checkout DIR --token T [--cost USD]
+    guard.py admit    --checkout DIR --session ID --role ROLE
+    guard.py settle   --checkout DIR --token T
     guard.py poll     --checkout DIR --session ID
     guard.py auto     --checkout DIR --session ID [--remote R --branch B]
     guard.py artifacts --checkout DIR PATH...
@@ -68,7 +68,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 NAME = "guard"
-SCHEMA = 1
+SCHEMA = 2
+LEGACY_SCHEMA = 1
 GUARD_PY = "tools/prism/guard.py"
 GUARD_TOML = "tools/prism/guard.toml"
 GUARD_FILES = (GUARD_PY, GUARD_TOML)
@@ -90,30 +91,30 @@ EX_OK, EX_FAULT, EX_USAGE, EX_REFUSED = 0, 1, 2, 3
 
 # Each limit: its guard.toml table and key.
 LIMITS: dict[str, tuple[str, str]] = {
-    "session_usd": ("session", "usd"),
     "session_spawns": ("session", "spawns"),
     "session_wall_hours": ("session", "wall_hours"),
-    "run_usd": ("run", "usd"),
     "run_items": ("run", "items"),
     "run_commits_ahead": ("run", "commits_ahead"),
     "run_wall_hours": ("run", "wall_hours"),
-    "day_usd": ("day", "usd"),
     "day_spawns": ("day", "spawns"),
     "landing_files": ("landing", "files"),
     "landing_added_lines": ("landing", "added_lines"),
     "landing_removed_lines": ("landing", "removed_lines"),
     "landing_removed_files": ("landing", "removed_files"),
 }
-# ADR-0056 D6: what a checkout with no guard.toml runs on.
+# Retired schema-1 money keys, accepted and ignored only when schema = 1 (ADR-0064).
+LEGACY_MONEY_KEYS: dict[str, frozenset[str]] = {
+    "session": frozenset({"usd"}),
+    "run": frozenset({"usd"}),
+    "day": frozenset({"usd"}),
+}
+# ADR-0056 D6 / ADR-0064: what a checkout with no guard.toml runs on.
 DEFAULTS: dict[str, float] = {
-    "session_usd": 150.0,
     "session_spawns": 40,
     "session_wall_hours": 12.0,
-    "run_usd": 400.0,
     "run_items": 8,
     "run_commits_ahead": 24,
     "run_wall_hours": 48.0,
-    "day_usd": 300.0,
     "day_spawns": 150,
     "landing_files": 40,
     "landing_added_lines": 6000,
@@ -122,14 +123,11 @@ DEFAULTS: dict[str, float] = {
 }
 # The hard maxima. Only a hand edit to this protected file raises one.
 CEILINGS: dict[str, float] = {
-    "session_usd": 1000.0,
     "session_spawns": 400,
     "session_wall_hours": 72.0,
-    "run_usd": 3000.0,
     "run_items": 50,
     "run_commits_ahead": 200,
     "run_wall_hours": 336.0,
-    "day_usd": 3000.0,
     "day_spawns": 2000,
     "landing_files": 400,
     "landing_added_lines": 60000,
@@ -137,14 +135,6 @@ CEILINGS: dict[str, float] = {
     "landing_removed_files": 50,
 }
 ROLES = ("planner", "developer", "reviewer", "judge")
-# What an agent with no dollar cap reserves and, unreported, settles at. A source may
-# only raise these: a lower assumption would loosen every dollar cap.
-ASSUME_FLOOR: dict[str, float] = {
-    "planner": 10.0,
-    "developer": 50.0,
-    "reviewer": 10.0,
-    "judge": 5.0,
-}
 # What an autonomous (--auto) session may never touch. Union only: a source can add a
 # path, never remove one. A directory ends in /.
 PROTECTED_BASE = (
@@ -251,8 +241,9 @@ def ensure_dir(directory: Path) -> None:
 @dataclass
 class Parsed:
     limits: dict[str, float] = field(default_factory=dict)
-    assume: dict[str, float] = field(default_factory=dict)
     protected: list[str] = field(default_factory=list)
+    schema: int = SCHEMA
+    ignored: list[str] = field(default_factory=list)
 
 
 def number(where: str, value: object) -> float:
@@ -265,27 +256,42 @@ def number(where: str, value: object) -> float:
 
 def parse_toml(text: str, where: str) -> Parsed:
     """Strictly: an unknown table or key, or a value that is not a positive number, is
-    a fault, never a silent default."""
+    a fault, never a silent default. Schema 1's retired money keys are still type-checked
+    and ignored so upstream refs, cached policies and unmigrated copies keep working
+    (ADR-0064)."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
         raise GuardError(f"{where} is not TOML: {exc}") from None
-    out = Parsed()
+    if "schema" not in data:
+        raise GuardError(f"{where}: schema = {SCHEMA} is missing")
+    raw_schema = data["schema"]
+    if isinstance(raw_schema, bool) or raw_schema not in (LEGACY_SCHEMA, SCHEMA):
+        raise GuardError(f"{where}: schema must be {LEGACY_SCHEMA} or {SCHEMA}")
+    out = Parsed(schema=int(raw_schema))
     tables = {section for section, _ in LIMITS.values()}
     for key, value in data.items():
         if key == "schema":
-            if value != SCHEMA:
-                raise GuardError(f"{where}: schema must be {SCHEMA}")
-        elif key in tables:
+            continue
+        if key in tables:
             if not isinstance(value, dict):
                 raise GuardError(f"{where}: [{key}] is not a table")
             known = {k for section, k in LIMITS.values() if section == key}
+            legacy = (
+                LEGACY_MONEY_KEYS.get(key, frozenset())
+                if out.schema == LEGACY_SCHEMA
+                else frozenset()
+            )
             for sub, raw in value.items():
-                if sub not in known:
+                if sub in known:
+                    name = f"{key}_{sub}"
+                    out.limits[name] = number(f"{where}: {key}.{sub}", raw)
+                elif sub in legacy:
+                    number(f"{where}: {key}.{sub}", raw)
+                    out.ignored.append(f"{key}.{sub}")
+                else:
                     raise GuardError(f"{where}: [{key}] has an unknown key {sub}")
-                name = f"{key}_{sub}"
-                out.limits[name] = number(f"{where}: {key}.{sub}", raw)
-        elif key == "assume_usd":
+        elif key == "assume_usd" and out.schema == LEGACY_SCHEMA:
             if not isinstance(value, dict):
                 raise GuardError(f"{where}: [assume_usd] is not a table")
             for role, raw in value.items():
@@ -293,7 +299,8 @@ def parse_toml(text: str, where: str) -> Parsed:
                     raise GuardError(
                         f"{where}: [assume_usd] has an unknown role {role}"
                     )
-                out.assume[role] = number(f"{where}: assume_usd.{role}", raw)
+                number(f"{where}: assume_usd.{role}", raw)
+            out.ignored.append("assume_usd")
         elif key == "protected":
             paths = value.get("paths") if isinstance(value, dict) else None
             if not isinstance(value, dict) or set(value) != {"paths"}:
@@ -305,15 +312,21 @@ def parse_toml(text: str, where: str) -> Parsed:
             out.protected = [str(p) for p in paths]
         else:
             raise GuardError(f"{where}: unknown key {key}")
-    if data.get("schema") != SCHEMA:
-        raise GuardError(f"{where}: schema = {SCHEMA} is missing")
     return out
+
+
+def legacy_ignored(checkout: Path) -> tuple[str, ...]:
+    """Retired money keys ignored in the worktree's schema-1 guard.toml, if any."""
+    path = checkout / GUARD_TOML
+    if not path.is_file():
+        return ()
+    parsed = parse_toml(path.read_text("utf-8", "replace"), "the worktree guard.toml")
+    return tuple(parsed.ignored)
 
 
 @dataclass
 class Policy:
     limits: dict[str, float]
-    assume: dict[str, float]
     protected: tuple[str, ...]
     sources: dict[str, str]
     upstream: str
@@ -326,7 +339,6 @@ class Policy:
     def to_json(self) -> dict[str, object]:
         return {
             "limits": self.limits,
-            "assume_usd": self.assume,
             "protected": list(self.protected),
             "sources": self.sources,
             "upstream": self.upstream,
@@ -533,19 +545,11 @@ def load_policy(
         value, source = min(candidates, key=lambda c: c[0])
         limits[name] = value
         sources[name] = source
-    assume = {
-        role: max(
-            ASSUME_FLOOR[role],
-            worktree.assume.get(role, 0.0),
-            upstream.assume.get(role, 0.0) if upstream else 0.0,
-        )
-        for role in ROLES
-    }
     protected: list[str] = list(PROTECTED_BASE)
     for extra in (*worktree.protected, *(upstream.protected if upstream else [])):
         if extra not in protected:
             protected.append(extra)
-    return Policy(limits, assume, tuple(protected), sources, note, ref, sha, verified)
+    return Policy(limits, tuple(protected), sources, note, ref, sha, verified)
 
 
 def is_protected(policy: Policy, path: str) -> bool:
@@ -583,15 +587,9 @@ class Spawn:
     checkout: str
     session: str
     role: str
-    reserve: float
     at: float
-    settled: float | None = None
+    settled: bool = False
     pid: dict[str, object] | None = None
-
-    @property
-    def cost(self) -> float:
-        """A live spawn holds its reservation; a settled one costs what it reported."""
-        return self.reserve if self.settled is None else self.settled
 
 
 @dataclass
@@ -674,13 +672,11 @@ def fold(view: View, e: Mapping[str, object]) -> None:
         view.sessions.setdefault((ck, sid), at)
     elif kind == "admit":
         token = str(e.get("token"))
-        reserve = e.get("reserve_usd")
         view.spawns[token] = Spawn(
             token,
             ck,
             sid,
             str(e.get("role")),
-            float(reserve) if isinstance(reserve, int | float) else 0.0,
             at,
         )
     elif kind == "started":
@@ -689,9 +685,8 @@ def fold(view: View, e: Mapping[str, object]) -> None:
             spawn.pid = {k: e.get(k) for k in ("pid", "start_ticks", "boot_id")}
     elif kind == "settle":
         spawn = view.spawns.get(str(e.get("token")))
-        value = e.get("settled_usd")
-        if spawn is not None and isinstance(value, int | float):
-            spawn.settled = float(value)
+        if spawn is not None:
+            spawn.settled = True
     elif kind == "halt":
         if e.get("host"):
             view.host_halt = dict(e)
@@ -946,13 +941,6 @@ class Guard:
             if a.get("checkout") == self.ck and a.get("upstream") == tip
         ]
 
-    def spend(self, view: View, sessions: set[str]) -> float:
-        return sum(
-            s.cost
-            for s in view.spawns.values()
-            if s.checkout == self.ck and s.session in sessions
-        )
-
     def since(self, view: View, sid: str) -> float | None:
         """When the session's wall hours started: its latest supervisor's launch, else
         its registration. Each launch (planning, the implementation, the judge) gets the
@@ -970,9 +958,7 @@ class Guard:
             return max(starts)
         return view.sessions.get((self.ck, sid))
 
-    def check(
-        self, policy: Policy, view: View, sid: str, reserve: float, at: float
-    ) -> None:
+    def check(self, policy: Policy, view: View, sid: str, at: float) -> None:
         lim = policy.limits
         mine = [
             s
@@ -981,11 +967,6 @@ class Guard:
         ]
         if len(mine) + 1 > lim["session_spawns"]:
             raise Refusal("session", "spawns", len(mine) + 1, lim["session_spawns"])
-        spent = sum(s.cost for s in mine)
-        if spent + reserve > lim["session_usd"] + 1e-9:
-            raise Refusal(
-                "session", "usd", round(spent + reserve, 2), lim["session_usd"]
-            )
         since = self.since(view, sid)
         hours = (at - since) / HOUR_S if since is not None else 0.0
         if hours > lim["session_wall_hours"]:
@@ -995,16 +976,8 @@ class Guard:
         day = [s for s in view.spawns.values() if at - s.at < DAY_S]
         if len(day) + 1 > lim["day_spawns"]:
             raise Refusal("day", "spawns", len(day) + 1, lim["day_spawns"])
-        day_spent = sum(s.cost for s in day)
-        if day_spent + reserve > lim["day_usd"] + 1e-9:
-            raise Refusal("day", "usd", round(day_spent + reserve, 2), lim["day_usd"])
         run = self.in_run(view, sid)
         if run:
-            run_spent = self.spend(view, {str(a.get("session")) for a in run})
-            if run_spent + reserve > lim["run_usd"] + 1e-9:
-                raise Refusal(
-                    "run", "usd", round(run_spent + reserve, 2), lim["run_usd"]
-                )
             first = min(float(str(a.get("at"))) for a in run)
             run_hours = (at - first) / HOUR_S
             if run_hours > lim["run_wall_hours"]:
@@ -1012,11 +985,10 @@ class Guard:
                     "run", "wall_hours", round(run_hours, 2), lim["run_wall_hours"]
                 )
 
-    def admit(self, policy: Policy, sid: str, role: str, reserve: float) -> str:
-        """A token for one agent, or Refusal. The reservation counts until it settles."""
+    def admit(self, policy: Policy, sid: str, role: str) -> str:
+        """A token for one agent, or Refusal."""
         if role not in ROLES:
             raise GuardError(f"unknown role {role}")
-        reserve = reserve if reserve > 0 else policy.assume[role]
         at = now()
         with locked(self.directory):
             view = read_view(self.directory)
@@ -1034,7 +1006,7 @@ class Guard:
                     },
                 )
             try:
-                self.check(policy, view, sid, reserve, at)
+                self.check(policy, view, sid, at)
             except Refusal as exc:
                 append(
                     self.directory,
@@ -1052,6 +1024,7 @@ class Guard:
                 )
                 raise
             token = secrets.token_hex(8)
+            # Omit reserve_usd: older checkouts sharing the host journal default it to 0.0.
             append(
                 self.directory,
                 view,
@@ -1061,7 +1034,6 @@ class Guard:
                     "session": sid,
                     "role": role,
                     "token": token,
-                    "reserve_usd": round(reserve, 4),
                 },
             )
         return token
@@ -1077,28 +1049,21 @@ class Guard:
                 {"kind": "started", "token": token, **dict(identity)},
             )
 
-    def settle(self, token: str, cost: float | None) -> None:
-        """The reported cost replaces the reservation; an unreported one settles at it."""
+    def settle(self, token: str) -> None:
+        """Mark the admitted spawn finished. Writes settled_usd: 0.0 so concurrent older
+        checkouts sharing the host journal also mark it settled rather than live."""
         with locked(self.directory):
             view = read_view(self.directory)
             spawn = view.spawns.get(token)
-            if view.problem or spawn is None or spawn.settled is not None:
+            if view.problem or spawn is None or spawn.settled:
                 return
-            value = (
-                cost
-                if cost is not None and math.isfinite(cost) and cost >= 0
-                else spawn.reserve
-            )
             append(
                 self.directory,
                 view,
                 {
                     "kind": "settle",
                     "token": token,
-                    "cost_usd": cost
-                    if cost is not None and math.isfinite(cost)
-                    else None,
-                    "settled_usd": round(value, 4),
+                    "settled_usd": 0.0,
                 },
             )
 
@@ -1168,9 +1133,6 @@ class Guard:
                         round((at - first) / HOUR_S, 2),
                         lim["run_wall_hours"],
                     )
-                spent = self.spend(view, {str(a.get("session")) for a in run})
-                if spent > lim["run_usd"]:
-                    raise Refusal("run", "usd", round(spent, 2), lim["run_usd"])
             append(
                 self.directory,
                 view,
@@ -1199,9 +1161,7 @@ class Guard:
         return [
             s
             for s in view.spawns.values()
-            if s.pid is not None
-            and s.settled is None
-            and (host or s.checkout == self.ck)
+            if s.pid is not None and not s.settled and (host or s.checkout == self.ck)
         ]
 
     def resume_request(self, view: View | None = None) -> str:
@@ -1308,7 +1268,7 @@ class Guard:
     def usage(self, view: View) -> dict[str, float]:
         at = now()
         day = [s for s in view.spawns.values() if at - s.at < DAY_S]
-        return {"day_spawns": len(day), "day_usd": round(sum(s.cost for s in day), 2)}
+        return {"day_spawns": len(day)}
 
 
 # --- landing, artifacts, drift -------------------------------------------------------
@@ -1506,14 +1466,13 @@ def status_lines(guard: Guard, policy: Policy) -> list[str]:
         f"latch: {'; '.join(state.reasons()) or 'none'}",
         f"upstream guard.toml: {policy.upstream}",
         "session caps: "
-        f"${fmt(lim['session_usd'])}, {fmt(lim['session_spawns'])} agents, "
+        f"{fmt(lim['session_spawns'])} agents, "
         f"{fmt(lim['session_wall_hours'])} h",
         "autonomous run caps: "
-        f"${fmt(lim['run_usd'])}, {fmt(lim['run_items'])} items, "
+        f"{fmt(lim['run_items'])} items, "
         f"{fmt(lim['run_commits_ahead'])} commits ahead, {fmt(lim['run_wall_hours'])} h",
-        f"day caps (rolling 24 h, host-wide): ${fmt(lim['day_usd'])}, "
-        f"{fmt(lim['day_spawns'])} agents; used ${fmt(use['day_usd'])}, "
-        f"{fmt(use['day_spawns'])} agents",
+        "day caps (rolling 24 h, host-wide): "
+        f"{fmt(lim['day_spawns'])} agents; used {fmt(use['day_spawns'])} agents",
         "autonomous landing: "
         f"{fmt(lim['landing_files'])} files, {fmt(lim['landing_added_lines'])} added, "
         f"{fmt(lim['landing_removed_lines'])} removed lines, "
@@ -1565,10 +1524,15 @@ def run(argv: Sequence[str]) -> int:
     guard = Guard.here(Path(checkout_text))
     if verb == "settle":
         token = take(args, "--token")
-        cost = take(args, "--cost")
+        if take(args, "--cost") is not None or "--cost" in args:
+            print(
+                f"{NAME}: FAIL - money limits were removed (ADR-0064): omit --cost",
+                file=sys.stderr,
+            )
+            return EX_USAGE
         if not token or args:
             return EX_USAGE
-        guard.settle(token, float(cost) if cost is not None else None)
+        guard.settle(token)
         print(f"{NAME}: settled {token}")
         return EX_OK
     remote = take(args, "--remote")
@@ -1596,10 +1560,15 @@ def run(argv: Sequence[str]) -> int:
     if verb == "admit":
         sid = take(args, "--session")
         role = take(args, "--role")
-        reserve = take(args, "--reserve", "0")
+        if take(args, "--reserve") is not None or "--reserve" in args:
+            print(
+                f"{NAME}: FAIL - money limits were removed (ADR-0064): omit --reserve",
+                file=sys.stderr,
+            )
+            return EX_USAGE
         if not sid or not role or args:
             return EX_USAGE
-        token = guard.admit(policy(), sid, role, float(reserve or 0))
+        token = guard.admit(policy(), sid, role)
         print(token)
         return EX_OK
     if verb == "poll":

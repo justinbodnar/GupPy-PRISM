@@ -85,7 +85,7 @@ cleanup() {
 # the current top-level command and running on with the next, so this makes such an
 # error skip the rest of the body, not one loop. The verdict compares what ran with
 # PLAN, and only an exact match can print OK.
-PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:15 14:11 11:17 12:26 13:21 15:6 guard:16 09:3"
+PLAN="00:10 01:3 02:35 03:6 04:28 05:4 06:14 07:25 08:9 10:16 14:11 11:17 12:26 13:21 15:6 guard:16 09:3"
 SELF_NAME="init-gate-test"
 GUARD_ARGS=("$@")
 DONE=""
@@ -552,9 +552,9 @@ if skip != "approver" and not keys:
     done.append("approver")
 if skip != "reviewer":
     agent = tomllib.loads(read(AGENTS))["agents"]["claude-code"]
-    # init-repo.py's REVIEWER_DEFAULT, REVIEWER_TIMEOUT_S and budget, which 10k and 10l pin.
+    # init-repo.py's REVIEWER_DEFAULT and REVIEWER_TIMEOUT_S, which 10k and 10l pin.
     want = (("agent", '"claude-code"'), ("model", f'"{agent["models"][0]}"'), ("effort", f'"{agent["efforts"][0]}"'),
-            ("timeout_s", "1800"), ("max_budget_usd", "10.0" if agent.get("budget_flag") else "0.0"))
+            ("timeout_s", "1800"))
     text = read(AGENTS)
     if text.count("\n[reviewer]\n") != 1:
         missing("agents.toml's [reviewer]", text.count("\n[reviewer]\n"))
@@ -1373,8 +1373,8 @@ OUT="$(ls "$FX2/ledger")"
 [ ! -e "$FX2/ledger/$REPO1.md" ] && [ "$(cat "$FX2/ledger/$REPO2.md")" = "# $REPO2 Session Ledger" ]
 check "06g the first run's uncommitted ledger title is replaced by the new one" $?
 OUT="$(sed -n '/^\[developer\]/,/^$/p' "$FX2/tools/prism/agents.toml")"
-[ "$(toml_get "$FX2/tools/prism/agents.toml" '(d["developer"]["agent"], d["developer"]["model"], d["developer"]["effort"], d["developer"]["max_budget_usd"])')" = "('codex', 'gpt-fixture', 'medium', 0.0)" ]
-check "06h another developer, with max_budget_usd 0.0 for an agent with no cost cap" $?
+[ "$(toml_get "$FX2/tools/prism/agents.toml" '(d["developer"]["agent"], d["developer"]["model"], d["developer"]["effort"])')" = "('codex', 'gpt-fixture', 'medium')" ]
+check "06h another developer is set with no money key written" $?
 OUT="$(bash "$FX2/tools/prism/check-structure.sh" "$FX2" 2>&1)"
 errors="$(grep '^STRUCTURE ERROR' <<<"$OUT")"
 [ "$(wc -l <<<"$errors")" = 2 ] && grep -qF "not '$DIST2'; re-lock with: uv lock" <<<"$errors"
@@ -1878,7 +1878,7 @@ for name in sys.argv[2:]:
     text = head + sep + nxt + tail if sep else ""
 print(hashlib.sha256(text.encode()).hexdigest())' "$@"
 }
-REVIEWER_OF='tuple(d["reviewer"][k] for k in ("agent", "model", "effort", "timeout_s", "max_budget_usd"))'
+REVIEWER_OF='tuple(d["reviewer"][k] for k in ("agent", "model", "effort", "timeout_s"))'
 H_CODEX="$TMP/home-codex"
 H_CLAUDE="$TMP/home-claude"
 H_NONE="$TMP/home-none"
@@ -1933,8 +1933,8 @@ run_in "$F10" "$H_CLAUDE"
 check "10j a reviewer that can review but is not installed here is shown with a warning" $?
 answers "$F10" "$(variant reviewer_agent 'reviewer_agent = "codex"' | grep -v '^confirmed')" 'reviewer_model = "gpt-x"' 'reviewer_effort = "medium"' 'confirmed = false'
 run_init "$F10"
-[ "$RC" -ne 0 ] && has "init: PREVIEW - nothing written" && grep -qE '^  reviewer +codex gpt-x medium +answers$' <<<"$OUT" && grep -qE '^  reviewer caps +1800 s, no dollar cap ' <<<"$OUT"
-check "10m reviewer_model and reviewer_effort override the agent's first, and Codex has no dollar cap" $?
+[ "$RC" -ne 0 ] && has "init: PREVIEW - nothing written" && grep -qE '^  reviewer +codex gpt-x medium +answers$' <<<"$OUT" && grep -qE '^  reviewer timeout +1800 s ' <<<"$OUT" && ! grep -qE 'max_budget_usd|dollar cap|judge budget' <<<"$OUT"
+check "10m reviewer_model and reviewer_effort override the agent's first, and preview shows no dollar cap" $?
 odd=""
 seen=""
 for a in $(toml_get "$F10/tools/prism/agents.toml" '" ".join(d["agents"])'); do
@@ -1953,8 +1953,7 @@ name = sys.argv[3]
 agent = tomllib.loads(text)["agents"][name]
 model = (agent.get("models") or ["m"])[0]
 effort = (agent.get("efforts") or ["e"])[0]
-budget = "10.0" if agent.get("budget_flag") else "0.0"
-block = f'[reviewer]\nagent = "{name}"\nmodel = "{model}"\neffort = "{effort}"\ntimeout_s = 1800\nmax_budget_usd = {budget}\n'
+block = f'[reviewer]\nagent = "{name}"\nmodel = "{model}"\neffort = "{effort}"\ntimeout_s = 1800\n'
 head, sep, rest = text.partition("\n[reviewer]\n")
 body, nxt, tail = rest.partition("\n[")
 try:
@@ -1975,23 +1974,55 @@ answers "$F10" "$(variant reviewer_agent 'reviewer_agent = "codex"')"
 run_in "$F10" "$FHOME"
 cp "$F10/tools/prism/agents.toml" "$TMP/x/agents-run1.toml"
 OUT="$OUT"$'\n'"$(sed -n '/^\[reviewer\]/,/^$/p' "$F10/tools/prism/agents.toml")"
-[ "$RC" -eq 0 ] && [ "$(toml_get "$F10/tools/prism/agents.toml" "$REVIEWER_OF")" = "('codex', 'gpt-6.1-sol', 'xhigh', 1800, 0.0)" ] \
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F10/tools/prism/agents.toml" "$REVIEWER_OF")" = "('codex', 'gpt-6.1-sol', 'xhigh', 1800)" ] \
   && [ "$(outside "$F10/tools/prism/agents.toml" developer reviewer judge)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer reviewer judge)" ]
-check "10k a confirmed run with reviewer_agent codex: [reviewer] is codex, its first model and effort, 1800 s and 0.0, and every other table but [developer] is the template's" $?
+check "10k a confirmed run with reviewer_agent codex: [reviewer] is codex, its first model and effort, 1800 s, and every other table but [developer] is the template's" $?
 sed -i 's/^reviewer_agent = "codex"$/reviewer_agent = "claude-code"/' "$F10/.prism/init-answers.toml"
 run_in "$F10" "$FHOME"
 OUT="$OUT"$'\n'"$(sed -n '/^\[reviewer\]/,/^$/p' "$F10/tools/prism/agents.toml")"
-[ "$RC" -eq 0 ] && [ "$(toml_get "$F10/tools/prism/agents.toml" "$REVIEWER_OF")" = "('claude-code', 'claude-opus-5-5', 'xhigh', 1800, 10.0)" ] \
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F10/tools/prism/agents.toml" "$REVIEWER_OF")" = "('claude-code', 'claude-opus-5-5', 'xhigh', 1800)" ] \
   && [ "$(outside "$F10/tools/prism/agents.toml" reviewer)" = "$(outside "$TMP/x/agents-run1.toml" reviewer)" ] \
   && [ "$(outside "$F10/tools/prism/agents.toml" developer judge)" = "$(outside "$TEMPLATE/tools/prism/agents.toml" developer judge)" ]
-check "10l a second run with claude-code: [reviewer] takes it, \$10.0, nothing else moves, and [reviewer] is the template's byte for byte" $?
+check "10l a second run with claude-code: [reviewer] takes it, nothing else moves, and [reviewer] matches the template's non-money fields" $?
+F10S7="$TMP/fx/s7/$REPO1"
+rm -rf "$TMP/fx/s7"
+mkdir -p "$TMP/fx/s7"
+cp -a "$PRISTINE/." "$F10S7/"
+"$PYTHON3" -I - "$F10S7/tools/prism/agents.toml" <<'PYEOF'
+import re, sys
+p = sys.argv[1]
+t = open(p, encoding="utf-8").read()
+t = re.sub(r"^schema = 6$", "schema = 7", t, count=1, flags=re.MULTILINE)
+t = re.sub(r"^(?:budget_flag|max_budget_usd) = .*\n", "", t, flags=re.MULTILINE)
+open(p, "w", encoding="utf-8").write(t)
+PYEOF
+g "$F10S7" add -A
+g "$F10S7" commit -q -m "Schema 7 fixture"
+answers "$F10S7" "$(variant reviewer_agent 'reviewer_agent = "codex"')"
+run_in "$F10S7" "$FHOME"
+s7_rc=$RC
+s7_out="$OUT"
+s7_parse="$(venv_py -S - "$F10S7/tools/prism/agent-run.py" "$F10S7/tools/prism/agents.toml" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+sys.modules["runner"] = m
+spec.loader.exec_module(m)
+t = m.parse_table(open(sys.argv[2], "rb").read())
+assert t.schema == 7 and not t.ignored_money_keys and t.reviewer.agent == "codex"
+print("schema7-ok")
+PYEOF
+)"
+OUT="$s7_out"$'\n'"$s7_parse"
+[ "$s7_rc" -eq 0 ] && [ "$s7_parse" = "schema7-ok" ] && ! grep -qE '^(budget_flag|max_budget_usd) =' "$F10S7/tools/prism/agents.toml"
+check "10p make init runs cleanly on a schema-7 agents.toml with no money keys and parse_table accepts it" $?
 OUT="$(cat "$LOG/agent-ran" 2>/dev/null)"
 [ ! -e "$LOG/agent-ran" ]
 check "10o init only looked for agents: no agent stub ran in any run" $?
 group_end 10
 
 # --- 14 the chosen developer is also the default judge, without another CLI ---------
-JUDGE_OF='tuple(d["judge"][k] for k in ("agent", "model", "effort", "timeout_s", "max_budget_usd"))'
+JUDGE_OF='tuple(d["judge"][k] for k in ("agent", "model", "effort", "timeout_s"))'
 codex14() {
   variant x | sed -e 's/^developer_agent = .*$/developer_agent = "codex"/' \
     -e 's/^developer_model = .*$/developer_model = "gpt-fixture"/' \
@@ -2008,8 +2039,8 @@ run_in "$F14" "$H_CODEX"
 check "14a Codex-only preview defaults the judge to the chosen developer and writes nothing" $?
 answers "$F14" "$(codex14)"
 run_in "$F14" "$H_CODEX"
-[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-fixture', 'medium', 1800, 0.0)" ]
-check "14b confirmed Codex-only setup writes the selected judge identity with no native dollar cap" $?
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-fixture', 'medium', 1800)" ]
+check "14b confirmed Codex-only setup writes the selected judge identity" $?
 OUT="$(venv_py -S - "$F14/tools/prism/agent-run.py" "$F14/tools/prism/agents.toml" <<'PYEOF'
 import importlib.util, sys
 spec = importlib.util.spec_from_file_location("runner", sys.argv[1])
@@ -2017,7 +2048,7 @@ m = importlib.util.module_from_spec(spec)
 sys.modules["runner"] = m
 spec.loader.exec_module(m)
 table = m.parse_table(open(sys.argv[2], "rb").read())
-assert (table.judge.agent, table.judge.model, table.judge.effort, table.judge.max_budget_usd) == ("codex", "gpt-fixture", "medium", 0.0)
+assert (table.judge.agent, table.judge.model, table.judge.effort, table.judge.timeout_s) == ("codex", "gpt-fixture", "medium", 1800)
 print("judge table accepted by real runner parser")
 PYEOF
 )"
@@ -2028,25 +2059,25 @@ before="$(fx_state "$F14")"
 run_in "$F14" "$H_CODEX"
 [ "$RC" -eq 0 ] && has 'init: OK - nothing to change' && [ "$(fx_state "$F14")" = "$before" ]
 check "14d the chosen judge is stable on repeated initialization" $?
-# Explicit independent choice retains the judge's own timeout and native cap.
+# Explicit independent choice retains the judge's own timeout.
 "$PYTHON3" -I - "$F14/tools/prism/agents.toml" <<'PYEOF'
 from pathlib import Path
 import sys
 p = Path(sys.argv[1]); text = p.read_text()
 head, sep, rest = text.partition("\n[judge]\n")
 body, nxt, tail = rest.partition("\n[")
-body = body.replace("timeout_s = 1800", "timeout_s = 1111").replace("max_budget_usd = 0.0", "max_budget_usd = 2.5")
+body = body.replace("timeout_s = 1800", "timeout_s = 1111")
 p.write_text(head + sep + body + nxt + tail)
 PYEOF
 cp "$F14/tools/prism/agents.toml" "$TMP/x/agents14-independent.toml"
 answers "$F14" "$(codex14)" 'judge_agent = "claude-code"' 'judge_model = "claude-sonnet-5-5"' 'judge_effort = "high"'
 run_in "$F14" "$FHOME"
-[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('claude-code', 'claude-sonnet-5-5', 'high', 1111, 2.5)" ] \
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('claude-code', 'claude-sonnet-5-5', 'high', 1111)" ] \
   && [ "$(outside "$F14/tools/prism/agents.toml" judge)" = "$(outside "$TMP/x/agents14-independent.toml" judge)" ]
-check "14e an explicitly independent judge retains its own model, effort, timeout and native dollar cap" $?
+check "14e an explicitly independent judge retains its own model, effort and timeout" $?
 answers "$F14" "$(codex14)" 'judge_agent = "codex"' 'judge_model = "gpt-judge-fixture"' 'judge_effort = "high"'
 run_in "$F14" "$FHOME"
-[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-judge-fixture', 'high', 1111, 0.0)" ]
+[ "$RC" -eq 0 ] && [ "$(toml_get "$F14/tools/prism/agents.toml" "$JUDGE_OF")" = "('codex', 'gpt-judge-fixture', 'high', 1111)" ]
 check "14f explicit judge model/effort survive even when its backend matches the developer" $?
 rm -f -- "$F14/.prism/init-answers.toml"
 refusal "$F14" "judge_agent 'nobody' is not in tools/prism/agents.toml" < <(variant x; printf '%s\n' 'judge_agent = "nobody"')
@@ -3041,7 +3072,7 @@ sed -i "s/^name = \"$OLD_DIST\"\$/name = \"$DIST1\"/" "$CP15/uv.lock"
 import re, sys
 p = sys.argv[1]
 t = open(p, encoding="utf-8").read()
-t = re.sub(r"^usd = 150\.0$", "usd = 300.0", t, count=1, flags=re.MULTILINE)
+t = re.sub(r"^spawns = 40$", "spawns = 80", t, count=1, flags=re.MULTILINE)
 t = re.sub(r"^wall_hours = 12\.0$", "wall_hours = 24.0", t, count=1, flags=re.MULTILINE)
 t = re.sub(r"^files = 40$", "files = 80", t, count=1, flags=re.MULTILINE)
 open(p, "w", encoding="utf-8").write(t)

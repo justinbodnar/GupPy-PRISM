@@ -48,7 +48,7 @@ for t in git ssh-keygen setsid sha256sum; do
   fi
 done
 
-PLAN=69
+PLAN=71
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/guard.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
 N=0
@@ -97,9 +97,8 @@ spec.loader.exec_module(g)
 sections = {}
 for flat, (sec, key) in g.LIMITS.items():
     sections.setdefault(sec, {})[key] = g.DEFAULTS[flat]
-sections["assume_usd"] = dict(g.ASSUME_FLOOR)
 sections["protected"] = {"paths": []}
-out = ["schema = 1"]
+out = [f"schema = {g.SCHEMA}"]
 for sec, table in sections.items():
     out.append(f"[{sec}]")
     out += [f"{k} = {json.dumps(v)}" for k, v in table.items()]
@@ -197,7 +196,9 @@ data = json.loads(sys.argv[3])
 upstream = str(data.get("upstream", ""))
 if not upstream.startswith("verified at "):
     sys.exit(1)
-limits, sources, assume = data["limits"], data["sources"], data["assume_usd"]
+limits, sources = data["limits"], data["sources"]
+if "assume_usd" in data or any(k.endswith("_usd") for k in limits):
+    sys.exit(1)
 keys = [
     k for k in g.LIMITS
     if mode == "all" or (mode == "landing" and k.startswith("landing_")) or (mode == "caps" and not k.startswith("landing_"))
@@ -206,26 +207,22 @@ for k in keys:
     val = float(limits[k])
     if not (0 < val <= float(g.CEILINGS[k])) or sources.get(k) != "upstream":
         sys.exit(1)
-if mode in ("caps", "all"):
-    for role, floor in g.ASSUME_FLOOR.items():
-        if float(assume[role]) < float(floor):
-            sys.exit(1)
 PYEOF
 }
 fixture_real
 gp --check-remote
 [ "$RC" -eq 0 ] && check_policy_bounds caps
-check "01a the real guard.toml parses, its session/run/day caps stay within CEILINGS from upstream, and assume_usd meets floors" $?
+check "01a the real guard.toml parses as schema 2, its session/run/day caps stay within CEILINGS from upstream, and no money keys exist" $?
 [ "$RC" -eq 0 ] && check_policy_bounds landing
 check "01b its landing limits stay within CEILINGS from upstream, and the pushed copy is verified" $?
 fixture
-write_toml "$FX/tools/prism/guard.toml" session.usd=300.0 session.wall_hours=24.0 landing.files=80
+write_toml "$FX/tools/prism/guard.toml" session.spawns=80 session.wall_hours=24.0 landing.files=80
 up raised
 gp --check-remote
 [ "$RC" -eq 0 ] && check_policy_bounds all
 check "01c a guard.toml with caps raised within CEILINGS passes the policy bounds check" $?
 fixture
-write_toml "$FX/tools/prism/guard.toml" session.usd=1500.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=500
 up over-ceiling
 gp --check-remote
 [ "$RC" -eq 0 ] && ! check_policy_bounds all
@@ -237,97 +234,190 @@ g = importlib.util.module_from_spec(spec)
 sys.modules["guard"] = g
 spec.loader.exec_module(g)
 want = {
-    "session_usd": 150.0, "session_spawns": 40, "session_wall_hours": 12.0,
-    "run_usd": 400.0, "run_items": 8, "run_commits_ahead": 24, "run_wall_hours": 48.0,
-    "day_usd": 300.0, "day_spawns": 150,
+    "session_spawns": 40, "session_wall_hours": 12.0,
+    "run_items": 8, "run_commits_ahead": 24, "run_wall_hours": 48.0,
+    "day_spawns": 150,
     "landing_files": 40, "landing_added_lines": 6000, "landing_removed_lines": 1000, "landing_removed_files": 5,
 }
-sys.exit(0 if g.DEFAULTS == want else 1)
+sys.exit(0 if g.SCHEMA == 2 and g.DEFAULTS == want and not hasattr(g, "ASSUME_FLOOR") else 1)
 PYEOF
-check "01e guard.DEFAULTS still equals ADR-0056 D6 values" $?
+check "01e guard.DEFAULTS holds ADR-0064 non-money values with SCHEMA = 2 and no ASSUME_FLOOR" $?
 
 # --- 02 tighten-only ------------------------------------------------------------------
 policy_raise_capped() { # a worktree raise above the ceiling, with no upstream copy, stops at the ceiling
-  write_toml "$FX/tools/prism/guard.toml" session.usd=5000.0
+  write_toml "$FX/tools/prism/guard.toml" session.spawns=900
   g policy
-  [ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 1000.0 ] && [ "$(field sources.session_usd)" = ceiling ]
+  [ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 400 ] && [ "$(field sources.session_spawns)" = ceiling ]
 }
 fixture
-write_toml "$FX/tools/prism/guard.toml" session.usd=100.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=20
 gp
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 100.0 ] && [ "$(field sources.session_usd)" = worktree ]
+[ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 20.0 ] && [ "$(field sources.session_spawns)" = worktree ]
 check "02a a worktree edit that lowers a limit applies" $?
-write_toml "$FX/tools/prism/guard.toml" session.usd=900.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=300
 gp --check-remote
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 150.0 ] && [ "$(field sources.session_usd)" = upstream ]
+[ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 40.0 ] && [ "$(field sources.session_spawns)" = upstream ]
 check "02b a worktree raise has no effect while the verified upstream copy is lower" $?
-write_toml "$FX/tools/prism/guard.toml" session.usd=120.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=30
 up lower
-write_toml "$FX/tools/prism/guard.toml" session.usd=150.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=40
 gp --check-remote
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 120.0 ]
+[ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 30.0 ]
 check "02c a pushed lower value binds a worktree that still says the old one" $?
 fixture
 git -C "$FX" remote remove origin
 policy_raise_capped
 check "02d with no upstream, a worktree raise stops at guard.py's ceiling" $?
 fixture
-write_toml "$FX/tools/prism/guard.toml" assume_usd.developer=1.0 assume_usd.judge=9.0 'protected.paths=["docs/secret/"]'
+write_toml "$FX/tools/prism/guard.toml" 'protected.paths=["docs/secret/"]'
 g policy
-[ "$RC" -eq 0 ] && [ "$(field assume_usd.developer)" = 50.0 ] && [ "$(field assume_usd.judge)" = 9.0 ] && grep -qF '"docs/secret/"' <<<"$OUT" && grep -qF '".githooks/"' <<<"$OUT" && grep -qF '"tools/prism/guard.toml"' <<<"$OUT"
-check "02e an assumed cost can only rise, and the protected set only grow" $?
-printf 'schema = 1\n[session]\nusd = 150.0\nbudget = 9\n' >"$FX/tools/prism/guard.toml"
+[ "$RC" -eq 0 ] && grep -qF '"docs/secret/"' <<<"$OUT" && grep -qF '".githooks/"' <<<"$OUT" && grep -qF '"tools/prism/guard.toml"' <<<"$OUT"
+check "02e the protected set can only grow" $?
+printf 'schema = 2\n[session]\nspawns = 40\nbudget = 9\n' >"$FX/tools/prism/guard.toml"
 g admit --session s1 --role planner
 [ "$RC" -eq 1 ] && grep -qF 'unknown key budget' <<<"$OUT" && ! journal_has '"kind":"admit"'
 check "02f a malformed guard.toml is a fault that admits nothing, never a silent default" $?
+printf 'schema = 2\n[session]\nusd = 150.0\nspawns = 40\n' >"$FX/tools/prism/guard.toml"
+g admit --session s1 --role planner
+r1=$RC
+o1="$OUT"
+printf 'schema = 2\n[assume_usd]\nplanner = 10.0\n' >"$FX/tools/prism/guard.toml"
+g admit --session s1 --role planner
+[ "$r1" -eq 1 ] && grep -qF 'unknown key usd' <<<"$o1" && [ "$RC" -eq 1 ] && grep -qF 'unknown key assume_usd' <<<"$OUT" && ! journal_has '"kind":"admit"'
+check "02g schema 2 strictly rejects usd keys and [assume_usd]" $?
+fixture
+cat >"$FX/tools/prism/guard.toml" <<'EOF'
+schema = 1
+[session]
+usd = 1.0
+spawns = 25
+wall_hours = 12.0
+[run]
+usd = 2.0
+items = 8
+commits_ahead = 24
+wall_hours = 48.0
+[day]
+usd = 3.0
+spawns = 150
+[landing]
+files = 40
+added_lines = 6000
+removed_lines = 1000
+removed_files = 5
+[assume_usd]
+planner = 10.0
+developer = 50.0
+reviewer = 10.0
+judge = 5.0
+[protected]
+paths = []
+EOF
+up legacy-schema-1
+gp --check-remote
+r1=$RC
+o1="$OUT"
+g admit --session s1 --role developer
+r2=$RC
+IGN="$(env -i PATH=/usr/bin:/bin "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+print(",".join(g.legacy_ignored(g.Path(sys.argv[2]))))
+PY
+)"
+printf 'schema = 1\n[session]\nusd = -5.0\n' >"$FX/tools/prism/guard.toml"
+g policy
+r3=$RC
+o3="$OUT"
+[ "$r1" -eq 0 ] && [ "$(OUT="$o1" field limits.session_spawns)" = 25.0 ] && [ "$r2" -eq 0 ] && [ "$IGN" = "session.usd,run.usd,day.usd,assume_usd" ] && [ "$r3" -eq 1 ] && grep -qF 'must be above 0' <<<"$o3"
+check "02h schema 1 with money keys parses and ignores them, reports legacy_ignored, and still faults on malformed values" $?
 
 # --- 03 the upstream copy, verified ---------------------------------------------------
 fixture
 gp --check-remote
 git -C "$FX" checkout -q -b forged
-write_toml "$FX/tools/prism/guard.toml" session.usd=900.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=300
 git -C "$FX" commit -qam forged
 git -C "$FX" update-ref refs/remotes/origin/master forged
 git -C "$FX" checkout -q master
-write_toml "$FX/tools/prism/guard.toml" session.usd=900.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=300
 gp --check-remote
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 150.0 ] && grep -qF "not the remote's tip: the last verified copy" <<<"$OUT"
+[ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 40.0 ] && grep -qF "not the remote's tip: the last verified copy" <<<"$OUT"
 check "03a a tracking ref forged with git update-ref is caught by ls-remote; the last verified copy stands" $?
 git -C "$FX" remote set-url origin "$TMP/nowhere.git"
 gp --check-remote
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 150.0 ] && grep -qF 'the remote did not answer: the last verified copy' <<<"$OUT"
+[ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 40.0 ] && grep -qF 'the remote did not answer: the last verified copy' <<<"$OUT"
 check "03b offline, the last verified copy stands, never a higher value" $?
 fixture
 rm -rf "$FG"
-write_toml "$FX/tools/prism/guard.toml" session.usd=900.0
+write_toml "$FX/tools/prism/guard.toml" session.spawns=300
 gp
-[ "$RC" -eq 0 ] && [ "$(field limits.session_usd)" = 150.0 ] && grep -qF 'never verified, the tracking ref' <<<"$OUT"
+[ "$RC" -eq 0 ] && [ "$(field limits.session_spawns)" = 40.0 ] && grep -qF 'never verified, the tracking ref' <<<"$OUT"
 check "03c never verified, the tracking ref's copy still only tightens" $?
 
-# --- 04 reservations and caps ---------------------------------------------------------
-boundary_holds() { # three $10 reservations fill a $30 session; a fourth is refused
-  write_toml "$FX/tools/prism/guard.toml" session.usd=30.0
+# --- 04 admissions and caps -----------------------------------------------------------
+boundary_holds() { # three spawns fill a 3-spawn session; a fourth is refused
+  write_toml "$FX/tools/prism/guard.toml" session.spawns=3
   local i
   for i in 1 2 3; do
-    g admit --session s1 --role planner --reserve 10
+    g admit --session s1 --role planner
     [ "$RC" -eq 0 ] || return 1
   done
-  g admit --session s1 --role planner --reserve 10
-  [ "$RC" -eq 3 ] && grep -qF 'guard_session_usd' <<<"$OUT"
+  g admit --session s1 --role planner
+  [ "$RC" -eq 3 ] && grep -qF 'guard_session_spawns' <<<"$OUT"
 }
 fixture
 boundary_holds
-check "04a exactly at the session's dollar limit is admitted, one over is refused" $?
+check "04a exactly at the session's spawn limit is admitted, one over is refused" $?
 journal_has '"kind":"refuse"' && [ "$(grep -c '"kind":"admit"' "$FG/journal.jsonl")" -eq 3 ]
 check "04b a refusal is on record and admits nothing" $?
-for t in $(sed -n 's/.*"kind":"admit".*"token":"\([0-9a-f]*\)".*/\1/p' "$FG/journal.jsonl"); do g settle --token "$t" --cost 1; done
 g admit --session s1 --role planner --reserve 10
-[ "$RC" -eq 0 ]
-check "04c a settled cost replaces its reservation, so room comes back" $?
-T="$OUT"
-g settle --token "$T"
-journal_has "\"settled_usd\":10.0,\"token\":\"$T\""
-check "04d an unreported cost settles at its reservation" $?
+r1=$RC
+o1="$OUT"
+g settle --token deadbeef --cost 1
+[ "$r1" -eq 2 ] && grep -qF 'omit --reserve' <<<"$o1" && [ "$RC" -eq 2 ] && grep -qF 'omit --cost' <<<"$OUT"
+check "04c retired --reserve and --cost CLI options are refused with guidance to omit them" $?
+fixture
+OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+guard = g.Guard.here(g.Path(sys.argv[2]))
+# Seed a journal with pre-ADR-0064 lines (admit with reserve_usd, refuse with usd, settle with cost_usd/settled_usd).
+with g.locked(guard.directory):
+    v = g.read_view(guard.directory)
+    g.append(guard.directory, v, {"kind": "admit", "checkout": guard.ck, "session": "old", "role": "planner", "token": "old1", "reserve_usd": 10.0})
+    g.append(guard.directory, v, {"kind": "started", "token": "old1", "pid": 111, "start_ticks": 1, "boot_id": "b"})
+    g.append(guard.directory, v, {"kind": "refuse", "checkout": guard.ck, "session": "old", "role": "planner", "scope": "session", "limit": "usd", "value": 20.0, "cap": 15.0})
+    g.append(guard.directory, v, {"kind": "settle", "token": "old1", "cost_usd": 1.25, "settled_usd": 1.25})
+pol = g.load_policy(guard.checkout, None, None, check_remote=False, directory=guard.directory)
+tok = guard.admit(pol, "new", "planner")
+guard.started(tok, {"pid": 222, "start_ticks": 2, "boot_id": "b"})
+live_mid = [s.token for s in guard.live(guard.view(), False)]
+guard.settle(tok)
+view = guard.view()
+live_end = [s.token for s in guard.live(view, False)]
+admit_new = [e for e in view.entries if e.get("kind") == "admit" and e.get("token") == tok][0]
+settle_new = [e for e in view.entries if e.get("kind") == "settle" and e.get("token") == tok][0]
+ok = (
+    view.problem is None
+    and live_mid == [tok]
+    and live_end == []
+    and "reserve_usd" not in admit_new
+    and "cost_usd" not in settle_new
+    and settle_new.get("settled_usd") == 0.0
+)
+print("ok" if ok else json.dumps({"problem": view.problem, "live_mid": live_mid, "live_end": live_end, "admit": admit_new, "settle": settle_new}))
+sys.exit(0 if ok else 1)
+PY
+)"
+[ "$?" -eq 0 ] && [ "$OUT" = "ok" ]
+check "04d shared journal reads pre-1.03 money lines, omits reserve_usd on admit, and writes settled_usd: 0.0 on settle for older checkouts" $?
 fixture
 write_toml "$FX/tools/prism/guard.toml" session.spawns=2
 g admit --session s1 --role planner && g admit --session s1 --role developer
@@ -361,7 +451,7 @@ g verify
 [ "$RC" -eq 0 ] && grep -qF 'chain intact' <<<"$OUT"
 check "05a a journal the guard wrote verifies" $?
 cp "$FG/journal.jsonl" "$TMP/j"
-sed -i '3s/"reserve_usd":10.0/"reserve_usd":0.5/' "$FG/journal.jsonl"
+sed -i 's/"role":"planner"/"role":"judge"/' "$FG/journal.jsonl"
 g verify
 r1=$RC
 cp "$TMP/j" "$FG/journal.jsonl"
@@ -640,12 +730,31 @@ unverified_count_refused() { # with no ls-remote check, the count is unknown, an
 }
 unverified_count_refused
 check "09d a commits-ahead count against an unverified upstream refuses, never reads as none ahead" $?
-write_toml "$FX/tools/prism/guard.toml" run.usd=30.0
-g admit --session i3 --role developer --reserve 20
+cat >"$FX/tools/prism/guard.toml" <<'EOF'
+schema = 1
+[session]
+usd = 1.0
+spawns = 40
+wall_hours = 12.0
+[run]
+usd = 1.0
+items = 8
+commits_ahead = 24
+wall_hours = 48.0
+[day]
+usd = 1.0
+spawns = 150
+[assume_usd]
+planner = 10.0
+developer = 50.0
+reviewer = 10.0
+judge = 5.0
+EOF
+g admit --session i3 --role developer
 r1=$RC
-g admit --session i3 --role judge --reserve 20
-[ "$r1" -eq 0 ] && [ "$RC" -eq 3 ] && grep -qF 'guard_run_usd' <<<"$OUT"
-check "09c an item's agents count against its run's dollar cap" $?
+g admit --session i3 --role judge
+[ "$r1" -eq 0 ] && [ "$RC" -eq 0 ]
+check "09c an autonomous run enforces no dollar cap even when schema-1 guard.toml carries small usd limits" $?
 
 # --- 10 where the journal lives -------------------------------------------------------
 OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/elsewhere" XDG_STATE_HOME="$TMP/elsewhere" "$PY" -I -B -S - "$GUARD_SRC" <<'PYEOF'
@@ -669,13 +778,32 @@ check "10b a session registered under PRISM_GUARD_DIR says so in its block and i
 check "11a the real journal under the passwd home is exactly as it was before the run" $?
 fixture
 g status --remote origin --branch master
-[ "$RC" -eq 0 ] && grep -qF 'session caps: $150, 40 agents, 12 h' <<<"$OUT" && grep -q '^lxd: ' <<<"$OUT" && grep -q '^passwordless sudo: ' <<<"$OUT" && grep -qF 'moved by PRISM_GUARD_DIR' <<<"$OUT"
+[ "$RC" -eq 0 ] && grep -qF 'session caps: 40 agents, 12 h' <<<"$OUT" && ! grep -qF '$' <<<"$OUT" && grep -q '^lxd: ' <<<"$OUT" && grep -q '^passwordless sudo: ' <<<"$OUT" && grep -qF 'moved by PRISM_GUARD_DIR' <<<"$OUT"
 check "11b status prints the caps, the seam and the host's posture" $?
 
 # --- 12 sabotage: each control above, on a guard.py with its rule removed ---------------
 sabotage "12a sabotage: no min, so a worktree raise passes the ceiling" 'value, source = min(candidates, key=lambda c: c[0])' 'value, source = max(candidates, key=lambda c: c[0])' policy_raise_capped
-sabotage "12b sabotage: a live spawn holds no reservation" 'return self.reserve if self.settled is None else self.settled' 'return 0.0 if self.settled is None else self.settled' boundary_holds
-chain_holds() { g admit --session s1 --role planner && g admit --session s1 --role planner && sed -i '2s/"reserve_usd":10.0/"reserve_usd":0.5/' "$FG/journal.jsonl" && g verify; [ "$RC" -eq 3 ]; }
+settled_not_live() {
+  OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+guard = g.Guard.here(g.Path(sys.argv[2]))
+pol = g.load_policy(guard.checkout, None, None, check_remote=False, directory=guard.directory)
+tok = guard.admit(pol, "s1", "planner")
+guard.started(tok, {"pid": 12345, "start_ticks": 1, "boot_id": "b"})
+before = len(guard.live(guard.view(), False))
+guard.settle(tok)
+after = len(guard.live(guard.view(), False))
+sys.exit(0 if before == 1 and after == 0 else 1)
+PY
+  )"
+  [ "$?" -eq 0 ]
+}
+sabotage "12b sabotage: settle does not mark a spawn finished" 'spawn.settled = True' 'pass' settled_not_live
+chain_holds() { g admit --session s1 --role planner && g admit --session s1 --role planner && sed -i 's/"role":"planner"/"role":"judge"/' "$FG/journal.jsonl" && g verify; [ "$RC" -eq 3 ]; }
 sabotage "12c sabotage: the chain is not checked" 'or claimed != digest(prev, entry)' 'or False' chain_holds
 file_halts() { mkdir -p "$FG" && : >"$FG/halt" && g admit --session s1 --role planner; [ "$RC" -eq 3 ]; }
 sabotage "12d sabotage: the halt file is ignored" 'if (directory / HALT_NAME).exists():' 'if False:' file_halts
@@ -741,7 +869,7 @@ b = g.Guard.here(g.Path(sys.argv[3]))
 a.halt(False, "test")
 r1 = a.resume_request()
 pol = g.load_policy(b.checkout, None, None, check_remote=False, directory=b.directory)
-b.settle(b.admit(pol, "b1", "planner", 1.0), 0.5)
+b.settle(b.admit(pol, "b1", "planner"))
 r2 = a.resume_request()
 a.halt(False, "again")
 r3 = a.resume_request()
@@ -784,14 +912,14 @@ with g.locked(guard.directory):
     guard.baseline(v)
     g.append(guard.directory, v, {"kind": "session", "checkout": guard.ck, "session": "w1", "seam": True, "at": g.now() - 13 * 3600})
 try:
-    guard.admit(pol, "w1", "planner", 1.0)
+    guard.admit(pol, "w1", "planner")
     print("admitted")
 except g.Refusal as exc:
     print(exc.stop_reason)
 with g.locked(guard.directory):
     v = g.read_view(guard.directory)
     g.append(guard.directory, v, {"kind": "supervisor", "checkout": guard.ck, "session": "w1", "pid": 1})
-guard.admit(pol, "w1", "planner", 1.0)
+guard.admit(pol, "w1", "planner")
 print("admitted")
 PY
   [ "$RC" -eq 0 ] && [ "$OUT" = "$(printf 'guard_session_wall_hours\nadmitted')" ]

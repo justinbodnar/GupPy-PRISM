@@ -76,6 +76,8 @@ fixture_table() {
 import re, sys
 src, dst, tag, agy = sys.argv[1:5]
 text = open(src, encoding="utf-8").read()
+text, _ = re.subn(r"^schema = 6$", "schema = 7", text, count=1, flags=re.MULTILINE)
+text = re.sub(r"^(?:budget_flag|max_budget_usd) = .*\n", "", text, flags=re.MULTILINE)
 text, found = re.subn(r'\n\[agents\.opencode\]\nenabled = false\ndisabled_reason = "[^"\n]*"\n', "\n[agents.opencode]\nenabled = true\n", text)
 if text.count("\n[agents.opencode]\nenabled = true\n") != 1 or found > 1:
     raise SystemExit("agents.toml: want exactly one [agents.opencode], on or off by the human's word")
@@ -90,9 +92,9 @@ for name in ("opencode", "codex"):
         raise SystemExit(f"agents.toml: want exactly one {old}")
     text = text.replace(old, f'process_names = ["{name}-{tag}"]')
 TEMPLATE = {
-    "developer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "14400"), ("max_budget_usd", "50.0")),
-    "judge": (("agent", '"claude-code"'), ("model", '"claude-sonnet-5-5"'), ("effort", '"high"'), ("timeout_s", "1800"), ("max_budget_usd", "5.0")),
-    "reviewer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"), ("max_budget_usd", "10.0")),
+    "developer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "14400")),
+    "judge": (("agent", '"claude-code"'), ("model", '"claude-sonnet-5-5"'), ("effort", '"high"'), ("timeout_s", "1800")),
+    "reviewer": (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800")),
 }
 for section, pairs in TEMPLATE.items():
     head = f"\n[{section}]\n"
@@ -1012,7 +1014,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:57 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:33 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:17 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:24 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:24 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:21 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -1459,9 +1461,9 @@ custom_codex() { # the same trusted stub installed through a custom npm/nvm pref
   FP="$CODEX_TEST_PREFIX/bin:$FP"
 }
 
-guard_files() { # guard_files <dir>: guard.py, and a guard.toml at guard.py's ceilings, so no fixture's own cases trip a cap (ADR-0056)
+guard_files() { # guard_files <dir>: guard.py, and a guard.toml at guard.py's ceilings, so no fixture's own cases trip a cap (ADR-0056, ADR-0064)
   cp "$GUARD_SRC" "$1/"
-  printf '%s\n' 'schema = 1' '[session]' 'usd = 1000.0' 'spawns = 400' 'wall_hours = 72.0' '[run]' 'usd = 3000.0' 'items = 50' 'commits_ahead = 200' 'wall_hours = 336.0' '[day]' 'usd = 3000.0' 'spawns = 2000' '[landing]' 'files = 400' 'added_lines = 60000' 'removed_lines = 10000' 'removed_files = 50' >"$1/guard.toml"
+  printf '%s\n' 'schema = 2' '[session]' 'spawns = 400' 'wall_hours = 72.0' '[run]' 'items = 50' 'commits_ahead = 200' 'wall_hours = 336.0' '[day]' 'spawns = 2000' '[landing]' 'files = 400' 'added_lines = 60000' 'removed_lines = 10000' 'removed_files = 50' >"$1/guard.toml"
 }
 new_fixture() { # new_fixture: sets FX (a temp repo), FH (its HOME), FT (its TMPDIR), FP (PATH), FG (its guard journal)
   SEQ=$((SEQ + 1))
@@ -1759,8 +1761,8 @@ if old not in text:
 open(path, "w", encoding="utf-8").write(text.replace(old, new, 1))
 PYEOF
 }
-codex_judge() { # a fixture's judge uses its installed Codex, with no dollar cap
-  table_edit $'[judge]\nagent = "claude-code"\nmodel = "claude-sonnet-5-5"\neffort = "high"\ntimeout_s = 1800\nmax_budget_usd = 5.0' $'[judge]\nagent = "codex"\nmodel = "gpt-6.1-sol"\neffort = "high"\ntimeout_s = 1800\nmax_budget_usd = 0.0'
+codex_judge() { # a fixture's judge uses its installed Codex
+  table_edit $'[judge]\nagent = "claude-code"\nmodel = "claude-sonnet-5-5"\neffort = "high"\ntimeout_s = 1800' $'[judge]\nagent = "codex"\nmodel = "gpt-6.1-sol"\neffort = "high"\ntimeout_s = 1800'
 }
 bad_table() { # bad_table <case> <from> <to> <needle>: the edit makes check and start refuse
   local name="$1" from="$2" to="$3" needle="$4"
@@ -2122,8 +2124,8 @@ shift
 exec sh -c "$1"
 EOF
 chmod 755 "$TMP/asking-ssh"
-REVIEWER_BLOCK=$'[reviewer]\nagent = "claude-code"\nmodel = "claude-opus-5-5"\neffort = "xhigh"\ntimeout_s = 1800\nmax_budget_usd = 10.0\n'
-CODEX_REVIEWER=$'[reviewer]\nagent = "codex"\nmodel = "gpt-6.1-sol"\neffort = "xhigh"\ntimeout_s = 1800\nmax_budget_usd = 0.0\n'
+REVIEWER_BLOCK=$'[reviewer]\nagent = "claude-code"\nmodel = "claude-opus-5-5"\neffort = "xhigh"\ntimeout_s = 1800\n'
+CODEX_REVIEWER=$'[reviewer]\nagent = "codex"\nmodel = "gpt-6.1-sol"\neffort = "xhigh"\ntimeout_s = 1800\n'
 REVIEW_TEXT="The review read the diff of docs/d.md against Prompt #2 and found the problems listed here, each with its line."
 DEV_LINE="new line from the developer"
 fid() { "$PY" -I -c 'import hashlib,sys; print(hashlib.sha256("\n".join(sys.argv[1:4]).encode()).hexdigest()[:12])' "$1" "$2" "$3"; }
@@ -2303,8 +2305,22 @@ grep -qF 'readonly_args.overlay' "$SCRIPT_SRC" || grep -qF 'detect-only = ["-s",
 check "00s Codex's detect-only level is its own read-only flag" $?
 [ "$(grep -cF 'overlay = ["-s", "danger-full-access"]' "$TABLE_SRC")" = 2 ] && [ "$(grep -cF 'read-only = ["-s", "danger-full-access"]' "$TABLE_SRC")" = 1 ] && ! grep -qE '^detect-only = .*danger-full-access' "$TABLE_SRC"
 check "00t danger-full-access appears only at the sandboxed levels, for planners and the developer" $?
-grep -qxF 'max_budget_usd = 10.0' "$TABLE_SRC"
-check "00u Claude Code's budget is the approved 10.0" $?
+"$PY" -I -B - "$SCRIPT_SRC" "$TABLE_SRC" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("ar", sys.argv[1])
+ar = importlib.util.module_from_spec(spec); sys.modules["ar"] = ar; spec.loader.exec_module(ar)
+table = ar.parse_table(open(sys.argv[2], "rb").read())
+ok = (
+    "budget_flag" not in ar.AGENT_KEYS
+    and "max_budget_usd" not in ar.AGENT_KEYS
+    and "{usd}" not in ar.REVIEW_PLACEHOLDERS
+    and table.schema in (6, 7)
+    and not hasattr(table.developer, "max_budget_usd")
+    and all(not hasattr(a, "budget_flag") and not hasattr(a, "max_budget_usd") for a in table.agents.values())
+)
+sys.exit(0 if ok else 1)
+PYEOF
+check "00u the runner has no active money-limit keys and reads the real table cleanly" $?
 ! grep -qF 'DETECT_ONLY_ALLOWED' "$SCRIPT_SRC" && grep -qF 'problem = waiver_problem(sid, state, found)' "$SCRIPT_SRC"
 check "00v the shipped script has no detect-only switch: only the human's signed waiver allows it" $?
 ! grep -qE '^[^#]*\bshell=True' "$SCRIPT_SRC"
@@ -2425,9 +2441,9 @@ new_fixture
 ar check
 [ "$RC" -ne 3 ]
 check "01a control: the real table loads in a fixture" $?
-bad_table "01b an unknown top-level key" 'schema = 6' $'schema = 6\nbogus = 1' "unsupported key(s)"
-bad_table "01c schema 4, the 1.40a.1 table" 'schema = 6' 'schema = 4' "schema must be 6"
-bad_table "01d schema as a bool" 'schema = 6' 'schema = true' "schema must be an integer"
+bad_table "01b an unknown top-level key" 'schema = 7' $'schema = 7\nbogus = 1' "unsupported key(s)"
+bad_table "01c schema 4, the 1.40a.1 table" 'schema = 7' 'schema = 4' "schema must be 6 or 7"
+bad_table "01d schema as a bool" 'schema = 7' 'schema = true' "schema must be an integer"
 bad_table "01e an unknown [sandbox] key" 'ro_binds = ["/usr", "/etc"]' $'ro_binds = ["/usr", "/etc"]\nbogus = []' "sandbox has unsupported key(s)"
 bad_table "01f a missing [sandbox] key" 'env_pass = []' '' "sandbox is missing key(s): env_pass"
 bad_table "01g an unknown agent key" 'argv = ["claude",' $'bogus = 1\nargv = ["claude",' "agents.claude-code has unsupported key(s)"
@@ -2445,8 +2461,8 @@ bad_table "01r parser none on an enabled agent" 'output_parser = "codex-jsonl"' 
 bad_table "01s disabled with no reason" $'enabled = true\nendpoint = "openai"' $'enabled = false\nendpoint = "openai"' "needs disabled_reason"
 bad_table "01t a reason while enabled" 'argv = ["claude",' $'disabled_reason = "x"\nargv = ["claude",' "needs disabled_reason"
 bad_table "01u empty readonly_args on an enabled agent" 'overlay = ["--agent", "plan"]' 'overlay = []' "is empty at some level"
-bad_table "01v a budget flag with a budget of 0" 'max_budget_usd = 10.0' 'max_budget_usd = 0.0' "max_budget_usd above 0 exactly with budget_flag"
-bad_table "01w a budget with no flag" 'budget_flag = []' 'budget_flag = ["--x", "{usd}"]' "max_budget_usd above 0 exactly with budget_flag"
+bad_table "01v schema 7 rejects max_budget_usd on an agent" 'argv = ["claude",' $'max_budget_usd = 10.0\nargv = ["claude",' "agents.claude-code has unsupported key(s): 'max_budget_usd'"
+bad_table "01w schema 7 rejects budget_flag on an agent" 'argv = ["claude",' $'budget_flag = ["--max-budget-usd", "{usd}"]\nargv = ["claude",' "agents.claude-code has unsupported key(s): 'budget_flag'"
 bad_table "01x timeout_s as a string" 'timeout_s = 3600' 'timeout_s = "3600"' "timeout_s must be an integer"
 bad_table "01y timeout_s of 0" 'timeout_s = 3600' 'timeout_s = 0' "timeout_s must be from 1"
 bad_table "01z .. in a state path" 'ro = ["~/.config/opencode"]' 'ro = ["~/../etc"]' "must not hold .."
@@ -2465,10 +2481,12 @@ t = tomllib.load(open(sys.argv[1], "rb"))
 want = {"anthropic": 2, "openai": 2, "self-hosted": 1, "google": 1}
 got = {k: v["max_parallel"] for k, v in t["endpoints"].items()}
 wants = {"claude-code": "anthropic", "codex": "openai", "opencode": "self-hosted", "antigravity": "google"}
-reviewer = {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 1800, "max_budget_usd": 10.0}
-sys.exit(0 if got == want and {k: v["endpoint"] for k, v in t["agents"].items()} == wants and t["schema"] == 6 and t["reviewer"] == reviewer else 1)
+reviewer = {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 1800}
+rev = {k: v for k, v in t["reviewer"].items() if k != "max_budget_usd"}
+rev_ok = rev == reviewer and (t["schema"] == 6 or "max_budget_usd" not in t["reviewer"])
+sys.exit(0 if got == want and {k: v["endpoint"] for k, v in t["agents"].items()} == wants and t["schema"] in (6, 7) and rev_ok else 1)
 PYEOF
-check "01ak the real table's endpoints are the approved limits, and it is schema 6 with the approved [reviewer]" $?
+check "01ak the real table's endpoints are the approved limits, and it is schema 6 or 7 with the approved [reviewer]" $?
 cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
 printf 'not [ toml\n' >"$FX/tools/prism/agents.toml"
 ar_prompt "$PROMPT_CANARY" draft --planner claude-code
@@ -2507,7 +2525,7 @@ check "02j a version mismatch warns and does not fail" $?
 rm -f "$conf_c"
 
 drift_ok=1
-for pair in claude-code:--permission-mode claude-code:--permission-prompts claude-code:--output-format claude-code:stream-json claude-code:--verbose claude-code:--resume claude-code:--max-budget-usd claude-code:plan; do
+for pair in claude-code:--permission-mode claude-code:--permission-prompts claude-code:--output-format claude-code:stream-json claude-code:--verbose claude-code:--resume claude-code:plan; do
   a="${pair%%:*}"; w="${pair#*:}"
   set_conf "$a" "HELP_DROP=$w"
   ar check
@@ -2746,8 +2764,8 @@ stop_server
 new_fixture
 codex_judge
 ar check
-[ "$RC" -eq 0 ] && grep -qF 'agents-check: judge codex gpt-6.1-sol/high, caps 1800 s, no dollar cap, login ok' <<<"$OUT"
-check "02ax readiness names the chosen Codex judge and honestly reports no dollar cap" $?
+[ "$RC" -eq 0 ] && grep -qF 'agents-check: judge codex gpt-6.1-sol/high, caps 1800 s, login ok' <<<"$OUT" && ! grep -qF 'dollar cap' <<<"$OUT"
+check "02ax readiness names the chosen Codex judge and its timeout cap with no dollar cap text" $?
 rm "$FH/.npm-global/bin/codex"
 ar check
 [ "$RC" -eq 1 ] && grep -qF 'the judge codex is not installed, so the full cycle refuses before paid planning' <<<"$OUT"
@@ -2781,6 +2799,33 @@ printf 'workflow_mode = "local"\n' >"$FX/tools/prism/project.toml"
 ar check
 [ "$RC" -eq 0 ] && ! grep -qF 'approval key at the upstream ref' <<<"$OUT"
 check "02be local unsigned readiness gives no hosted signing or push-key warning" $?
+
+new_fixture
+"$PY" -I - "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml" "$FX/tools/prism/guard.toml" <<'PYEOF'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text = re.sub(r"^schema = 7$", "schema = 6", text, count=1, flags=re.MULTILINE)
+text = text.replace('argv = ["claude",', 'budget_flag = ["--max-budget-usd", "{usd}"]\nmax_budget_usd = 10.0\nargv = ["claude",', 1)
+text = text.replace('[developer]\n', '[developer]\nmax_budget_usd = 50.0\n', 1)
+text = text.replace('[judge]\n', '[judge]\nmax_budget_usd = 5.0\n', 1)
+text = text.replace('[reviewer]\n', '[reviewer]\nmax_budget_usd = 10.0\n', 1)
+open(sys.argv[2], "w", encoding="utf-8").write(text)
+open(sys.argv[3], "w", encoding="utf-8").write(
+    'schema = 1\n[session]\nusd = 100.0\nspawns = 400\nwall_hours = 72.0\n'
+    '[run]\nusd = 300.0\nitems = 50\ncommits_ahead = 200\nwall_hours = 336.0\n'
+    '[day]\nusd = 300.0\nspawns = 2000\n[assume_usd]\nplanner = 10.0\ndeveloper = 50.0\nreviewer = 10.0\njudge = 5.0\n'
+    '[landing]\nfiles = 400\nadded_lines = 60000\nremoved_lines = 10000\nremoved_files = 50\n'
+)
+PYEOF
+ar check
+chk_rc="$RC" chk_out="$OUT"
+start_planners claude-code
+wait_run
+[ "$chk_rc" -eq 0 ] \
+  && [ "$(grep -cF 'agents-check: agents.toml (schema 6): ignoring retired money keys: budget_flag, max_budget_usd' <<<"$chk_out")" = 1 ] \
+  && [ "$(grep -cF 'agents-check: guard.toml (schema 1): ignoring retired money keys: session.usd, run.usd, day.usd, assume_usd' <<<"$chk_out")" = 1 ] \
+  && [ "$RC" -eq 0 ] && nstatus_is 1 ok && ! grep -qF -- '--max-budget-usd' "$SDIR/planners/1-claude-code/stderr.log"
+check "02bf a schema-6 table and schema-1 policy with money keys present still run unchanged, and agents-check names the ignored keys once" $?
 group_end 02
 
 # --- 03 enforcement level ----------------------------------------------------------
@@ -3134,7 +3179,7 @@ grep -qF 'partial-1' "$PDIR/stdout.jsonl"
 check "07c the partial stream is kept" $?
 [ "$(count_procs "sleep $MARK")" = 0 ]
 check "07d nothing of it is left" $?
-[ "$(sfield caps)" = '{"planners": [{"max_budget_usd": 10.0, "n": 1, "timeout_s": 1}]}' ]
+[ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 1}]}' ]
 check "07e0 the lowered cap is on record" $?
 
 new_fixture
@@ -3669,8 +3714,8 @@ json_eq "16d its usage" "$(pfield tokens)" '{"cache_creation_input_tokens": 44, 
 json_eq "16e its cost and source" "$(pfield cost_usd)$(pfield cost_source)" '0.1234"client-estimate"'
 grep -qxF 'plan text stream-canary-7f3a' "$PDIR/plan.md"
 check "16f its plan text" $?
-grep -qF -- 'stub-argv: -p --output-format stream-json --verbose --permission-mode plan --permission-prompts none --model sonnet --effort low --max-budget-usd 10.0' "$PDIR/stderr.log"
-check "16g its argv: read-only args, then model, effort and the native budget" $?
+grep -qF -- 'stub-argv: -p --output-format stream-json --verbose --permission-mode plan --permission-prompts none --model sonnet --effort low' "$PDIR/stderr.log" && ! grep -qF -- '--max-budget-usd' "$PDIR/stderr.log"
+check "16g its argv: read-only args, then model and effort, with no budget flag" $?
 ar status "$SID"
 ! grep -qF "$STREAM_CANARY" <<<"$OUT"
 check "16h status never prints agent output" $?
@@ -3706,7 +3751,7 @@ verdict_case "16v Claude: garbled lines and no result are crashed" claude-code '
 [ "$(mfield garbled_lines)" = 2 ]
 check "16w garbled lines are counted" $?
 verdict_case "16x Claude: 401 is auth_failed" claude-code 'STREAM=auth' auth_failed
-verdict_case "16y Claude: the budget is over_budget" claude-code 'STREAM=budget' over_budget
+verdict_case "16y Claude: error_max_budget_usd is crashed, never over_budget" claude-code 'STREAM=budget' crashed
 verdict_case "16z Claude: no usage is null" claude-code 'STREAM=nousage' ok
 json_eq "16aa the usage is null, not zero" "$(pfield tokens)$(pfield cost_usd)" 'nullnull'
 verdict_case "16ab Claude: bad usage values" claude-code 'STREAM=badusage' ok
@@ -4024,7 +4069,7 @@ drift_seen() {
   [ "$RC" -eq 1 ]
 }
 unknown_key_refused() {
-  table_edit 'schema = 6' $'schema = 6\nbogus = 1'
+  table_edit 'schema = 7' $'schema = 7\nbogus = 1'
   ar check
   [ "$RC" -eq 3 ]
 }
@@ -4375,38 +4420,47 @@ note_present() {
 }
 agent_limit_queues() {
   # The endpoint's own limit of 2 would queue the third anyway, so lift it here: this
-  # case is about the agent's limit alone.
+  # case is about the agent's limit alone. Timestamp order, not a fixed sleep before
+  # status: under heavy host load a 0.4 s sleep can run before the mutant spawns planner 3.
   table_edit $'[endpoints.anthropic]\nmax_parallel = 2' $'[endpoints.anthropic]\nmax_parallel = 8'
   set_script claude-code <<'EOF' >"$conf_c"
-sleep 1
+T="$HOME/.claude/projects/p1"
+date +%s%N >"$T/start-$ROLE"
+case "$ROLE" in a | b) sleep 5 ;; esac
+date +%s%N >"$T/end-$ROLE"
 EOF
   start_planners claude-code,model=a claude-code,model=b claude-code,model=c
-  sleep 0.4
-  ar status "$SID"
-  local out="$OUT"
-  wait_run
-  grep -qF 'planner 3 claude-code: queued' <<<"$out"
+  wait_run 60
+  local t="$FH/.claude/projects/p1" first
+  [ "$RC" -eq 0 ] && [ -s "$t/end-a" ] && [ -s "$t/end-b" ] && [ -s "$t/start-c" ] || return 1
+  first="$(cat "$t/end-a")"
+  [ "$(cat "$t/end-b")" -lt "$first" ] && first="$(cat "$t/end-b")"
+  [ "$(cat "$t/start-c")" -ge "$first" ]
 }
 endpoint_limit_queues() {
+  # Timestamp order, not a fixed sleep before status: under heavy host load a 0.4 s
+  # sleep can run before the mutant spawns planner 2, leaving it queued on the mutant too.
   table_edit 'endpoint = "openai"' 'endpoint = "anthropic"'
   table_edit $'[endpoints.anthropic]\nmax_parallel = 2' $'[endpoints.anthropic]\nmax_parallel = 1'
   set_script claude-code <<'EOF' >"$conf_c"
-sleep 1
+sleep 5
+date +%s%N >"$HOME/.claude/projects/p1/end"
+EOF
+  set_script codex <<'EOF' >"$conf_x"
+date +%s%N >"$HOME/.codex/sessions/start"
 EOF
   start_planners claude-code codex
-  sleep 0.4
-  ar status "$SID"
-  local out="$OUT"
-  wait_run
-  grep -qF 'planner 2 codex: queued' <<<"$out"
+  wait_run 60
+  [ "$RC" -eq 0 ] && [ -s "$FH/.codex/sessions/start" ] && [ -s "$FH/.claude/projects/p1/end" ] \
+    && [ "$(cat "$FH/.codex/sessions/start")" -ge "$(cat "$FH/.claude/projects/p1/end")" ]
 }
 budget_cannot_rise() {
   ar_prompt "$PROMPT_CANARY" draft --planner claude-code,budget=10.5
-  [ "$RC" -eq 3 ]
+  [ "$RC" -eq 3 ] && grep -qF 'money limits were removed (ADR-0064): omit budget=' <<<"$OUT"
 }
 no_cap_stays_null() {
-  ar_prompt "$PROMPT_CANARY" draft --planner codex,budget=1
-  [ "$RC" -eq 3 ] && grep -qF 'no native cost cap' <<<"$OUT"
+  ar_prompt "$PROMPT_CANARY" draft-prompt2 20260101-000000-abcdef --choose 1 --why w --summary "$TMP/no-s" --artifacts "$TMP/no-a" --commit-message "$TMP/no-m" --budget 10
+  [ "$RC" -eq 3 ] && grep -qF 'money limits were removed (ADR-0064): omit --budget' <<<"$OUT"
 }
 drafted_not_orphaned() {
   draft_planners claude-code
@@ -4448,7 +4502,7 @@ sabotage2 "18ab the prompt not compared" 'if digest != fields["prompt_sha256"] o
 sabotage "18ac HEAD not compared" 'if head != fields["head"]:' 'if False:' head_refused
 sabotage "18ad the tree not compared" 'if tree != fields["tree"]:' 'if False:' tree_refused
 control new_impl_fixture "18ae1 more attempts in Prompt #2's receipt are refused as a changed scope" receipt_scope_refused
-sabotage2 "18ae the planners and caps not compared" 'if "\n".join(gate_scope_lines(gate, state)) != fields["scope"]:' 'if False:' setup_or_hold receipt_scope_refused
+sabotage2 "18ae the planners and caps not compared" 'if "\n".join(gate_scope_lines(gate, state)) != normalize_scope(fields["scope"]):' 'if False:' setup_or_hold receipt_scope_refused
 sabotage "18af the table not compared" 'if table_hash() != fields["table_sha256"]:' 'if False:' table_refused
 sabotage "18ag the enforcement level not compared" 'if problem is None and level != fields["level"]:' 'if False:' level_refused
 sabotage "18ah one start per draft not enforced" 'raise ReceiptRefused("already used: one start per draft. Draft it again")' 'pass' used_refused
@@ -4468,8 +4522,8 @@ sabotage "18at every plan usable" 'planner["usable"] = status == "ok"' 'planner[
 sabotage "18au the headless note dropped" 'prompt = body + carried + HEADLESS_NOTE' 'prompt = body + carried' note_present
 sabotage "18av an agent's max_parallel ignored" 'by_agent >= run.agent.max_parallel' 'False' agent_limit_queues
 sabotage "18aw an endpoint's max_parallel ignored" 'or by_endpoint >= sup.table.endpoints[run.agent.endpoint]' '' endpoint_limit_queues
-sabotage "18ax a budget allowed to rise" 'if budget > agent.max_budget_usd:' 'if False:' budget_cannot_rise
-sabotage "18ay a budget allowed where no native cap exists" 'if not agent.budget_flag:' 'if False:' no_cap_stays_null
+sabotage "18ax --planner budget= refusal dropped" 'if key == "budget":' 'if False:' budget_cannot_rise
+sabotage "18ay draft-prompt2 --budget refusal dropped" 'if flag == "--budget":' 'if False:' no_cap_stays_null
 sabotage "18az an unstarted session read as orphaned" $'    *TERMINAL_PHASES,\n    *UNSTARTED_PHASES,\n' $'    *TERMINAL_PHASES,\n' drafted_not_orphaned
 sabotage "18ba any schema read" 'if state.get("schema") not in READABLE_SCHEMAS:' 'if False:' schema_three_unreadable
 sabotage "18bb overlapping state roots allowed" 'if any(overlap(path, other) for other in roots[two]):' 'if False:' overlap_refused
@@ -4478,13 +4532,13 @@ sabotage "18bd a heading inside a fence counted" 'elif not fenced and line.rstri
 control new_fixture "18be1 a line added to prompt1.md is refused as a changed prompt" prompt_refused
 sabotage "18be the binding's prompt not compared" 'if digest != fields["prompt_sha256"] or digest != state.get("prompt1_sha256"):' 'if False:' setup_or_hold prompt_refused
 control new_fixture "18bf1 another model in state.json is refused as a changed scope" scope_refused
-sabotage "18bf the binding's planners and caps not compared" 'if "\n".join(scope_lines(state)) != fields["scope"]:' 'if False:' setup_or_hold scope_refused
+sabotage "18bf the binding's planners and caps not compared" 'if "\n".join(scope_lines(state)) != normalize_scope(fields["scope"]):' 'if False:' setup_or_hold scope_refused
 group_end 18
 
 # --- 20 draft ----------------------------------------------------------------------
 new_fixture
 printf 'Session 1.37 - A fixture line\n' >"$FX/docs/ROADMAP.md"
-ar_prompt "$PROMPT_CANARY" draft --planner claude-code,model=sonnet,effort=low,timeout=900,budget=2.5 --planner codex,effort=high --task-type feature --roadmap-item 1.37
+ar_prompt "$PROMPT_CANARY" draft --planner claude-code,model=sonnet,effort=low,timeout=900 --planner codex,effort=high --task-type feature --roadmap-item 1.37
 expect_rc "20a draft prints the session" 0 "drafted session"
 use_session "$(sid_of)"
 grep -qxF "tools/prism/agent-run start $SID" <<<"$OUT" && ! grep -qF 'approve' <<<"$OUT"
@@ -4495,8 +4549,8 @@ check "20c the phase and planners are drafted, with no supervisor" $?
 check "20d each planner has its folder; approvals is private and empty" $?
 [ ! -s "$SDIR/planners/1-claude-code/stderr.log" ] && [ ! -s "$SDIR/planners/2-codex/stderr.log" ] && [ ! -e "$FX/.prism/lock" ]
 check "20e nothing ran, and no lock was taken" $?
-[ "$(sfield caps)" = '{"planners": [{"max_budget_usd": 2.5, "n": 1, "timeout_s": 900}, {"max_budget_usd": null, "n": 2, "timeout_s": 1800}]}' ]
-check "20f caps are per planner: lowered as asked, null where no native cap exists" $?
+[ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 900}, {"n": 2, "timeout_s": 1800}]}' ]
+check "20f caps are per planner: timeouts only, no dollar cap" $?
 [ "$(nfield 1 requested)" = '{"effort": "low", "model": "sonnet"}' ] && [ "$(nfield 2 requested)" = '{"effort": "high", "model": null}' ]
 check "20g each planner's request is its own" $?
 [ "$(sfield task_type)" = '"feature"' ] && [ "$(sfield roadmap_item)" = '"1.37"' ] && [ "$(sfield request_sha256)" = null ]
@@ -4509,8 +4563,8 @@ want = [
     "prism-binding 1", f"session {sid}", "gate prompt1", "repo ck", f"head {head}",
     r"tree [0-9a-f]{64}", f"prompt_sha256 {prompt}", r"table_sha256 [0-9a-f]{64}", "level overlay",
     "classification task_type=feature topics=- roadmap_item=1.37 request_sha256=-",
-    "planner 1 agent=claude-code model=sonnet effort=low timeout_s=900 budget_usd=2.5",
-    "planner 2 agent=codex model=- effort=high timeout_s=1800 budget=no-cost-cap",
+    "planner 1 agent=claude-code model=sonnet effort=low timeout_s=900",
+    "planner 2 agent=codex model=- effort=high timeout_s=1800",
     r"drafted_at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "",
 ]
 sys.exit(0 if len(lines) == len(want) and all(re.fullmatch(p, l) for p, l in zip(want, lines)) else 1)
@@ -4554,15 +4608,15 @@ use_session "$(sid_of)"
 [ -d "$SDIR/planners/1-claude-code" ] && [ -d "$SDIR/planners/2-claude-code" ]
 check "20v two planners of one agent get their own folders" $?
 ar_prompt "$PROMPT_CANARY" draft --planner claude-code,budget=10.5
-expect_rc "20w a budget may never rise above the native cap" 3 "may only lower claude-code's max_budget_usd"
+expect_rc "20w budget= on --planner is refused with what to do" 3 "money limits were removed (ADR-0064): omit budget= from --planner"
 ar_prompt "$PROMPT_CANARY" draft --planner claude-code,budget=10.0
-expect_rc "20x a budget at the native cap is allowed" 0 "drafted session"
+expect_rc "20x budget= at any value is refused" 3 "money limits were removed (ADR-0064): omit budget= from --planner"
 ar_prompt "$PROMPT_CANARY" draft --planner codex,budget=1
-expect_rc "20y an agent with no native cap cannot take a budget" 3 "codex has no native cost cap"
+expect_rc "20y budget= on codex is refused with the same guidance" 3 "money limits were removed (ADR-0064): omit budget= from --planner"
 ar_prompt "$PROMPT_CANARY" draft --planner claude-code,budget=0
-expect_rc "20z a budget of 0 is a bad flag" 2 "bad arguments"
+expect_rc "20z budget=0 is refused as removed" 3 "money limits were removed (ADR-0064): omit budget= from --planner"
 ar_prompt "$PROMPT_CANARY" draft --planner claude-code,budget=lots
-expect_rc "20aa a budget that is not a number is a bad flag" 2 "bad arguments"
+expect_rc "20aa budget=lots is refused as removed" 3 "money limits were removed (ADR-0064): omit budget= from --planner"
 # With no human reading Prompt #1, its mandatory texts are refused, not warned (ADR-0029).
 new_fixture
 orchestrator_texts
@@ -4584,14 +4638,14 @@ expect_rc "20ag control: with every text, <repo> written as the repo's name, it 
 ar_prompt "Text a. Text g one. Text h for ck. $(printf 'x%.0s' $(seq 1 9000))" draft --planner claude-code
 expect_rc "20ah the context limit stays a warning: an over-long Prompt #1 still drafts" 0 "WARNING - Prompt #1: all 3 mandatory texts present"
 new_fixture
-start_planners claude-code,budget=2.5
+start_planners claude-code,timeout=900
 wait_run
-grep -qF -- '--max-budget-usd 2.5' "$SDIR/planners/1-claude-code/stderr.log"
-check "20ab a lowered budget reaches the agent's argv" $?
+! grep -qF -- '--max-budget-usd' "$SDIR/planners/1-claude-code/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 900}]}' ]
+check "20ab a lowered timeout is recorded and Claude Code receives no budget flag" $?
 start_planners codex
 wait_run
-! grep -qF -- 'budget' "$SDIR/planners/1-codex/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"max_budget_usd": null, "n": 1, "timeout_s": 1800}]}' ]
-check "20ac an agent with no native cap gets no budget flag, and null on record" $?
+! grep -qF -- 'budget' "$SDIR/planners/1-codex/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 1800}]}' ]
+check "20ac Codex gets no budget flag and only its timeout is on record" $?
 group_end 20
 
 # --- 21 Prompt #1 takes no approval; the approval screen (ADR-0029) ---------------------
@@ -4743,8 +4797,8 @@ big_artifacts
 printf 'Appends one line to docs/d.md, the fixture doc.\nNothing else changes.\nThe third line a summary may have.\n' >"$SUM"
 draft2
 ar_screen
-screen_fits "$OUT" && grep -qxF 'Review ON. To approve with the review OFF type XXXXXX-off' <<<"$OUT" && grep -qF 'Planners: 16 ran, 16 usable: ' <<<"$OUT" && grep -qF 'more, agent-run status' <<<"$OUT" && grep -qF 'more, all listed in Prompt #2' <<<"$OUT" && grep -qF 'Files (256):' <<<"$OUT" && grep -qxF 'Worst case: 3 x 2 x $50.0 developer + 6 x 2 x $10.0 review = $420.0' <<<"$OUT"
-check "21ae 16 planners, 256 long artifacts and a 3-line summary still fit with the code, the review-off line and the worst case (ADR-0045), each list folded to say where the rest is" $?
+screen_fits "$OUT" && grep -qxF 'Review ON. To approve with the review OFF type XXXXXX-off' <<<"$OUT" && grep -qF 'Planners: 16 ran, 16 usable: ' <<<"$OUT" && grep -qF 'more, agent-run status' <<<"$OUT" && grep -qF 'more, all listed in Prompt #2' <<<"$OUT" && grep -qF 'Files (256):' <<<"$OUT" && ! grep -qF 'Worst case:' <<<"$OUT" && ! grep -qF '$' <<<"$OUT"
+check "21ae 16 planners, 256 long artifacts and a 3-line summary still fit with the code and review-off line, and no worst-case dollar line" $?
 new_impl_fixture
 git -C "$FX" checkout -q -b "branch-$(printf 'b%.0s' $(seq 1 100))"
 BRANCH="$(git -C "$FX" symbolic-ref --short HEAD)"
@@ -4881,8 +4935,8 @@ approved_two
 state_edit 's["caps"]["planners"][0]["timeout_s"] = 60'
 expect_refused "22z a timeout changed: changed scope" "changed scope: the planners or caps"
 approved_two
-state_edit 's["caps"]["planners"][0]["max_budget_usd"] = 1.0'
-expect_refused "22aa a budget changed: changed scope" "changed scope: the planners or caps"
+state_edit 's["planners"][0]["requested"]["effort"] = "low"'
+expect_refused "22aa an effort changed: changed scope" "changed scope: the planners or caps"
 approved_two
 table_edit 'timeout_s = 3600' 'timeout_s = 3500'
 expect_refused "22ab agents.toml changed: changed scope" "changed scope: agents.toml"
@@ -4910,6 +4964,50 @@ printf 'cache\n' >"$FX/.ruff_cache/x"
 ar start "$SID"
 expect_rc "22ag a new ignored cache file does not invalidate a binding" 0 "started session"
 wait_run
+
+approved_two
+"$PY" -I - "$SDIR/$BINDING" "$SDIR/state.json" <<'PYEOF'
+import hashlib, json, os, sys
+bp, sp = sys.argv[1:3]
+lines = open(bp, encoding="ascii").read().splitlines()
+out = []
+for line in lines:
+    if line.startswith("planner 1 "):
+        line += " budget_usd=10.0"
+    elif line.startswith("planner 2 "):
+        line += " budget=no-cost-cap"
+    out.append(line)
+data = ("\n".join(out) + "\n").encode("ascii")
+open(bp, "wb").write(data)
+os.chmod(bp, 0o600)
+s = json.load(open(sp))
+s["bindings"]["prompt1"]["file_sha256"] = hashlib.sha256(data).hexdigest()
+json.dump(s, open(sp, "w"))
+PYEOF
+ar start "$SID"
+r22ah_start=$RC
+wait_run
+r22ah_wait=$RC
+new_impl_fixture
+approve2_in_place
+receipt2_edit ' attempts=3' ' budget_usd=50.0 attempts=3'
+rehash2
+(cd "$FX" && env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/armod.py" "$SCRIPT_UNDER" '
+st = ar.read_state(args[0])
+f1 = ar.verify_receipt(args[0], "prompt2", st)
+ok = f1["gate"] == "prompt2"
+' "$SID" >/dev/null 2>&1 </dev/null)
+r22ah_vr1=$?
+receipt2_edit ' budget_usd=50.0' ' budget=no-cost-cap'
+rehash2
+(cd "$FX" && env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/armod.py" "$SCRIPT_UNDER" '
+st = ar.read_state(args[0])
+f2 = ar.verify_receipt(args[0], "prompt2", st)
+ok = f2["gate"] == "prompt2"
+' "$SID" >/dev/null 2>&1 </dev/null)
+r22ah_vr2=$?
+[ "$r22ah_start" -eq 0 ] && [ "$r22ah_wait" -eq 0 ] && [ "$r22ah_vr1" -eq 0 ] && [ "$r22ah_vr2" -eq 0 ]
+check "22ah pre-1.03 bindings and Prompt #2 receipts with budget_usd= or budget=no-cost-cap pass verify_binding (start) and verify_receipt without a false changed-scope error" $?
 group_end 22
 
 # --- 23 parallel planners ----------------------------------------------------------
@@ -5699,9 +5797,9 @@ bad_table "29e a disabled developer" 'agent = "claude-code"' 'agent = "antigravi
 bad_table "29f a model outside the set" 'model = "claude-opus-5-5"' 'model = "a b"' "developer.model has characters"
 bad_table "29g an effort outside the set" 'effort = "xhigh"' 'effort = "x;y"' "developer.effort has characters"
 bad_table "29h a timeout of 0" 'timeout_s = 14400' 'timeout_s = 0' "developer.timeout_s must be from 1"
-bad_table "29i a budget of 0 on an agent with a native cap" 'max_budget_usd = 50.0' 'max_budget_usd = 0.0' "must be above 0 exactly"
-bad_table "29j a budget as an integer" 'max_budget_usd = 50.0' 'max_budget_usd = 50' "must be a float"
-bad_table "29k a budget on an agent with no native cap" 'agent = "claude-code"' 'agent = "codex"' "must be above 0 exactly"
+bad_table "29i schema 7 rejects max_budget_usd in [developer]" 'timeout_s = 14400' $'timeout_s = 14400\nmax_budget_usd = 50.0' "developer has unsupported key(s): 'max_budget_usd'"
+bad_table "29j schema 7 rejects max_budget_usd in [judge]" $'[judge]\nagent = "claude-code"' $'[judge]\nmax_budget_usd = 5.0\nagent = "claude-code"' "judge has unsupported key(s): 'max_budget_usd'"
+bad_table "29k schema 7 rejects max_budget_usd in [reviewer]" $'[reviewer]\nagent = "claude-code"' $'[reviewer]\nmax_budget_usd = 10.0\nagent = "claude-code"' "reviewer has unsupported key(s): 'max_budget_usd'"
 bad_table "29l implement_args with no detect-only" $'overlay = ["--agent", "build"]\ndetect-only = ["--agent", "build"]' 'overlay = ["--agent", "build"]' "implement_args is missing key(s): detect-only"
 bad_table "29m implement_args has no read-only level" 'overlay = ["--agent", "build"]' $'overlay = ["--agent", "build"]\nread-only = ["--agent", "build"]' "implement_args has unsupported key(s)"
 bad_table "29n empty implement_args on an enabled agent" 'overlay = ["--agent", "build"]' 'overlay = []' "implement_args is empty at some level"
@@ -5730,16 +5828,21 @@ developer_choice() {
 import re, sys, tomllib
 table = tomllib.load(open(sys.argv[1], "rb"))
 ids = tomllib.load(open(sys.argv[2], "rb"))
+schema = table.get("schema")
+if schema not in (6, 7):
+    sys.exit(1)
 d = table["developer"]
+budget_ok = ("max_budget_usd" not in d) if schema == 7 else ("max_budget_usd" not in d or (type(d["max_budget_usd"]) is float and d["max_budget_usd"] >= 0))
 if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
-    want = {"agent": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 0.0, "max_attempts": 5}
-    sys.exit(0 if d == want else 1)
+    want = {"agent": "antigravity", "model": "gemini-4-neon-xhigh", "effort": "xhigh", "timeout_s": 14400, "max_attempts": 5}
+    got = {k: v for k, v in d.items() if k != "max_budget_usd"}
+    sys.exit(0 if got == want and budget_ok else 1)
 agent = table.get("agents", {}).get(d.get("agent"), {})
 attempts = d.get("max_attempts", 3)
 efforts = agent.get("efforts", [])
 effort_ok = (d.get("effort") in efforts) if efforts else (isinstance(d.get("effort"), str) and bool(re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,128}", d["effort"])))
-budget_ok = type(d.get("max_budget_usd")) is float and d["max_budget_usd"] >= 0 and (bool(agent.get("budget_flag")) == (d["max_budget_usd"] > 0))
-ok = agent.get("enabled") is True and set(d) - {"max_attempts"} == {"agent", "model", "effort", "timeout_s", "max_budget_usd"} and d["model"] in agent.get("models", [])
+opt = {"max_attempts"} | ({"max_budget_usd"} if schema == 6 else set())
+ok = agent.get("enabled") is True and set(d) - opt == {"agent", "model", "effort", "timeout_s"} and d["model"] in agent.get("models", [])
 ok = ok and type(attempts) is int and 1 <= attempts <= 5
 ok = ok and effort_ok and type(d.get("timeout_s")) is int and 0 < d["timeout_s"] <= 14400 and budget_ok
 sys.exit(0 if ok else 1)
@@ -5749,19 +5852,18 @@ developer_choice "$TABLE_SRC" "$ROOT/tools/prism/project.toml"
 check "29y the real table's developer is the human's choice" $?
 # 29ag: a copy whose make init chose another developer and reviewer: its fixture table is
 # still the template's in both, and 29y takes its choice while the template's would not.
-# The copy's choice is Claude Code at another effort and cap, whatever this table names.
+# The copy's choice is Claude Code at another effort, whatever this table names.
 DC="$TMP/developer-choice"
 mkdir -p "$DC"
 "$PY" -I - "$TABLE_SRC" "$DC/copy.toml" <<'PYEOF'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
-for section, effort, budget in (("developer", "high", "25.0"), ("reviewer", "medium", "5.0")):
+for section, effort in (("developer", "high"), ("reviewer", "medium")):
     before, sep, rest = text.partition(f"\n[{section}]\n")
     body, nxt, tail = rest.partition("\n[")
     body = re.sub(r'^agent = .*$', 'agent = "claude-code"', body, count=1, flags=re.MULTILINE)
     body = re.sub(r'^model = .*$', 'model = "claude-opus-5-5"', body, count=1, flags=re.MULTILINE)
     body = re.sub(r'^effort = .*$', f'effort = "{effort}"', body, count=1, flags=re.MULTILINE)
-    body = re.sub(r'^max_budget_usd = .*$', f'max_budget_usd = {budget}', body, count=1, flags=re.MULTILINE)
     text = before + sep + body + nxt + tail
 open(sys.argv[2], "w", encoding="utf-8").write(text)
 PYEOF
@@ -5836,7 +5938,7 @@ cmp -s "$MSG" "$SDIR/implementation/commit-message.txt" && [ "$(ifield commit_me
 check "30e the message is stored and hashed" $?
 [ "$(sfield choice)" = '{"agent": "claude-code", "override": false, "plan_sha256": '"$(nfield 1 plan_sha256)"', "planner": 1, "status": "ok", "summary": ["Appends one line to docs/d.md, the fixture doc.", "Nothing else changes."], "why": "the deepest plan"}' ]
 check "30f the choice is recorded with its plan's hash and the summary the screen shows" $?
-[ "$(ifield artifacts)" = '["docs/d.md"]' ] && [ "$(ifield developer)" = '{"agent": "claude-code", "effort": "xhigh", "max_attempts": 3, "max_budget_usd": 50.0, "model": "claude-opus-5-5", "timeout_s": 14400, "version": "'"$CLAUDE_STUB_VERSION"'"}' ]
+[ "$(ifield artifacts)" = '["docs/d.md"]' ] && [ "$(ifield developer)" = '{"agent": "claude-code", "effort": "xhigh", "max_attempts": 3, "model": "claude-opus-5-5", "timeout_s": 14400, "version": "'"$CLAUDE_STUB_VERSION"'"}' ]
 check "30g the artifacts and the developer are recorded" $?
 [ ! -e "$(idir 1)" ] && lock_is_free
 check "30h it ran nothing and holds no lock" $?
@@ -5904,10 +6006,10 @@ printf 'Session 9.99: A change\n' >"$MSG"
 draft2 --timeout 20000
 expect_rc "30ar a timeout above the developer's cap" 3 "may only lower the developer's timeout_s"
 draft2 --budget 99
-expect_rc "30as a budget above the developer's cap" 3 "may only lower the developer's max_budget_usd"
-draft2 --timeout 900 --budget 2.5
-[ "$RC" -eq 0 ] && [ "$(ifield developer)" = '{"agent": "claude-code", "effort": "xhigh", "max_attempts": 3, "max_budget_usd": 2.5, "model": "claude-opus-5-5", "timeout_s": 900, "version": "'"$CLAUDE_STUB_VERSION"'"}' ]
-check "30at both may be lowered" $?
+expect_rc "30as --budget on draft-prompt2 is refused with what to do" 3 "money limits were removed (ADR-0064): omit --budget"
+draft2 --timeout 900
+[ "$RC" -eq 0 ] && [ "$(ifield developer)" = '{"agent": "claude-code", "effort": "xhigh", "max_attempts": 3, "model": "claude-opus-5-5", "timeout_s": 900, "version": "'"$CLAUDE_STUB_VERSION"'"}' ]
+check "30at timeout may be lowered, and no max_budget_usd is recorded" $?
 printf 'a comparison\n' >"$TMP/cmp"
 draft2 --comparison "$TMP/cmp"
 [ "$RC" -eq 0 ] && cmp -s "$TMP/cmp" "$SDIR/comparison.md" && [ "$(sfield comparison_sha256)" = "\"$(sha256sum <"$TMP/cmp" | cut -d' ' -f1)\"" ]
@@ -5978,8 +6080,8 @@ expect_rc "31e the right code approves" 0 "approved session $SID gate prompt2"
 SHOWN="$OUT"
 grep -qF 'implement' <<<"$SHOWN" && phase_is prompt2_approved
 check "31f the phase moves, and it names the next command" $?
-grep -qxF 'Developer: claude-code claude-opus-5-5 xhigh, 14400 s, $50.0 each, 3 attempts' <<<"$SHOWN"
-check "31g it shows the developer and its caps, per attempt" $?
+grep -qxF 'Developer: claude-code claude-opus-5-5 xhigh, 14400 s, 3 attempts' <<<"$SHOWN" && ! grep -qF '$' <<<"$SHOWN"
+check "31g it shows the developer and its timeout and attempt caps, with no dollar text" $?
 grep -qxF "HEAD $(git -C "$FX" rev-parse HEAD | cut -c1-12) on $BRANCH, clean, sandbox overlay" <<<"$SHOWN"
 check "31h it shows HEAD, the branch, a clean tree and the sandbox" $?
 grep -qxF 'Chosen: plan 1, ok, claude-code default default' <<<"$SHOWN"
@@ -6006,7 +6108,7 @@ want = [
     r"nonce [0-9a-f]{32}", r"screen_sha256 [0-9a-f]{64}", "comparison_sha256 -",
     r"prompt1_binding_sha256 [0-9a-f]{64}", "review on", "approved_by human",
     r"chosen planner=1 agent=claude-code plan_sha256=[0-9a-f]{64} status=ok override=no",
-    rf"developer agent=claude-code version={re.escape(version)} model=claude-opus-5-5 effort=xhigh timeout_s=14400 budget_usd=50\.0 attempts=3 slot_factor=2",
+    rf"developer agent=claude-code version={re.escape(version)} model=claude-opus-5-5 effort=xhigh timeout_s=14400 attempts=3 slot_factor=2",
     "author fixture <fixture@example.invalid>",
     r"commit_message_sha256 [0-9a-f]{64}",
     "waiver_sha256 -",
@@ -6759,15 +6861,14 @@ grep -qF '## Left in the worktree' "$SDIR/report.md" && grep -qF 'rm -- src/pkg/
 check "36h report.md says so, and how to undo it" $?
 grep -qF 'stub-argv: -p --resume 11111111-2222-3333-4444-555555555555 ' "$(idir 2)/stderr.log" && grep -qF -- '--permission-mode bypassPermissions' "$(idir 2)/stderr.log"
 check "36i Claude Code resumes its own session, with its implement flags" $?
-! grep -qF -- '--resume' "$(idir 1)/stderr.log" && grep -qF 'stub-argv: -p --output-format stream-json --verbose --permission-mode bypassPermissions --permission-prompts none --model claude-opus-5-5 --effort xhigh --max-budget-usd 50.0' "$(idir 1)/stderr.log"
-check "36j the first attempt is a fresh session of exactly the approved identity" $?
+! grep -qF -- '--resume' "$(idir 1)/stderr.log" && grep -qF 'stub-argv: -p --output-format stream-json --verbose --permission-mode bypassPermissions --permission-prompts none --model claude-opus-5-5 --effort xhigh' "$(idir 1)/stderr.log" && ! grep -qF -- '--max-budget-usd' "$(idir 1)/stderr.log"
+check "36j the first attempt is a fresh session of exactly the approved identity, with no budget flag" $?
 grep -qF "stub-stdin-sha256: $(sha256sum <"$(idir 2)/prompt.md" | cut -d' ' -f1)" "$(idir 2)/stderr.log"
 check "36k the feedback reaches it on stdin, byte for byte" $?
 grep -qF '"--overlay"' "$(idir 1)/argv.json" && grep -qF '"--overlay"' "$(idir 2)/argv.json" && grep -qF '"--overlay"' "$(idir 3)/argv.json" && [ "$(grep -hF -A1 '"--overlay",' "$(idir 1)/argv.json" "$(idir 2)/argv.json" "$(idir 3)/argv.json" | grep -c -- '-claude-code/upper"')" = 3 ]
 check "36l every attempt gets its own overlay of the checkout" $?
-developer_is() { # developer_is <agent> <budget>: this fixture's [developer]
+developer_is() { # developer_is <agent> [unused]: this fixture's [developer]
   table_edit 'agent = "claude-code"' "agent = \"$1\""
-  table_edit 'max_budget_usd = 50.0' "max_budget_usd = $2"
   git -C "$FX" add -A
   git -C "$FX" commit -q --no-verify -m developer
   git -C "$FX" push -q origin "$BRANCH"
@@ -6903,7 +7004,7 @@ EOF
   fi
 }
 stop_case "36aa a crash on the retry stops the loop" 'EXIT_CODE=7' crashed
-stop_case "36ab so does a reported budget" 'STREAM=budget' over_budget
+stop_case "36ab so does error_max_budget_usd, as crashed rather than over_budget" 'STREAM=budget' crashed
 stop_case "36ac so does a login failure after a change (ADR-0038)" 'echo again >>src/pkg/a.py; STREAM=auth' auth_failed
 stop_case "36ad so does a timeout" 'sleep 30' timed_out --timeout 3
 stop_case "36ae so does changing nothing new" ':' no_changes
@@ -7799,12 +7900,13 @@ module_fixture() {
   : >"$1/docs/adr/fx-0001-omega-module.md"
 }
 HOOK_MODULE=""
-new_real_fixture() { # new_real_fixture: FX, FH, FT, FP as new_fixture sets them, on a clone of HEAD
+new_real_fixture() { # new_real_fixture: FX, FH, FT, FG, FP as new_fixture sets them, on a clone of HEAD
   local f tool
   SEQ=$((SEQ + 1))
   FX="$TMP/f$SEQ/$(basename "$ROOT")"
   FH="$TMP/f$SEQ/home"
   FT="$TMP/f$SEQ/tmp"
+  FG="$TMP/f$SEQ/guard"
   mkdir -p "$FT"
   git clone -q --no-hardlinks "$ROOT" "$FX"
   # The clone's module, so the real worktree is read through git alone, as the clone is.
@@ -7837,14 +7939,20 @@ new_real_fixture() { # new_real_fixture: FX, FH, FT, FP as new_fixture sets them
   # Every self-test a stub that passes, so only the hook and the gates are real.
   # [developer] is the template's Claude Code, whose stub the cases run, whatever agent
   # the human chose there (ADR-0048), as fixture_table does for the other fixtures.
-  "$PY" -I - "$FX/tools/prism/agents.toml" "$FX/tools/prism/project.toml" <<'PYEOF'
+  "$PY" -I - "$FX/tools/prism/agents.toml" "$FX/tools/prism/project.toml" "${RUNTAG:-}" <<'PYEOF'
 import re, sys, tomllib
-path, proj = sys.argv[1:3]
+path, proj, tag = sys.argv[1:4]
 text = open(path, encoding="utf-8").read()
+if tag:
+    for name in ("opencode", "codex"):
+        old = f'process_names = ["{name}"]'
+        if text.count(old) != 1:
+            raise SystemExit(f"agents.toml: want exactly one {old}")
+        text = text.replace(old, f'process_names = ["{name}-{tag}"]')
 sections = (
-    ("developer", (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("max_budget_usd", "50.0"))),
-    ("judge", (("agent", '"claude-code"'), ("model", '"claude-sonnet-5-5"'), ("effort", '"high"'), ("timeout_s", "1800"), ("max_budget_usd", "5.0"))),
-    ("reviewer", (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"), ("max_budget_usd", "10.0"))),
+    ("developer", (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'))),
+    ("judge", (("agent", '"claude-code"'), ("model", '"claude-sonnet-5-5"'), ("effort", '"high"'), ("timeout_s", "1800"))),
+    ("reviewer", (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("timeout_s", "1800"))),
 )
 for section, pairs in sections:
     mark = f"\n[{section}]\n"
@@ -7924,15 +8032,26 @@ grep -qF 'cs: OK' "$(idir 1)/commit.log" && ! grep -qF 'Failed to create tempora
 check "42b the hook ran in the gate profile, with cs green and no cache error" $?
 [ -n "$CACHE_BEFORE" ] && [ "$(cache_snap)" = "$CACHE_BEFORE" ]
 check "42c the stale cache is the same after the commit and the gates: nothing read-write reached it" $?
-[ "$(gfield 'g["verify"]["status"]')" = '"green"' ] && [ "$(gfield 'g["verify"]["profile"]')" = '"gate"' ]
-check "42d make verify after the commit, in the gate profile over the same cache, is green too" $?
+if [ "$(gfield 'g["verify"]["status"]')" = '"green"' ] && [ "$(gfield 'g["verify"]["profile"]')" = '"gate"' ]; then
+  pass "42d make verify after the commit, in the gate profile over the same cache, is green too"
+else
+  fail "42d make verify after the commit, in the gate profile over the same cache, is green too"
+  printf '        verify=%s impl=%s detail=%s\n' "$(gfield 'g.get("verify")')" "$(ifield status)" "$(ifield detail)"
+  [ -f "$SDIR/gates/verify.log" ] && tail -n 15 "$SDIR/gates/verify.log" | sed 's/^/        /'
+fi
 new_real_fixture
 sed -i 's/ --no-cache / /' "$FX/Makefile"
 git -C "$FX" commit -q --no-verify -am 'sabotage: ruff may use its cache'
 CACHE_BEFORE="$(cache_snap)"
 real_hook_cycle
-grep -qF 'Failed to create temporary file' "$(idir 1)/commit.log" && grep -qF 'cs: FAIL' "$(idir 1)/commit.log" && impl_status_is red_gate && [ "$(git -C "$FX" log -1 --format=%s)" = 'sabotage: ruff may use its cache' ]
-check "42e sabotage: without --no-cache the same commit is refused with Session 1.40a's lines" $?
+if [ -f "$(idir 1)/commit.log" ] && grep -qF 'Failed to create temporary file' "$(idir 1)/commit.log" && grep -qF 'cs: FAIL' "$(idir 1)/commit.log" && impl_status_is red_gate && [ "$(git -C "$FX" log -1 --format=%s)" = 'sabotage: ruff may use its cache' ]; then
+  pass "42e sabotage: without --no-cache the same commit is refused with Session 1.40a's lines"
+else
+  fail "42e sabotage: without --no-cache the same commit is refused with Session 1.40a's lines"
+  printf '        phase=%s impl=%s detail=%s preflight=%s head=%s\n' "$(sfield phase)" "$(ifield status)" "$(ifield detail)" "$(gfield 'g.get("preflight")')" "$(git -C "$FX" log -1 --format=%s)"
+  [ -f "$SDIR/gates/preflight.log" ] && tail -n 15 "$SDIR/gates/preflight.log" | sed 's/^/        /'
+  [ -f "$(idir 1)/commit.log" ] && tail -n 15 "$(idir 1)/commit.log" | sed 's/^/        /'
+fi
 MO="$TMP/module-of"
 module_fixture "$MO/copy" Fixcopy
 module_fixture "$MO/template" Fixtpl
@@ -8073,8 +8192,8 @@ check "44c the letter map stays in the session, and the scores are keyed by plan
 import json, sys
 argv = json.load(open(sys.argv[1]))
 text = " ".join(argv)
-want = ["--model", "claude-sonnet-5-5", "--effort", "high", "--max-budget-usd", "5.0"]
-ok = any(argv[i:i + len(want)] == want for i in range(len(argv))) and sys.argv[2] not in text and "--unshare-pid" in argv
+want = ["--model", "claude-sonnet-5-5", "--effort", "high"]
+ok = any(argv[i:i + len(want)] == want for i in range(len(argv))) and "--max-budget-usd" not in argv and sys.argv[2] not in text and "--unshare-pid" in argv
 sys.exit(0 if ok else 1)
 PYEOF
 check "44d its argv is the fixed [judge], sandboxed, and never names the checkout" $?
@@ -8124,8 +8243,8 @@ check "44j a failed judge never blocks the close: the line says why, with no sco
 new_impl_fixture
 good_cycle
 judge_run "$(judge_answer)" budget
-[ "$(jfield 'j["outcome"]')" = '"over_budget"' ] && [ "$(jfield 'j.get("scores")')" = null ]
-check "44k the cost cap is enforced" $?
+[ "$(jfield 'j["outcome"]')" = '"failed"' ] && [ "$(jfield 'j.get("scores")')" = null ]
+check "44k an error_max_budget_usd judge stream ends as failed, never over_budget" $?
 new_impl_fixture
 good_cycle
 table_edit $'effort = "high"\ntimeout_s = 1800' $'effort = "high"\ntimeout_s = 2'
@@ -8147,22 +8266,25 @@ judge_choice() { # judge_choice <table> <project.toml>: pinned in template, tabl
 import re, sys, tomllib
 t = tomllib.load(open(sys.argv[1], "rb"))
 ids = tomllib.load(open(sys.argv[2], "rb"))
-if t.get("schema") != 6:
+schema = t.get("schema")
+if schema not in (6, 7):
     sys.exit(1)
 j = t.get("judge", {})
+budget_ok = ("max_budget_usd" not in j) if schema == 7 else ("max_budget_usd" not in j or (type(j["max_budget_usd"]) is float and j["max_budget_usd"] >= 0))
 if str(ids.get("repo", "")) in str(ids.get("inherited_names", "")).split():
-    want = {"agent": "claude-code", "model": "claude-sonnet-5-5", "effort": "high", "timeout_s": 1800, "max_budget_usd": 5.0}
+    want = {"agent": "claude-code", "model": "claude-sonnet-5-5", "effort": "high", "timeout_s": 1800}
+    got = {k: v for k, v in j.items() if k != "max_budget_usd"}
     paths = t.get("agents", {}).get("claude-code", {}).get("transcript_paths", [])
-    sys.exit(0 if j == want and "~/.claude/projects" in paths and "~/.claude/plans" in paths else 1)
+    sys.exit(0 if got == want and budget_ok and "~/.claude/projects" in paths and "~/.claude/plans" in paths else 1)
 agent = t.get("agents", {}).get(j.get("agent"), {})
 efforts = agent.get("efforts", [])
 effort_ok = (j.get("effort") in efforts) if efforts else (isinstance(j.get("effort"), str) and bool(re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,128}", j["effort"])))
-budget_ok = type(j.get("max_budget_usd")) is float and j["max_budget_usd"] >= 0 and (bool(agent.get("budget_flag")) == (j["max_budget_usd"] > 0))
 paths = agent.get("transcript_paths", [])
 claude_paths = True if j.get("agent") != "claude-code" else ("~/.claude/projects" in paths and "~/.claude/plans" in paths)
+opt = {"max_budget_usd"} if schema == 6 else set()
 ok = (
     agent.get("enabled") is True
-    and set(j) == {"agent", "model", "effort", "timeout_s", "max_budget_usd"}
+    and set(j) - opt == {"agent", "model", "effort", "timeout_s"}
     and j["model"] in agent.get("models", [])
     and effort_ok
     and type(j.get("timeout_s")) is int and 0 < j["timeout_s"] <= 14400
@@ -8174,7 +8296,7 @@ sys.exit(0 if ok else 1)
 PYEOF
 }
 judge_choice "$TABLE_SRC" "$ROOT/tools/prism/project.toml"
-check "44o [judge] is pinned in the template (claude-code, claude-sonnet-5-5, high, 1800 s, \$5) and valid against the table in a copy; transcripts masked" $?
+check "44o [judge] is pinned in the template (claude-code, claude-sonnet-5-5, high, 1800 s) and valid against the table in a copy; transcripts masked" $?
 new_impl_fixture
 good_cycle
 base_fp="$FP"
@@ -8192,21 +8314,21 @@ JC="$TMP/judge-choice"
 mkdir -p "$JC"
 printf 'repo = "Jccopy"\ninherited_names = "Jctpl"\n' >"$JC/copy-project.toml"
 printf 'repo = "Jctpl"\ninherited_names = "Jctpl"\n' >"$JC/template-project.toml"
-set_section_toml() { # set_section_toml <src> <dst> <section> <agent> <model> <effort> <budget>
-  "$PY" -I - "$1" "$2" "$3" "$4" "$5" "$6" "$7" <<'PYEOF'
+set_section_toml() { # set_section_toml <src> <dst> <section> <agent> <model> <effort> [unused]
+  "$PY" -I - "$1" "$2" "$3" "$4" "$5" "$6" <<'PYEOF'
 import re, sys
-src, dst, sec, agent, model, effort, budget = sys.argv[1:8]
+src, dst, sec, agent, model, effort = sys.argv[1:7]
 text = open(src, encoding="utf-8").read()
 before, sep, rest = text.partition(f"\n[{sec}]\n")
 body, nxt, tail = rest.partition("\n[")
-for key, val in (("agent", f'"{agent}"'), ("model", f'"{model}"'), ("effort", f'"{effort}"'), ("max_budget_usd", budget)):
+for key, val in (("agent", f'"{agent}"'), ("model", f'"{model}"'), ("effort", f'"{effort}"')):
     body = re.sub(rf"^{key} = .*$", lambda _: f"{key} = {val}", body, count=1, flags=re.MULTILINE)
 open(dst, "w", encoding="utf-8").write(before + sep + body + nxt + tail)
 PYEOF
 }
-set_section_toml "$TABLE_SRC" "$JC/judge-agy.toml" judge antigravity gemini-4-neon-xhigh xhigh 0.0
-set_section_toml "$TABLE_SRC" "$JC/judge-claude.toml" judge claude-code claude-opus-5-5 xhigh 5.0
-set_section_toml "$TABLE_SRC" "$JC/judge-codex.toml" judge codex gpt-6.1-sol high 0.0
+set_section_toml "$TABLE_SRC" "$JC/judge-agy.toml" judge antigravity gemini-4-neon-xhigh xhigh
+set_section_toml "$TABLE_SRC" "$JC/judge-claude.toml" judge claude-code claude-opus-5-5 xhigh
+set_section_toml "$TABLE_SRC" "$JC/judge-codex.toml" judge codex gpt-6.1-sol high
 jc_fix_ok=0
 for tf in "$JC/judge-agy.toml" "$JC/judge-claude.toml" "$JC/judge-codex.toml"; do
   fixture_table "$tf" "$JC/fx.toml"
@@ -8217,16 +8339,16 @@ sys.exit(0 if mine["judge"] == real["judge"] else 1)
 PYEOF
 done
 check "44t fixture_table resets a copy's [judge] (antigravity, claude-code, codex) back to template values" $jc_fix_ok
-set_section_toml "$TABLE_SRC" "$JC/judge-disabled.toml" judge opencode opencode/gpt-5 high 0.0
-set_section_toml "$TABLE_SRC" "$JC/judge-bad-budget.toml" judge codex gpt-6.1-sol high 5.0
-set_section_toml "$TABLE_SRC" "$JC/judge-bad-effort.toml" judge antigravity gemini-4-neon-xhigh "x;y" 0.0
+set_section_toml "$TABLE_SRC" "$JC/judge-disabled.toml" judge opencode opencode/gpt-5 high
+set_section_toml "$TABLE_SRC" "$JC/judge-bad-model.toml" judge codex not-a-codex-model high
+set_section_toml "$TABLE_SRC" "$JC/judge-bad-effort.toml" judge antigravity gemini-4-neon-xhigh "x;y"
 judge_choice "$JC/judge-agy.toml" "$JC/copy-project.toml" \
   && judge_choice "$JC/judge-claude.toml" "$JC/copy-project.toml" \
   && judge_choice "$JC/judge-codex.toml" "$JC/copy-project.toml" \
   && ! judge_choice "$JC/judge-disabled.toml" "$JC/copy-project.toml" \
-  && ! judge_choice "$JC/judge-bad-budget.toml" "$JC/copy-project.toml" \
+  && ! judge_choice "$JC/judge-bad-model.toml" "$JC/copy-project.toml" \
   && ! judge_choice "$JC/judge-bad-effort.toml" "$JC/copy-project.toml"
-check "44u judge_choice accepts antigravity/claude-code/codex in a copy and rejects disabled, budget-mismatched or bad-effort judges" $?
+check "44u judge_choice accepts antigravity/claude-code/codex in a copy and rejects disabled, unknown-model or bad-effort judges" $?
 ! judge_choice "$JC/judge-agy.toml" "$JC/template-project.toml" && ! judge_choice "$JC/judge-codex.toml" "$JC/template-project.toml"
 check "44v judge_choice still rejects a modified [judge] when project.toml is the template" $?
 set_section_toml "$TABLE_SRC" "$JC/dev-agy.toml" developer antigravity gemini-4-neon-xhigh xhigh 0.0
@@ -8260,13 +8382,13 @@ env -i "$PY" -I - "$SDIR/close/roadmap-change.txt" <<'PYEOF'
 import hashlib, sys, time
 t = time.localtime()
 old = "Session 9.99 - A change"
-want = "prism-roadmap-change 1\nreplace 3 %s\n+Session 9.99 - Completed %d/%d/%d - A change\nend\n" % (hashlib.sha256(old.encode()).hexdigest(), t.tm_mon, t.tm_mday, t.tm_year)
+want = "prism-roadmap-change 1\nreplace 3 %s\n+Session 9.99 - Completed by LLM %d/%d/%d - A change\nend\n" % (hashlib.sha256(old.encode()).hexdigest(), t.tm_mon, t.tm_mday, t.tm_year)
 sys.exit(0 if open(sys.argv[1]).read() == want else 1)
 PYEOF
 [ "$?" -eq 0 ] && [ "$RC" -eq 0 ]
-check "45b --roadmap-stamp writes one replace, Completed M/D/YYYY with no zero padding" $?
+check "45b --roadmap-stamp writes one replace, Completed by LLM M/D/YYYY with no zero padding" $?
 ar close-draft "$SID" --roadmap-stamp 9.99a
-[ "$RC" -eq 0 ] && grep -qE '^replace 4 [0-9a-f]{64}$' "$SDIR/close/roadmap-change.txt" && grep -qE '^\+Session 9\.99a - Completed [0-9]+/[0-9]+/[0-9]{4} - Another$' "$SDIR/close/roadmap-change.txt"
+[ "$RC" -eq 0 ] && grep -qE '^replace 4 [0-9a-f]{64}$' "$SDIR/close/roadmap-change.txt" && grep -qE '^\+Session 9\.99a - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Another$' "$SDIR/close/roadmap-change.txt"
 check "45c 9.99a stamps its own line, never 9.99a.1's" $?
 ar close-draft "$SID" --roadmap-stamp 9.95
 expect_rc "45d an item with no line is refused" 3 "has 0 lines"
@@ -8308,7 +8430,7 @@ bare, branch = sys.argv[1:3]
 new = subprocess.run(["git", "--git-dir", bare, "show", f"{branch}:docs/ROADMAP.md"], capture_output=True, check=True).stdout.split(b"\n")
 old = subprocess.run(["git", "--git-dir", bare, "show", f"{branch}^^:docs/ROADMAP.md"], capture_output=True, check=True).stdout.split(b"\n")
 changed = [i for i in range(len(old)) if old[i] != new[i]]
-sys.exit(0 if changed == [2] and new[2].startswith(b"Session 9.99 - Completed ") and new[2].endswith(b" - A change") else 1)
+sys.exit(0 if changed == [2] and new[2].startswith(b"Session 9.99 - Completed by LLM ") and new[2].endswith(b" - A change") else 1)
 PYEOF
 check "45n the pushed bookkeeping commit stamps exactly that line" $?
 roadmap_fixture
@@ -8326,6 +8448,159 @@ ar_prompt "$PROMPT_TWO" draft-prompt2 "$SID" --choose 1 --why "$(printf 'w%.0s' 
 expect_rc "45p a why over 400 characters is a bad flag" 2 "bad arguments"
 ar_prompt "$PROMPT_TWO" draft-prompt2 "$SID" --choose 1 --why "$(printf 'caf\303\251')" --summary "$SUM" --artifacts "$ART" --commit-message "$MSG"
 expect_rc "45q and so is one that is not printable ascii" 2 "bad arguments"
+
+roadmap_fixture
+printf '%s\n' 'Session 9.93 - Completed by LLM 1/2/2026 - Done by LLM' 'Session 9.92 - Completed with autonomous LLM 1/2/2026 - Done auto' 'Session 9.94 - Completed work cleanup' >>"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m 'extra roadmap stamps'
+git -C "$FX" push -q origin "$BRANCH"
+good_cycle
+judge_run "$(judge_answer)"
+r45r=1
+for item in 9.98 9.93 9.92; do
+  ar close-draft "$SID" --roadmap-stamp "$item"
+  [ "$RC" -eq 3 ] && grep -qF 'stamped already' <<<"$OUT" || r45r=0
+done
+ar close-draft "$SID" --roadmap-stamp 9.94
+[ "$r45r" = 1 ] && [ "$RC" -eq 0 ] && grep -qE '^\+Session 9\.94 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Completed work cleanup$' "$SDIR/close/roadmap-change.txt"
+check "45r already-stamped detection refuses Completed, Completed by LLM and Completed with autonomous LLM, while stamping a line whose prose starts with Completed" $?
+
+roadmap_fixture
+rm -f "$conf_c"
+plans_ready
+draft2
+ar_notty approve "$SID" prompt2 --auto
+developer_does <"$TMP/dev-good"
+ar implement "$SID"
+wait_impl
+judge_run "$(judge_answer)"
+ar close-draft "$SID" --roadmap-stamp 9.99
+auto1="$RC"
+auto1_ok=0
+grep -qE '^\+Session 9\.99 - Completed with autonomous LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' "$SDIR/close/roadmap-change.txt" && auto1_ok=1
+state_edit 's["approvals"]["prompt2"]["approved_by"] = "human"'
+ar close-draft "$SID" --roadmap-stamp 9.99
+auto2="$RC"
+auto2_ok=0
+grep -qE '^\+Session 9\.99 - Completed with autonomous LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' "$SDIR/close/roadmap-change.txt" && auto2_ok=1
+receipt2_edit 'approved_by auto' 'approved_by human'
+rehash2
+ar close-draft "$SID" --roadmap-stamp 9.99
+auto3="$RC"
+auto3_ok=0
+grep -qE '^\+Session 9\.99 - Completed with autonomous LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' "$SDIR/close/roadmap-change.txt" && auto3_ok=1
+[ "$auto1" -eq 0 ] && [ "$auto1_ok" = 1 ] && [ "$auto2" -eq 0 ] && [ "$auto2_ok" = 1 ] && [ "$auto3" -eq 0 ] && [ "$auto3_ok" = 1 ]
+check "45s an autonomous session stamps Completed with autonomous LLM, even if state.json or prompt2.txt is rewritten to human" $?
+
+roadmap_fixture
+good_cycle
+judge_run "$(judge_answer)"
+receipt2_edit ' attempts=3' ' budget_usd=50.0 attempts=3'
+rehash2
+ar close-draft "$SID" --roadmap-stamp 9.99
+r45t_1=$RC
+accept_and_sign
+r45t_2=$RC
+ar bookkeep "$SID"
+r45t_3=$RC
+ar push "$SID"
+r45t_4=$RC
+p45t_1=0
+phase_is pushed && grep -qE '^Session 9\.99 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md") && p45t_1=1
+locked_key_fixture
+printf '%s\n' '# Roadmap' 'Session 9.99a - Another' >"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m 'roadmap for close'
+git -C "$FX" push -q origin "$BRANCH"
+good_cycle
+judge_run "$(judge_answer)"
+receipt2_edit ' attempts=3' ' budget=no-cost-cap attempts=3'
+rehash2
+ar close-draft "$SID" --roadmap-stamp 9.99a
+r45t_5=$RC
+if [ ! -e "$FX/.venv/bin/python" ]; then
+  mkdir -p "$FX/.venv/bin"
+  ln -s "$PY" "$FX/.venv/bin/python"
+  printf '.venv/\n' >>"$FX/.git/info/exclude"
+fi
+if [ ! -e "$FX/tools/prism/agent-run" ]; then
+  cp "$HERE/agent-run" "$FX/tools/prism/agent-run"
+  printf '/tools/prism/agent-run\n' >>"$FX/.git/info/exclude"
+fi
+OUT="$("$PY" -I -B -S "$TMP/close-pty.py" "$FX" throwaway-passphrase -- "${CLOSE_WRAP[@]}" /usr/bin/env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "${CLOSE_ENV[@]}" tools/prism/agent-run close "$SID" 2>&1 </dev/null)"
+r45t_6=$?
+p45t_2=0
+phase_is pushed && grep -qE '^Session 9\.99a - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Another$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md") && p45t_2=1
+[ "$r45t_1" -eq 0 ] && [ "$r45t_2" -eq 0 ] && [ "$r45t_3" -eq 0 ] && [ "$r45t_4" -eq 0 ] && [ "$p45t_1" = 1 ] && [ "$r45t_5" -eq 0 ] && [ "$r45t_6" -eq 0 ] && [ "$p45t_2" = 1 ]
+check "45t pre-1.03 Prompt #2 receipts with budget_usd= or budget=no-cost-cap pass close-draft, accept, bookkeep, push and close" $?
+
+roadmap_fixture
+good_cycle
+judge_run "$(judge_answer)"
+r45u=1
+change_file "$TMP/f$SEQ/plain-stamp" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed 1/2/2026 - A change'
+change_file "$TMP/f$SEQ/auto-stamp" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed with autonomous LLM 1/2/2026 - A change'
+change_file "$TMP/f$SEQ/llm-stamp" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed by LLM 1/2/2026 - A change'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/plain-stamp"
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" || r45u=0
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/auto-stamp"
+[ "$RC" -eq 3 ] && grep -qF "requires 'Completed by LLM'" <<<"$OUT" || r45u=0
+ar close-draft "$SID" --roadmap-stamp 9.99
+[ "$RC" -eq 0 ] || r45u=0
+cp "$TMP/f$SEQ/plain-stamp" "$SDIR/close/roadmap-change.txt"
+ar accept "$SID"
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && [ ! -e "$SDIR/approvals/accept.txt" ] || r45u=0
+ar close-draft "$SID" --roadmap-stamp 9.99
+accept_and_sign
+"$PY" -I - "$SDIR/approvals/accept.txt" "$SDIR/close/roadmap-change.txt" "$SDIR/state.json" <<'PYEOF'
+import hashlib, json, os, sys
+ap, cp_path, sp = sys.argv[1:4]
+plain = open(cp_path, encoding="ascii").read().replace("Completed by LLM ", "Completed ", 1).encode("ascii")
+open(cp_path, "wb").write(plain)
+old_lines = open(ap, encoding="ascii").read().splitlines()
+new_lines = []
+for line in old_lines:
+    if line.startswith("roadmap_change_sha256 "):
+        new_lines.append("roadmap_change_sha256 " + hashlib.sha256(plain).hexdigest())
+    elif line.startswith("roadmap +Session 9.99 - Completed by LLM "):
+        new_lines.append(line.replace("Completed by LLM ", "Completed ", 1))
+    else:
+        new_lines.append(line)
+adata = ("\n".join(new_lines) + "\n").encode("ascii")
+open(ap, "wb").write(adata)
+os.chmod(ap, 0o600)
+s = json.load(open(sp))
+s["approvals"]["accept"]["file_sha256"] = hashlib.sha256(adata).hexdigest()
+json.dump(s, open(sp, "w"))
+PYEOF
+sign_file "$SDIR/approvals/accept.txt"
+ar bookkeep "$SID"
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" || r45u=0
+roadmap_fixture
+rm -f "$conf_c"
+plans_ready
+draft2
+ar_notty approve "$SID" prompt2 --auto
+developer_does <"$TMP/dev-good"
+ar implement "$SID"
+wait_impl
+judge_run "$(judge_answer)"
+change_file "$TMP/f$SEQ/plain-stamp-a" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed 1/2/2026 - A change'
+change_file "$TMP/f$SEQ/llm-stamp-a" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed by LLM 1/2/2026 - A change'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/plain-stamp-a"
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" || r45u=0
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/llm-stamp-a"
+[ "$RC" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$OUT" || r45u=0
+ar close-draft "$SID" --roadmap-stamp 9.99
+HEAD45U="$(git -C "$FX" rev-parse HEAD)"
+cp "$TMP/f$SEQ/llm-stamp-a" "$SDIR/close/roadmap-change.txt"
+ar_notty close "$SID" --auto
+[ "$RC" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
+cp "$TMP/f$SEQ/plain-stamp-a" "$SDIR/close/roadmap-change.txt"
+ar_notty close "$SID" --auto
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
+[ "$r45u" = 1 ]
+check "45u close-draft --roadmap-change, accept, bookkeep and close --auto all refuse plain Completed and mismatched LLM/autonomous stamps" $?
 group_end 45
 
 # --- 46 the ledger line's keys (ADR-0030 L2) ------------------------------------------
@@ -9711,9 +9986,9 @@ CLAUDE_REVIEW=$'mode = "builtin"\nfallback = "prompt"\nlevel = "high"\nbuiltin_s
 AGY_REVIEW=$'[agents.antigravity.review]\nmode = "none"\nfallback = "none"\nlevel = "high"\nbuiltin_stdin = ""\nbuiltin_argv = []\nisolate_args = []\nextract_args = []\n'
 # review_fixture: an implementation fixture, whose real table reviews
 review_fixture() { new_impl_fixture; }
-schema5_of() { # schema5_of <schema-6 table> <out>: that table as a runner before 1.43b read it: schema 5, no [reviewer], no review table
+schema5_of() { # schema5_of <schema-6/7 table> <out>: that table as a runner before 1.43b read it: schema 5, no [reviewer], no review table
   "$PY" -I - "$1" "$2" <<'PYEOF'
-import sys, tomllib
+import re, sys, tomllib
 text = open(sys.argv[1], encoding="utf-8").read()
 out, skip = [], False
 for line in text.split("\n"):
@@ -9722,9 +9997,9 @@ for line in text.split("\n"):
     if not skip:
         out.append(line)
 five = "\n".join(out)
-if "\nschema = 6\n" not in five:
+five, count = re.subn(r"^schema = (?:6|7)$", "schema = 5", five, count=1, flags=re.MULTILINE)
+if count != 1:
     raise SystemExit(3)
-five = five.replace("\nschema = 6\n", "\nschema = 5\n", 1)
 data = tomllib.loads(five)
 if data["schema"] != 5 or "reviewer" in data or any("review" in agent for agent in data["agents"].values()):
     raise SystemExit(3)
@@ -9732,10 +10007,10 @@ open(sys.argv[2], "w", encoding="utf-8").write(five)
 PYEOF
 }
 # 1.43b's own cycle ran on a supervisor older than the drop: its table at head_start was
-# schema 5, the review was recorded not_declared, and its commit moved the table to 6.
+# schema 5, the review was recorded not_declared, and its commit moved the table forward.
 # The older runner here is this runner with exactly those two differences, at an ignored
 # path, and only the close is this runner's.
-legacy_cycle() { # legacy_cycle: this fixture's table back at schema 5, then the older runner's cycle to a commit that moves it to 6; 2 if a step failed
+legacy_cycle() { # legacy_cycle: this fixture's table back at schema 5, then the older runner's cycle to a commit that moves it to 7; 2 if a step failed
   cp "$FX/tools/prism/agents.toml" "$FH/.claude/table6.toml"
   schema5_of "$FH/.claude/table6.toml" "$FX/tools/prism/agents.toml" || return 2
   git -C "$FX" add -A
@@ -9748,7 +10023,7 @@ import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
 pairs = (
-    ("TABLE_SCHEMAS = (6,)", "TABLE_SCHEMAS = (5, 6)"),
+    ("TABLE_SCHEMAS = (6, 7)", "TABLE_SCHEMAS = (5, 6, 7)"),
     ('{"status": "failed", "why": NO_REVIEWER_WHY}', '{"status": "not_declared", "why": NOT_DECLARED_WHY}'),
 )
 for old, new in pairs:
@@ -9766,9 +10041,9 @@ PYEOF
 }
 new_fixture
 ar check
-[ "$RC" -eq 0 ] && grep -qF 'agents-check: reviewer claude-code claude-opus-5-5/xhigh, mode builtin, fallback prompt, level high, caps 1800 s $10.0, login ok' <<<"$OUT" && ! grep -qF 'no [reviewer] declared' <<<"$OUT" && grep -qF "agents-check: claude-code: installed $CLAUDE_STUB_VERSION (tested), flags ok" <<<"$OUT" && grep -qF 'agents-check: codex: installed 0.166.0 (tested), flags ok' <<<"$OUT"
-check "53a the real schema-6 table passes, check names the reviewer, and both review tables' flags are in the help" $?
-bad_table "53b a schema-5 table is refused as dropped, and told how to move" 'schema = 6' 'schema = 5' "schema 5 was dropped (ADR-0036): set schema = 6, with a [reviewer] and an [agents.<name>.review] table for every agent, as docs/DOWNSTREAM.md says"
+[ "$RC" -eq 0 ] && grep -qF 'agents-check: reviewer claude-code claude-opus-5-5/xhigh, mode builtin, fallback prompt, level high, caps 1800 s, login ok' <<<"$OUT" && ! grep -qF 'no [reviewer] declared' <<<"$OUT" && ! grep -qF '$' <<<"$OUT" && grep -qF "agents-check: claude-code: installed $CLAUDE_STUB_VERSION (tested), flags ok" <<<"$OUT" && grep -qF 'agents-check: codex: installed 0.166.0 (tested), flags ok' <<<"$OUT"
+check "53a the fixture schema-7 table passes, check names the reviewer with timeout only, and both review tables' flags are in the help" $?
+bad_table "53b a schema-5 table is refused as dropped, and told how to move" 'schema = 7' 'schema = 5' "schema 5 was dropped (ADR-0036): set schema = 7, with a [reviewer] and an [agents.<name>.review] table for every agent, as docs/DOWNSTREAM.md says"
 schema5_of "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
 ar check
 check_rc="$RC" check_out="$OUT"
@@ -9784,12 +10059,12 @@ bad_table "53i a reviewer whose review mode is none" 'mode = "builtin"' 'mode = 
 bad_table "53j the reviewer's agent must review" "$CLAUDE_REVIEW" $'mode = "none"\nfallback = "none"\nlevel = "high"\nbuiltin_stdin = ""' "reviewer.agent names an agent whose review mode is none"
 bad_table "53k an unknown reviewer agent" $'[reviewer]\nagent = "claude-code"' $'[reviewer]\nagent = "nobody"' "reviewer.agent names no agent in the table"
 bad_table "53l a disabled reviewer agent" $'[reviewer]\nagent = "claude-code"' $'[reviewer]\nagent = "antigravity"' "reviewer.agent names a disabled agent"
-bad_table "53m a reviewer with no transcript_paths" $'[reviewer]\nagent = "claude-code"\nmodel = "claude-opus-5-5"\neffort = "xhigh"\ntimeout_s = 1800\nmax_budget_usd = 10.0' $'[reviewer]\nagent = "opencode"\nmodel = "local-x"\neffort = "high"\ntimeout_s = 1800\nmax_budget_usd = 0.0' "reviewer.agent names an agent with no transcript_paths"
+bad_table "53m a reviewer with no transcript_paths" $'[reviewer]\nagent = "claude-code"\nmodel = "claude-opus-5-5"\neffort = "xhigh"\ntimeout_s = 1800' $'[reviewer]\nagent = "opencode"\nmodel = "local-x"\neffort = "high"\ntimeout_s = 1800' "reviewer.agent names an agent with no transcript_paths"
 bad_table "53n builtin with both a stdin and an argv" 'builtin_argv = []' 'builtin_argv = ["claude", "review"]' "agents.claude-code.review needs exactly one of builtin_stdin and builtin_argv"
 bad_table "53o builtin with neither" 'builtin_stdin = "/code-review {level} {base}..{head}"' 'builtin_stdin = ""' "agents.claude-code.review needs exactly one of builtin_stdin and builtin_argv"
 bad_table "53p {args} in builtin_argv" $'builtin_stdin = "/code-review {level} {base}..{head}"\nbuiltin_argv = []' $'builtin_stdin = ""\nbuiltin_argv = ["claude", "{args}"]' "agents.claude-code.review.builtin_argv holds the unknown placeholder {args}"
 bad_table "53q a sandbox-off flag in a review" 'isolate_args = ["--setting-sources", "user"]' 'isolate_args = ["bypassPermissions"]' "agents.claude-code.review.isolate_args holds bypassPermissions, which a reviewer never gets"
-bad_table "53r schema 7" 'schema = 6' 'schema = 7' "schema must be 6"
+bad_table "53r schema 8" 'schema = 7' 'schema = 8' "schema must be 6 or 7"
 cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
 no_model_call
 check "53s check on the schema-6 table makes no model call" $?
@@ -9809,8 +10084,8 @@ mv "$FH/.local/bin/claude.away" "$FH/.local/bin/claude"
 new_impl_fixture
 legacy_cycle
 legacy_rc=$?
-impl_status_is ok && [ "$(gfield 'g["table"]["status"]')" = '"green"' ] && [ "$(gfield 'g["review"]["status"]')" = '"not_declared"' ] && grep -qx 'schema = 5' < <(git -C "$FX" show "$(sfield head_start | tr -d '"'):tools/prism/agents.toml") && grep -qx 'schema = 6' < <(git -C "$FX" show HEAD:tools/prism/agents.toml)
-check "53v a commit that moves the table to schema 6 keeps the table record green, under a schema-5 approval by the older runner" $?
+impl_status_is ok && [ "$(gfield 'g["table"]["status"]')" = '"green"' ] && [ "$(gfield 'g["review"]["status"]')" = '"not_declared"' ] && grep -qx 'schema = 5' < <(git -C "$FX" show "$(sfield head_start | tr -d '"'):tools/prism/agents.toml") && grep -qx 'schema = 7' < <(git -C "$FX" show HEAD:tools/prism/agents.toml)
+check "53v a commit that moves the table to schema 7 keeps the table record green, under a schema-5 approval by the older runner" $?
 [ "$legacy_rc" -eq 0 ] && impl_status_is ok || printf '        legacy_cycle %s, last exit %s, phase %s, implementation %s, table %s, review %s\n' \
   "$legacy_rc" "$RC" "$(sfield phase)" "$(ifield status)" "$(gfield 'g.get("table", {}).get("status")')" "$(gfield 'g.get("review", {}).get("status")')"
 new_fixture
@@ -9821,8 +10096,36 @@ check "53w a word of Codex's builtin_argv gone from its help is flag drift" $?
 set_conf codex ''
 table_edit "$REVIEWER_BLOCK" "$CODEX_REVIEWER"
 ar check
-[ "$RC" -eq 0 ] && grep -qF 'agents-check: reviewer codex gpt-6.1-sol/xhigh, mode builtin, fallback prompt, level high, caps 1800 s, no dollar cap, login ok' <<<"$OUT"
-check "53x a Codex reviewer passes check, with its time limit and no dollar cap" $?
+[ "$RC" -eq 0 ] && grep -qF 'agents-check: reviewer codex gpt-6.1-sol/xhigh, mode builtin, fallback prompt, level high, caps 1800 s, login ok' <<<"$OUT" && ! grep -qF 'dollar cap' <<<"$OUT"
+check "53x a Codex reviewer passes check, with its time limit and no dollar cap text" $?
+new_fixture
+(cd "$FX" && env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/armod.py" "$SCRIPT_UNDER" '
+import re
+base = open(args[0], encoding="utf-8").read()
+def fails(text, needle):
+    try:
+        ar.parse_table(text.encode("utf-8"))
+        return False
+    except ar.Refused as exc:
+        return needle in str(exc)
+s7_usd = base.replace("/code-review {level} {base}..{head}", "/code-review {level} {usd} {base}..{head}", 1)
+s6_base = re.sub(r"^schema = 7$", "schema = 6", base, count=1, flags=re.MULTILINE)
+s6_valid = s6_base.replace("argv = [\"claude\",", "budget_flag = [\"--max-budget-usd\", \"{usd}\"]\nmax_budget_usd = 10.0\nargv = [\"claude\",", 1)
+s6_valid = s6_valid.replace("[developer]\n", "[developer]\nmax_budget_usd = 50.0\n", 1)
+t6 = ar.parse_table(s6_valid.encode("utf-8"))
+s6_int = s6_base.replace("[developer]\n", "[developer]\nmax_budget_usd = 50\n", 1)
+s6_neg = s6_base.replace("[developer]\n", "[developer]\nmax_budget_usd = -1.0\n", 1)
+s6_bad_flag = s6_base.replace("argv = [\"claude\",", "budget_flag = \"bad\"\nargv = [\"claude\",", 1)
+ok = (
+    fails(s7_usd, "unknown placeholder {usd}")
+    and t6.schema == 6
+    and t6.ignored_money_keys == ("budget_flag", "max_budget_usd")
+    and fails(s6_int, "must be a float")
+    and fails(s6_neg, "must be a float, 0.0 or above")
+    and fails(s6_bad_flag, "must be a list of strings")
+)
+' "$FIXTURE_TABLE" >/dev/null 2>&1 </dev/null)
+check "53y schema 7 rejects {usd} in review commands, while schema 6 ignores valid legacy money keys and rejects malformed ones" $?
 group_end 53
 
 # --- 54 severity and grounding (ADR-0036) ------------------------------------------------
@@ -9925,7 +10228,7 @@ b = json.load(open(d + "/b-argv.json"))
 stdin = open(d + "/a-prompt.md").read()
 ok = "--permission-mode" in a and a[a.index("--permission-mode") + 1] == "plan" and "bypassPermissions" not in a and "acceptEdits" not in a
 ok = ok and "--setting-sources" in a and a[a.index("--setting-sources") + 1] == "user" and "--tools=" not in a
-ok = ok and "--tools=" in b and "--model" in a and a[a.index("--model") + 1] == "claude-opus-5-5" and a[a.index("--max-budget-usd") + 1] == "10.0"
+ok = ok and "--tools=" in b and "--model" in a and a[a.index("--model") + 1] == "claude-opus-5-5" and "--max-budget-usd" not in a and "--max-budget-usd" not in b
 ok = ok and "--setting-sources" in b and b[b.index("--setting-sources") + 1] == "user"
 ok = ok and stdin.startswith("/code-review high ") and ".." in stdin and "prism-review-extract" in open(d + "/b-prompt.md").read()
 sys.exit(0 if ok else 1)
@@ -10076,7 +10379,7 @@ printf 'sleep 20\n' >"$FH/.claude/review-a.sh"
 failed_review "56a a review over its time cap is retried once, then review_failed" '["timeout", "timeout"]'
 review_fixture
 review_stream "$FH/.claude/review-a.jsonl" x budget
-failed_review "56b over its budget cap, twice: review_failed" '["over_budget", "over_budget"]'
+failed_review "56b error_max_budget_usd falls back and fails, never over_budget: review_failed" '["builtin_failed", "failed"]'
 review_fixture
 printf 'exit 3\n' >"$FH/.claude/review-a.sh"
 failed_review "56c a crashed built-in falls back to the prompt, which crashes too: review_failed" '["builtin_failed", "failed"]'
@@ -10181,7 +10484,7 @@ expect_rc "57g a schema-5 approval with any other record needs a green review of
 cp "$TMP/state-legacy.json" "$SDIR/state.json"
 "$PY" -I - "$FX/tools/prism/agents.toml" "$FH/.claude/table5r.toml" <<'PYEOF'
 import sys
-text = open(sys.argv[1], encoding="utf-8").read().replace("\nschema = 6\n", "\nschema = 5\n", 1)
+text = open(sys.argv[1], encoding="utf-8").read().replace("\nschema = 7\n", "\nschema = 5\n", 1)
 out, skip = [], False
 for line in text.split("\n"):
     if line.startswith("["):
@@ -10271,11 +10574,11 @@ sc_copy_write() { # detect-only: a reviewer's write into its copy is violated
   FP="$FP_BASE"
   impl_status_is review_failed
 }
-sc_schema7() { # schema 7 is refused
+sc_schema8() { # schema 8 is refused
   cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
-  table_edit 'schema = 6' 'schema = 7' || return 2
+  table_edit 'schema = 7' 'schema = 8' || return 2
   ar check
-  [ "$RC" -eq 3 ] && grep -qF 'schema must be 6' <<<"$OUT"
+  [ "$RC" -eq 3 ] && grep -qF 'schema must be 6 or 7' <<<"$OUT"
 }
 sabotage2 "58c accept's required-review check skipped" 'problem = accept_review_problem(sid, state, str(impl.get("commit")))' 'problem = None' setup_or_hold sc_required
 sabotage2 "58d the decline of a major accepted" 'elif finding.get("severity") == "major":' 'elif False:' setup_or_hold sc_major_decline
@@ -10287,7 +10590,7 @@ sabotage2 "58i an earlier finding left out counted as fixed" '        return "op
 sabotage2 "58j the self-tests and make deploy before the review" $'            gates = as_dict(state.get("gates"))\n            if review_off:' $'            gates = as_dict(state.get("gates"))\n            run_self_test_stage(run)\n            run_gates_tail(run)\n            if review_off:' setup_or_hold sc_blocked
 sabotage2 "58k the last attempt not the review's last" 'review = review_gate(run, last=n == total)' 'review = review_gate(run, last=n > total)' setup_or_hold sc_blocked
 sabotage2 "58l the copy not compared after the run" 'if copy_digest(tree) != before:' 'if False:' setup_or_hold sc_copy_write
-sabotage2 "58m schema 7 accepted" 'TABLE_SCHEMAS = (6,)' 'TABLE_SCHEMAS = (6, 7)' setup_or_hold sc_schema7
+sabotage2 "58m schema 8 accepted" 'TABLE_SCHEMAS = (6, 7)' 'TABLE_SCHEMAS = (6, 7, 8)' setup_or_hold sc_schema8
 group_end 58
 
 # --- 59 concurrent sessions (ADR-0037) ----------------------------------------------
@@ -10800,12 +11103,12 @@ CODEX_B='["codex", "exec", "-s", "danger-full-access", "--ignore-rules", "-m", "
 review_fixture
 codex_reviews
 good_cycle
-impl_status_is ok && [ "$(rfield "[r['status'], r['agent'], r['requested'], r['caps'], len(r['rounds'][0]['runs']), r['rounds'][0]['mode_used']]")" = '["green", "codex", {"effort": "xhigh", "model": "gpt-6.1-sol"}, {"max_budget_usd": 0.0, "timeout_s": 1800}, 1, "builtin"]' ] && [ "$(gfield 'g["deploy"]["status"]')" = '"green"' ]
-check "61a a Codex reviewer: its built-in review answers, green, with the model, effort and caps on record, and deploy after it" $?
+impl_status_is ok && [ "$(rfield "[r['status'], r['agent'], r['requested'], r['caps'], len(r['rounds'][0]['runs']), r['rounds'][0]['mode_used']]")" = '["green", "codex", {"effort": "xhigh", "model": "gpt-6.1-sol"}, {"timeout_s": 1800}, 1, "builtin"]' ] && [ "$(gfield 'g["deploy"]["status"]')" = '"green"' ]
+check "61a a Codex reviewer: its built-in review answers, green, with the model, effort and timeout cap on record, and deploy after it" $?
 review_argv "$SDIR/review/1-1" "a[0].endswith('bwrap') and ca[:-1] == $CODEX_A and re.fullmatch(r'[0-9a-f]{40}', ca[-1]) and cb == $CODEX_B and masked(a, '/.codex/sessions') and masked(b, '/.codex/sessions') and open(d + '/a-prompt.md').read() == ''"
 check "61b it runs exactly builtin_argv in the sandbox, its own sandbox off inside the outer one, on the copy's commit, then exec --json with the same isolation, its transcripts masked" $?
 [ "$(rfield "[(x['outcome'], x['cost_usd']) for x in r['rounds'][0]['runs']]")" = '[["answered", null]]' ]
-check "61c with no dollar cap, a review that reports no cost answers, and is never over_budget" $?
+check "61c a review that reports no cost answers, with null cost_usd, and is never over_budget" $?
 review_fixture
 codex_reviews
 printf 'case "$1 $2" in "exec review") exit 1 ;; esac\n' >"$FH/.codex/review.sh"
@@ -10817,23 +11120,15 @@ codex_reviews 3
 printf 'sleep 20\n' >"$FH/.codex/review.sh"
 failed_review "61e a Codex review over its time limit stops at the deadline, twice: review_failed" '["timeout", "timeout"]'
 review_fixture
-table_edit 'budget_flag = ["--max-budget-usd", "{usd}"]' 'budget_flag = []'
-table_edit 'max_budget_usd = 10.0' 'max_budget_usd = 0.0'
-table_edit 'max_budget_usd = 50.0' 'max_budget_usd = 0.0'
-table_edit 'max_budget_usd = 5.0' 'max_budget_usd = 0.0'
-table_edit 'max_budget_usd = 10.0' 'max_budget_usd = 0.0'
-git -C "$FX" add -A
-git -C "$FX" commit -q --no-verify -m 'claude-code with no cost cap'
-git -C "$FX" push -q origin "$BRANCH"
 good_cycle
-impl_status_is ok && [ "$(rfield "[r['status'], r['caps']['max_budget_usd'], [(x['outcome'], x['cost_usd']) for x in r['rounds'][0]['runs']]]")" = '["green", 0.0, [["answered", 0.5]]]' ] && review_argv "$SDIR/review/1-1" "'--max-budget-usd' not in a and '--max-budget-usd' not in b"
-check "61f with no dollar cap, a review that reports a positive cost still answers, and no cap flag is passed" $?
-sc_codex_green() { # a Codex reviewer, which reports no cost, answers
+impl_status_is ok && [ "$(rfield "[r['status'], r['caps'], [(x['outcome'], x['cost_usd']) for x in r['rounds'][0]['runs']]]")" = '["green", {"timeout_s": 1800}, [["answered", 0.5]]]' ] && review_argv "$SDIR/review/1-1" "'--max-budget-usd' not in a and '--max-budget-usd' not in b"
+check "61f a Claude review records only timeout_s in caps, keeps observational cost_usd, and passes no budget flag" $?
+sc_codex_green() { # a Codex reviewer runs its built-in argv and answers green
   codex_reviews || return 2
   good_cycle
-  impl_status_is ok && [ "$(rfield "r['status']")" = '"green"' ]
+  impl_status_is ok && review_argv "$SDIR/review/1-1" "ca[:-1] == $CODEX_A"
 }
-sabotage2 "61g the no-dollar-cap guard removed: a Codex reviewer always stops over budget" 'capless = not agent.budget_flag and cap == 0.0' 'capless = False' setup_or_hold sc_codex_green
+sabotage2 "61g raw built-in dispatch disabled: Codex built-in review fails over instead of answering builtin" 'raw = mode == "builtin" and bool(review.builtin_argv)' 'raw = False' setup_or_hold sc_codex_green
 review_fixture
 developer_is codex 0.0
 plans_ready codex
@@ -10860,10 +11155,10 @@ a = m.parse_table(open(table, "rb").read()).agents["codex"]
 b = dataclasses.replace(a, transcript_paths=())
 ok = ok and len(a.transcript_paths) == 4
 for level in ("overlay", "read-only", "detect-only"):
-    ok = ok and m.agent_command(a, level, "x", "y", None) == m.agent_command(b, level, "x", "y", None)
+    ok = ok and m.agent_command(a, level, "x", "y") == m.agent_command(b, level, "x", "y")
 for level in ("overlay", "detect-only"):
     for ref in (None, "s1"):
-        ok = ok and m.developer_command(a, level, "x", "y", None, ref) == m.developer_command(b, level, "x", "y", None, ref)
+        ok = ok and m.developer_command(a, level, "x", "y", ref) == m.developer_command(b, level, "x", "y", ref)
 for sealed in (True, False):
     ok = ok and m.state_args(a, scratch, sealed=sealed) == m.state_args(b, scratch, sealed=sealed)
 sys.exit(0 if ok else 1)
@@ -12405,26 +12700,55 @@ new_fixture
 # Its own sleep, by this shell's pid, so a copy of this group running beside it (the
 # canary's) cannot hold the process this case counts.
 set_conf claude-code 'STREAM=refusal-hang' "HANG_S=61.$$"
-table_edit '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8" }, { model = "claude-opus-5" }]\n\n[agents.claude-code.readonly_args]'
+table_edit '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = []\n\n[agents.claude-code.readonly_args]'
 start_run claude-code
 wait_run 90
 took="$(nfield 1 seconds)"
-nstatus_is 1 model_refused && [ "${took:-99}" -le 15 ] && [ "$(count_procs "sleep 61.$$")" = 0 ]
+nstatus_is 1 model_refused && [ "${took:-99}" -le 15 ] && [ "$(count_procs "sleep 61.$$")" = 0 ] && [ "$(nfield 1 cost_usd)" = null ]
 check "70o a refused run that does not end is stopped within the wait and the kill grace, leaving no process (${took:-?} s)" $?
-[ "$(planner_count)" = 2 ] && [ "$(nfield 1 cost_usd)" = null ] && [ "$(nfield 2 exhausted)" = '"cap_spent"' ]
-check "70p a stopped run reports no cost, so the slot books it at its cap: two of them spend the slot" $?
-cap_spent_stops() { set_conf claude-code 'STREAM=refusal' 'REFUSE_COST=19.5'; start_run claude-code; wait_run 60; [ "$RC" -eq 5 ] && phase_is stopped && [ "$(planner_count)" = 1 ] && [ "$(nfield 1 exhausted)" = '"cap_spent"' ]; }
-control new_fixture "70q a slot with less than a tenth of its cap left is cap_spent: no replacement, and alone the session stops" cap_spent_stops
+unknown_duration_replaced() {
+  armod '
+table = ar.load_table()
+ar.usable_agent = lambda t, name: t.agents[name]
+cc = table.agents["claude-code"]
+slot = ar.Slot("claude-code", None, 1800)
+slot.add("claude-code", ["claude-opus-5-5"], None)
+p1, w1 = ar.pick_replacement(table, cc, "cyber", slot)
+ok = w1 == "" and p1 is not None and p1.timeout == 1800 and p1.ceiling_s == 3600
+'
+}
+new_fixture
+unknown_duration_replaced && armod '
+table = ar.load_table()
+ar.usable_agent = lambda t, name: t.agents[name]
+cc = table.agents["claude-code"]
+slot = ar.Slot("claude-code", None, 1800)
+slot.add("claude-code", ["claude-opus-5-5"], None)
+slot.add("claude-code", ["claude-sonnet-5-5"], None)
+ok = ar.pick_replacement(table, cc, "cyber", slot) == (None, "cap_spent")
+'
+check "70p an unknown duration books at the slot's timeout: one leaves a replacement, two spend the 2x slot ceiling" $?
+cap_spent_stops() {
+  armod '
+table = ar.load_table()
+ar.usable_agent = lambda t, name: t.agents[name]
+cc = table.agents["claude-code"]
+slot = ar.Slot("claude-code", None, 100)
+slot.add("claude-code", ["claude-opus-5-5"], 195)
+ok = ar.pick_replacement(table, cc, "cyber", slot) == (None, "cap_spent")
+'
+}
+control new_fixture "70q a slot with less than a tenth of its timeout left is cap_spent: no replacement" cap_spent_stops
 new_fixture
 set_conf claude-code 'REFUSE_MODELS=claude-fable-5-1'
 start_planners claude-code,model=claude-fable-5-1
 wait_run 60
 [ "$RC" -eq 0 ] && phase_is plans_ready && nstatus_is 1 model_refused && nstatus_is 2 ok && [ "$(nfield 2 requested)$(nfield 2 replaces)$(nfield 1 replaced_by)" = '{"effort": null, "model": "claude-opus-4-8"}12' ]
 check "70r a planner refused [cyber] is replaced by the cyber list's model, and the session has its plan" $?
-[ -n "$(stdin_of "$SDIR/planners/1-claude-code/stderr.log")" ] && [ "$(stdin_of "$SDIR/planners/1-claude-code/stderr.log")" = "$(stdin_of "$SDIR/planners/2-claude-code/stderr.log")" ] && ! grep -qF -- '--resume' <<<"$(argv_of 2-claude-code)" && grep -qF -- '--model claude-opus-4-8' <<<"$(argv_of 2-claude-code)" && grep -qF -- '--max-budget-usd 10.0' <<<"$(argv_of 2-claude-code)" && [ "$(caps_json 2)" = '{"max_budget_usd": 10.0, "n": 2, "slot": 1, "slot_max_s": 3600, "slot_max_usd": 20.0, "timeout_s": 1800}' ]
-check "70s the replacement is fresh, in its own folder, on the same Prompt #1, capped by what its slot has left in dollars and seconds" $?
+[ -n "$(stdin_of "$SDIR/planners/1-claude-code/stderr.log")" ] && [ "$(stdin_of "$SDIR/planners/1-claude-code/stderr.log")" = "$(stdin_of "$SDIR/planners/2-claude-code/stderr.log")" ] && ! grep -qF -- '--resume' <<<"$(argv_of 2-claude-code)" && grep -qF -- '--model claude-opus-4-8' <<<"$(argv_of 2-claude-code)" && ! grep -qF -- '--max-budget-usd' <<<"$(argv_of 2-claude-code)" && [ "$(caps_json 2)" = '{"n": 2, "slot": 1, "slot_max_s": 3600, "timeout_s": 1800}' ]
+check "70s the replacement is fresh, in its own folder, on the same Prompt #1, capped only by what its slot has left in seconds" $?
 ar status "$SID"
-grep -qxF 'agent-run: planner 1 model_refused [cyber], replaced by planner 2' <<<"$OUT" && grep -qxF "agent-run: planner 2 replaces planner 1 in slot 1, cap \$10.0 of the slot's \$20.0, 1800 s of 3600 s" <<<"$OUT" && grep -qF '"event": "refusal"' "$SDIR/events.jsonl" && grep -qF '"event": "replacement"' "$SDIR/events.jsonl"
+grep -qxF 'agent-run: planner 1 model_refused [cyber], replaced by planner 2' <<<"$OUT" && grep -qxF "agent-run: planner 2 replaces planner 1 in slot 1, 1800 s of 3600 s" <<<"$OUT" && grep -qF '"event": "refusal"' "$SDIR/events.jsonl" && grep -qF '"event": "replacement"' "$SDIR/events.jsonl"
 check "70t status shows the refusal beside its replacement, and events.jsonl records both" $?
 new_fixture
 set_conf claude-code 'REFUSE_MODELS=claude-fable-5-1' "REFUSE_CAT='\"bio\"'"
@@ -12450,10 +12774,10 @@ start_planners claude-code,model=claude-fable-5-1
 wait_run 60
 [ "$RC" -eq 5 ] && phase_is stopped && [ "$(planner_count)" = 2 ] && [ "$(sfield stop_reason)" = '"no usable plan"' ]
 check "70x an exhausted slot with no other plan stops the session as no usable plan: wait exits 5" $?
-codex_replaced() { set_conf codex 'STREAM=refusal'; start_planners codex; wait_run 60; [ "$RC" -eq 0 ] && nstatus_is 2 ok && grep -qF -- '--max-budget-usd 10.0' <<<"$(argv_of 2-claude-code)"; }
-control new_fixture "70y a Codex run refused with a pinned text is replaced on claude-code, with --max-budget-usd 10.0" codex_replaced
-nstatus_is 1 model_refused && [ "$(refusal_field 1 category)$(nfield 2 agent)$(nfield 2 endpoint)$(nfield 2 requested)" = '"cyber""claude-code""anthropic"{"effort": "xhigh", "model": "claude-opus-4-8"}' ] && [ "$(caps_json 2)" = '{"max_budget_usd": 10.0, "n": 2, "slot": 1, "slot_max_s": 3600, "slot_max_usd": 20.0, "timeout_s": 1800}' ]
-check "70z the uncapped run is booked at claude-code's cap, the slot may spend twice that, on anthropic's queue, at claude-code's first effort" $?
+codex_replaced() { set_conf codex 'STREAM=refusal'; start_planners codex; wait_run 60; [ "$RC" -eq 0 ] && nstatus_is 2 ok && ! grep -qF -- '--max-budget-usd' <<<"$(argv_of 2-claude-code)"; }
+control new_fixture "70y a Codex run refused with a pinned text is replaced on claude-code, with no budget flag" codex_replaced
+nstatus_is 1 model_refused && [ "$(refusal_field 1 category)$(nfield 2 agent)$(nfield 2 endpoint)$(nfield 2 requested)" = '"cyber""claude-code""anthropic"{"effort": "xhigh", "model": "claude-opus-4-8"}' ] && [ "$(caps_json 2)" = '{"n": 2, "slot": 1, "slot_max_s": 3600, "timeout_s": 1800}' ]
+check "70z the replacement runs on anthropic's queue, at claude-code's first effort, capped only by the slot's seconds" $?
 verdict_case "70aa Codex: any other refusal-looking text stays crashed" codex 'STREAM=refusal-other' crashed
 [ "$(planner_count)" = 1 ]
 check "70ab with no replacement" $?
@@ -12474,11 +12798,24 @@ bad_table "70ae a replacement key outside the categories is refused" '[agents.cl
 bad_table "70af more than four candidates are refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "a1" }, { model = "a2" }, { model = "a3" }, { model = "a4" }, { model = "a5" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.cyber has more than 4 candidates'
 bad_table "70ag a repeated candidate is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8" }, { model = "claude-opus-4-8" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.cyber repeats a candidate'
 bad_table "70ah an effort outside the agent's efforts is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8", effort = "max" }]\n\n[agents.claude-code.readonly_args]' "agents.claude-code.replacement.cyber.effort is not in that agent's efforts"
-bad_table "70ai a candidate on an agent with no native cost cap is refused" '[agents.codex.readonly_args]' $'[agents.codex.replacement]\ncyber = [{ model = "gpt-6-sol" }]\n\n[agents.codex.readonly_args]' 'agents.codex.replacement.cyber.agent names an agent with no native cost cap'
+cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
+table_edit '[agents.codex.readonly_args]' $'[agents.codex.replacement]\ncyber = [{ model = "gpt-6-sol" }]\n\n[agents.codex.readonly_args]'
+ar check
+rc_codex_repl=$RC
+r70ai_ok=0
+if [ "$rc_codex_repl" -eq 0 ]; then
+  table_edit 'model_flag = ["-m", "{model}"]' 'model_flag = []'
+  table_edit 'models = ["gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol"]' 'models = []'
+  ar check
+  [ "$RC" -eq 3 ] && grep -qF 'agents.codex.replacement.cyber.agent names an agent with no model flag' <<<"$OUT" && r70ai_ok=1
+fi
+[ "$r70ai_ok" = 1 ]
+check "70ai a Codex replacement candidate is allowed with no native-cap rule, while an agent with no model flag is refused" $?
 bad_table "70aj a candidate on a disabled agent is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\nbio = [{ agent = "antigravity", model = "g1" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.bio.agent names a disabled agent'
 bad_table "70ak a candidate on no agent in the table is refused" '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\nbio = [{ agent = "nosuch", model = "g1" }]\n\n[agents.claude-code.readonly_args]' 'agents.claude-code.replacement.bio.agent names no agent in the table'
-[ "$(sed -n 's/^schema = //p' "$TABLE_SRC")" = 6 ] && grep -qx 'TABLE_SCHEMAS = (6,)' "$SCRIPT_SRC" && grep -qx 'MAX_ATTEMPTS = 3' "$SCRIPT_SRC"
-check "70al the table's schema stays 6, and MAX_ATTEMPTS stays 3" $?
+s70="$(sed -n 's/^schema = //p' "$TABLE_SRC")"
+{ [ "$s70" = 6 ] || [ "$s70" = 7 ]; } && grep -qx 'TABLE_SCHEMAS = (6, 7)' "$SCRIPT_SRC" && grep -qx 'MAX_ATTEMPTS = 3' "$SCRIPT_SRC"
+check "70al the table's schema is 6 or 7, TABLE_SCHEMAS is (6, 7), and MAX_ATTEMPTS stays 3" $?
 new_fixture
 armod '
 def run(status, model="m", effort="xhigh"):
@@ -12494,8 +12831,8 @@ check "70am model_refused neither extends a no-plan streak nor ends it, and reco
 armod '
 table = ar.load_table()
 ar.usable_agent = lambda table, name: None
-slot = ar.Slot("codex", None, None, 1800)
-slot.add("codex", ["gpt-6-sol"], None, None, 12)
+slot = ar.Slot("codex", None, 1800)
+slot.add("codex", ["gpt-6-sol"], 12)
 ok = ar.pick_replacement(table, table.agents["codex"], "cyber", slot) == (None, "no_agent")
 '
 check "70an a candidate whose agent cannot run here is no_agent, and the slot is exhausted" $?
@@ -12504,9 +12841,9 @@ cat >"$TMP/dev-refuse1" <<'EOF'
 if [ "$ROLE" = claude-opus-5-5 ]; then echo refused-write >>docs/d.md; STREAM=refusal; EXIT_CODE=1; else echo "new line" >>docs/d.md; fi
 EOF
 cycle "$TMP/dev-refuse1"
-[ "$RC" -eq 0 ] && impl_status_is ok && phase_is reported && [ "$(afield '[(x["n"], x["status"], x["model"], x.get("replaces")) for x in a]')" = '[[1, "ok", "claude-opus-4-8", 1]]' ] && [ "$(afield '[(x["n"], x["k"], x["model"], x["category"], x["cost_usd"], x["changed"], x["replaced_by"]["model"]) for x in r]')" = '[[1, 1, "claude-opus-5-5", "cyber", 1.49, true, "claude-opus-4-8"]]' ] && grep -qF -- '--max-budget-usd 50.0' "$(idir 1)/stderr.log" && grep -qF -- '--model claude-opus-4-8' "$(idir 1)/stderr.log" && ! grep -qF -- '--resume' "$(idir 1)/stderr.log" && grep -qF -- '--model claude-opus-5-5' "$SDIR/implementation/refused/1-1/stderr.log" && [ "$(grep -c 'new line' "$FX/docs/d.md")" = 1 ] && ! grep -q refused-write "$FX/docs/d.md"
+[ "$RC" -eq 0 ] && impl_status_is ok && phase_is reported && [ "$(afield '[(x["n"], x["status"], x["model"], x.get("replaces")) for x in a]')" = '[[1, "ok", "claude-opus-4-8", 1]]' ] && [ "$(afield '[(x["n"], x["k"], x["model"], x["category"], x["cost_usd"], x["changed"], x["replaced_by"]["model"]) for x in r]')" = '[[1, 1, "claude-opus-5-5", "cyber", 1.49, true, "claude-opus-4-8"]]' ] && ! grep -qF -- '--max-budget-usd' "$(idir 1)/stderr.log" && grep -qF -- '--model claude-opus-4-8' "$(idir 1)/stderr.log" && ! grep -qF -- '--resume' "$(idir 1)/stderr.log" && grep -qF -- '--model claude-opus-5-5' "$SDIR/implementation/refused/1-1/stderr.log" && [ "$(grep -c 'new line' "$FX/docs/d.md")" = 1 ] && ! grep -q refused-write "$FX/docs/d.md"
 check "70ao a developer refused in attempt 1 is replaced in the same attempt, fresh, in a new overlay, its folder kept aside, and only the replacement's work lands" $?
-grep -qxF '## Replacements' "$SDIR/report.md" && grep -qF -- "- Attempt 1, run 1, claude-code claude-opus-5-5: model_refused [cyber], cost 1.49, changed True, replaced by claude-code claude-opus-4-8/xhigh, cap \$50.0 of the slot's \$100.0" "$SDIR/report.md"
+grep -qxF '## Replacements' "$SDIR/report.md" && grep -qF -- "- Attempt 1, run 1, claude-code claude-opus-5-5: model_refused [cyber], cost 1.49, changed True, replaced by claude-code claude-opus-4-8/xhigh, 14400 s of the slot's 28800 s" "$SDIR/report.md"
 check "70ap report.md lists the refused run beside its replacement" $?
 close_ready
 [ "$RC" -eq 0 ] && [ "$(lfield '[l["developer"][k] for k in ("agent", "model", "effort", "attempts")]')" = '["claude-code", "claude-opus-4-8", "xhigh", 1]' ]
@@ -12581,8 +12918,8 @@ new_impl_fixture
 plans_ready
 draft2
 ar_screen
-[ "$RC" -eq 0 ] && screen_fits "$OUT" && grep -qxF 'Worst case: 3 x 2 x $50.0 developer + 6 x 2 x $10.0 review = $420.0' <<<"$OUT"
-check "70az the Prompt #2 screen shows the worst case at twice each slot's cap, within its 15 lines of 80 columns" $?
+[ "$RC" -eq 0 ] && screen_fits "$OUT" && grep -qxF 'Developer: claude-code claude-opus-5-5 xhigh, 14400 s, 3 attempts' <<<"$OUT" && ! grep -qF 'Worst case:' <<<"$OUT" && ! grep -qF '$' <<<"$OUT"
+check "70az the Prompt #2 screen shows developer timeout and attempts with no worst-case dollar line, within its 15 lines of 80 columns" $?
 new_impl_fixture
 good_cycle
 receipt2_edit ' slot_factor=2' ''
@@ -12594,8 +12931,8 @@ receipt2_edit ' slot_factor=2' ''
 implement_refuses 'changed scope: the planners or caps differ'
 check "70bb implement refuses that receipt: it never approved a slot's twice its cap" $?
 refusal_seen() { set_conf claude-code 'STREAM=refusal-budget'; run_to_end claude-code; status_is model_refused; }
-sabotage "70bc sabotage: without the planner's refusal branch, the refusal is over_budget" 'elif parsed.refusal is not None:' 'elif parsed.refusal is None and False:' refusal_seen
-sabotage "70bd sabotage: a spend factor of 1 leaves a refused Codex slot no replacement" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 1' codex_replaced
+sabotage "70bc sabotage: without the planner's refusal branch, the refusal is crashed" 'elif parsed.refusal is not None:' 'elif parsed.refusal is None and False:' refusal_seen
+sabotage "70bd sabotage: a spend factor of 1 leaves an unknown-duration slot no replacement" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 1' unknown_duration_replaced
 sabotage "70be sabotage: a spend factor of 3 lets a spent slot replace again" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 3' cap_spent_stops
 dev_replaced() { cycle "$TMP/dev-refuse1"; impl_status_is ok; }
 sabotage2 "70bf sabotage: without the developer's replacement, a refusal stops the attempt" 'attempt = replace_refused(run, n, attempt, original)' 'attempt = attempt' dev_replaced
@@ -12615,21 +12952,21 @@ check "70bh once the replacement is the last planner running, it gets the grace 
 verdict_case "70bi Claude: a Task subagent's refusal, which its parent goes on from, is no refusal of the run" claude-code 'STREAM=refusal-subagent' ok
 subagent_ok() { set_conf claude-code 'STREAM=refusal-subagent'; run_to_end claude-code; status_is ok && [ "$(planner_count)" = 1 ]; }
 sabotage "70bj sabotage: a subagent's refusal read as the run's is caught by 70bi" 'if parser == "claude-stream-json" and row.get("parent_tool_use_id") is not None:' 'if False:' subagent_ok
-capless_worst() { codex_reviews || return 2; plans_ready; draft2; ar_screen; [ "$RC" -eq 0 ] && screen_fits "$OUT" && grep -qxF 'Worst case: 3 x 2 x $50.0 developer + review uncapped' <<<"$OUT"; }
-control new_impl_fixture "70bk a reviewer with no native cost cap shows as uncapped on the worst-case line, which then gives no total" capless_worst
-sabotage2 "70bl sabotage: an uncapped reviewer left off the worst-case line is caught by 70bk" '    elif reviewer is not None:' '    elif False:' setup_or_hold capless_worst
+capless_worst() { codex_reviews || return 2; plans_ready; draft2; ar_screen; [ "$RC" -eq 0 ] && screen_fits "$OUT" && ! grep -qF 'Worst case:' <<<"$OUT" && ! grep -qF '$' <<<"$OUT"; }
+control new_impl_fixture "70bk a Codex reviewer screen also fits within 15x80 with no worst-case dollar line" capless_worst
+sabotage "70bl sabotage: without the slot floor check, a slot with less than a tenth of its timeout left still replaces" '    if timeout < SLOT_FLOOR_FRACTION * normal:' '    if False:' cap_spent_stops
 new_fixture
 armod '
 table = ar.load_table()
 ar.usable_agent = lambda t, name: t.agents[name]
 cc = table.agents["claude-code"]
-role = ar.Slot(origin="codex", cap=None, effort="xhigh", timeout=14400, role=True)
+role = ar.Slot(origin="codex", effort="xhigh", timeout=14400, role=True)
 pick, why = ar.pick_replacement(table, table.agents["codex"], "cyber", role)
 who = ar.picked_who(pick, role)
-planner = ar.Slot(origin="codex", cap=None, effort="xhigh", timeout=3600)
+planner = ar.Slot(origin="codex", effort="xhigh", timeout=3600)
 other, _ = ar.pick_replacement(table, table.agents["codex"], "cyber", planner)
 ok = why == "" and pick.agent.name == "claude-code" and (pick.timeout, pick.ceiling_s, who.seconds) == (14400, 28800, 14400)
-ok = ok and (pick.budget, who.cap) == (cc.max_budget_usd, cc.max_budget_usd) and other.timeout == cc.timeout_s
+ok = ok and other.timeout == cc.timeout_s
 '
 check "70bm a developer or review slot replaced on another agent keeps its role's timeout, and a planner slot takes that agent's" $?
 armod '
@@ -12860,8 +13197,8 @@ attempts_are 4
 plans_ready
 draft2
 ar screen "$SID" prompt2
-[ "$(ifield developer | grep -o '"max_attempts": [0-9]*')" = '"max_attempts": 4' ] && grep -qxF 'Developer: claude-code claude-opus-5-5 xhigh, 14400 s, $50.0 each, 4 attempts' <<<"$OUT" && grep -qxF 'Worst case: 4 x 2 x $50.0 developer + 8 x 2 x $10.0 review = $560.0' <<<"$OUT"
-check "72f draft-prompt2 binds max_attempts 4, and the screen shows it and its worst case" $?
+[ "$(ifield developer | grep -o '"max_attempts": [0-9]*')" = '"max_attempts": 4' ] && grep -qxF 'Developer: claude-code claude-opus-5-5 xhigh, 14400 s, 4 attempts' <<<"$OUT" && ! grep -qF 'Worst case:' <<<"$OUT" && ! grep -qF '$' <<<"$OUT"
+check "72f draft-prompt2 binds max_attempts 4, and the screen shows it with no dollar text" $?
 sed -i 's/^max_attempts = 4$/max_attempts = 3/' "$FX/tools/prism/agents.toml"
 ar_approve "$SID" prompt2
 [ "$RC" -eq 3 ] && grep -qF 'changed scope: [developer] differs from the draft' <<<"$OUT" && [ ! -e "$SDIR/approvals/prompt2.txt" ]
@@ -12891,7 +13228,7 @@ cycle "$TMP/dev-red-72"
 impl_status_is red_gate && [ "$(attempts_made)" = 1 ] && [ ! -e "$(idir 2)" ] && grep -qF 'the hook stayed red after 1 attempt' <<<"$(ifield detail)"
 check "72k at max_attempts 1 a red hook stops after the one round, with no feedback" $?
 armod '
-dev = {"agent": "claude-code", "model": "m", "effort": "e", "timeout_s": 60, "max_budget_usd": 1.0, "version": "1"}
+dev = {"agent": "claude-code", "model": "m", "effort": "e", "timeout_s": 60, "version": "1"}
 old = ar.bound_attempts(dev)
 odd = [ar.bound_attempts({**dev, "max_attempts": v}) for v in (9, 0, True, "5", 5.0)]
 lines = ar.prompt2_scope_lines({"implementation": {"developer": dev, "artifacts": []}, "choice": {}})
@@ -13278,7 +13615,7 @@ close_ready --roadmap-stamp 9.98
 LINE1="$(cat "$SDIR/close/ledger-line.json")"
 ar_notty close "$SID" --auto
 BK1="$(head_76)"
-[ "$RC" -eq 0 ] && grep -qF "committed the bookkeeping for session $SID as ${BK1:0:12}, with no signature and no push" <<<"$OUT" && [ "$(git -C "$FX" log -1 --format=%s)" = "Bookkeeping for session $SID" ] && [ "$(git -C "$FX" rev-parse HEAD^)" = "$C1" ] && grep -q '^Session 9\.98 - Completed [0-9/]* - The first item$' "$FX/docs/ROADMAP.md" && grep -qx 'Session 9.99 - The second item' "$FX/docs/ROADMAP.md" && [ "$(tail -n 1 "$(ledger_76)")" = "$LINE1" ] && [ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$BASE76" ] && [ ! -e "$SDIR/approvals/accept.txt" ] && [ -z "$(git -C "$FX" status --porcelain)" ]
+[ "$RC" -eq 0 ] && grep -qF "committed the bookkeeping for session $SID as ${BK1:0:12}, with no signature and no push" <<<"$OUT" && [ "$(git -C "$FX" log -1 --format=%s)" = "Bookkeeping for session $SID" ] && [ "$(git -C "$FX" rev-parse HEAD^)" = "$C1" ] && grep -q '^Session 9\.98 - Completed with autonomous LLM [0-9/]* - The first item$' "$FX/docs/ROADMAP.md" && grep -qx 'Session 9.99 - The second item' "$FX/docs/ROADMAP.md" && [ "$(tail -n 1 "$(ledger_76)")" = "$LINE1" ] && [ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$BASE76" ] && [ ! -e "$SDIR/approvals/accept.txt" ] && [ -z "$(git -C "$FX" status --porcelain)" ]
 check "76a close --auto commits an auto-approved green item's ROADMAP stamp and drafted ledger line through the hook, with no accept and no push" $?
 [ "$(sfield bookkeeping | "$PY" -I -c 'import json,sys; b=json.load(sys.stdin); print(b["by"], b["commit"])')" = "auto $BK1" ] && [ "$(sfield ledger_written)" = true ] && [ "$(sfield stamped)" = true ] && phase_is reported && grep -qF "\"detail\": \"auto $BK1\", \"event\": \"bookkept\"" "$SDIR/events.jsonl"
 check "76b the state and the event record that bookkeeping as auto, with its commit" $?
@@ -13298,7 +13635,7 @@ close_ready --roadmap-stamp 9.99
 LINE2="$(cat "$SDIR/close/ledger-line.json")"
 ar_notty close "$SID" --auto
 BK2="$(head_76)"
-[ "$RC" -eq 0 ] && [ "$S1" != "$SID" ] && [ "$(git -C "$FX" rev-list --reverse "$BASE76..HEAD" | tr '\n' ' ')" = "$C1 $BK1 $C2 $BK2 " ] && grep -q '^Session 9\.98 - Completed [0-9/]* - The first item$' "$FX/docs/ROADMAP.md" && grep -q '^Session 9\.99 - Completed [0-9/]* - The second item$' "$FX/docs/ROADMAP.md" && [ "$(tail -n 2 "$(ledger_76)")" = "$LINE1"$'\n'"$LINE2" ] && [ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$BASE76" ] && grep -qx 'second item line' "$FX/docs/d.md"
+[ "$RC" -eq 0 ] && [ "$S1" != "$SID" ] && [ "$(git -C "$FX" rev-list --reverse "$BASE76..HEAD" | tr '\n' ' ')" = "$C1 $BK1 $C2 $BK2 " ] && grep -q '^Session 9\.98 - Completed with autonomous LLM [0-9/]* - The first item$' "$FX/docs/ROADMAP.md" && grep -q '^Session 9\.99 - Completed with autonomous LLM [0-9/]* - The second item$' "$FX/docs/ROADMAP.md" && [ "$(tail -n 2 "$(ledger_76)")" = "$LINE1"$'\n'"$LINE2" ] && [ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$BASE76" ] && grep -qx 'second item line' "$FX/docs/d.md"
 check "76e the next item starts on the last one's bookkeeping: two items stack as commit, bookkeeping, commit, bookkeeping, both lines stamped and both ledger lines in order, nothing pushed" $?
 run_fixture
 auto_item "adr line"
@@ -13368,7 +13705,7 @@ ar park "$SID"
 [ "$rc_human" -eq 3 ] && grep -qF 'only a session approved with --auto is parked' <<<"$out_human" && [ "$(git -C "$FX" rev-parse "$B_HEAD~2")" = "$H_HEAD" ] && [ "$RC" -eq 3 ] && grep -qF 'it is bookkept, so it stays' <<<"$OUT" && [ "$(head_76)" = "$B_HEAD" ]
 check "76l park refuses an item the human approved and one close --auto bookkept, and moves nothing" $?
 control run_fixture "76m control: close --auto refuses a green item the human approved" human_close_auto_refused
-sabotage2 "76n sabotage: close --auto that skips the approved_by check" 'if approval.get("approved_by") != "auto":' 'if False:' setup_or_hold human_close_auto_refused
+sabotage2 "76n sabotage: close --auto that skips the approved_by check" $'    if (\n        not auto_approved\n        or receipt_by != "auto"\n        or approval.get("approved_by") != "auto"\n    ):' '    if False:' setup_or_hold human_close_auto_refused
 control run_fixture "76o control: park refuses when a commit sits on the item's" park_moved_head_refused
 sabotage2 "76p sabotage: park that skips the HEAD check" 'if tip != commit:' 'if False:' setup_or_hold park_moved_head_refused
 group_end 76
@@ -13572,7 +13909,7 @@ git -C "$FX" push -q origin "$BRANCH" 2>/dev/null
 printf 'docs/d.md\ntools/prism/guard.py\ntools/prism/guard.toml\n' >"$ART"
 cat >"$TMP/dev-77-guard" <<'EOS'
 echo "guarded line" >>docs/d.md
-printf 'schema = 1\n' >tools/prism/guard.toml
+printf 'schema = 2\n' >tools/prism/guard.toml
 echo "# edited by the cycle" >>tools/prism/guard.py
 EOS
 detect_77 human "$TMP/dev-77-guard"
@@ -13587,7 +13924,7 @@ check "77o a range that creates guard.toml and edits guard.py passes the signed 
 [ "$(real_guard_sum)" = "$REAL_GUARD_77" ]
 check "77p the real journal under the passwd home is exactly as it was when the group began" $?
 control new_impl_fixture "77q control: the developer is refused at the session's agent cap" dev_refused_at_cap
-sabotage2 "77r sabotage: an admission that is never asked" 'token = guard_obj().admit(policy, sid, role, float(reserve or 0.0))' 'token = "never-asked"' setup_or_hold dev_refused_at_cap
+sabotage2 "77r sabotage: an admission that is never asked" 'token = guard_obj().admit(policy, sid, role)' 'token = "never-asked"' setup_or_hold dev_refused_at_cap
 # Attempt 2's review findings, each a case: the remote check, the reviewer's and the
 # judge's refusals, and what a resumed attempt and a review call settle at.
 unverified_refused() { # approve --auto with a remote that does not answer refuses and approves nothing; 2 if a step failed
@@ -13652,58 +13989,58 @@ echo '{"type":"system","subtype":"init","model":"claude-reported-1","session_id"
 echo '{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"11111111-2222-3333-4444-555555555555","usage":{"input_tokens":10,"output_tokens":20},"total_cost_usd":'$total'}'
 exit 0
 EOS
-resumed_share_settles() { # a red first attempt, then a resumed one: each settles at its own share; 2 if a step failed
+resumed_share_settles() { # a red first attempt, then a resumed one: each settles in the journal with no money limit and state.json keeps each attempt's own observational cost share; 2 if a step failed
   printf 'src/pkg/a.py\n' >"$ART"
   detect_77 human "$TMP/dev-77-cost" || return 2
-  "$PY" -I - "$FG/journal.jsonl" "$SID" <<'PYEOF'
+  "$PY" -I - "$FG/journal.jsonl" "$SID" "$SDIR/state.json" <<'PYEOF'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
-dev = [r["token"] for r in rows if r["kind"] == "admit" and r["session"] == sys.argv[2] and r["role"] == "developer"]
-settled = {r["token"]: r["settled_usd"] for r in rows if r["kind"] == "settle"}
-got = [settled.get(t) for t in dev]
-sys.exit(0 if len(got) == 2 and abs(got[0] - 0.10) < 1e-9 and abs(got[1] - 0.15) < 1e-9 else 1)
+dev = [r for r in rows if r["kind"] == "admit" and r["session"] == sys.argv[2] and r["role"] == "developer"]
+settles = {r["token"]: r for r in rows if r["kind"] == "settle"}
+atts = json.load(open(sys.argv[3]))["implementation"]["attempts"]
+costs = [a.get("cost_usd") for a in atts]
+ok = len(dev) == 2 and all("reserve_usd" not in r for r in dev)
+for r in dev:
+    s = settles.get(r["token"])
+    ok = ok and s is not None and s.get("settled_usd") == 0.0 and "cost_usd" not in s
+ok = ok and len(costs) == 2 and abs(costs[0] - 0.10) < 1e-9 and abs(costs[1] - 0.15) < 1e-9
+sys.exit(0 if ok else 1)
 PYEOF
 }
 new_impl_fixture
 resumed_share_settles
-check "77v a resumed developer attempt settles at its own share, not the conversation's whole cost" $?
-review_reserves_cap() { # a $7.50 reviewer: each review call reserves that cap, or what the review left of it, and settles at the cost its stream reports
-  "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF'
-import re, sys
-path = sys.argv[1]
-text = open(path).read()
-new = re.sub(r"(\[reviewer\]\n(?:[^\[\n]*\n)*?)max_budget_usd = 10\.0", r"\1max_budget_usd = 7.5", text, count=1)
-assert new != text
-open(path, "w").write(new)
-PYEOF
-  git -C "$FX" commit -q --no-verify -am 'a $7.50 reviewer'
-  git -C "$FX" push -q origin "$BRANCH"
+check "77v a resumed developer attempt settles both spawns with no dollar reservation, while state.json keeps each attempt's observational cost share" $?
+review_reserves_cap() { # each review call admits and settles in the journal with no money limit while review.json keeps observational cost_usd
   detect_77 human "$TMP/dev-77"
-  "$PY" -I - "$FG/journal.jsonl" "$SID" <<'PYEOF'
+  "$PY" -I - "$FG/journal.jsonl" "$SID" "$SDIR/review/review.json" <<'PYEOF'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1])]
 rev = [r for r in rows if r["kind"] == "admit" and r["session"] == sys.argv[2] and r["role"] == "reviewer"]
 settles = {r["token"]: r for r in rows if r["kind"] == "settle"}
-ok = bool(rev) and abs(rev[0]["reserve_usd"] - 7.5) < 1e-9 and all(r["reserve_usd"] <= 7.5 for r in rev)
+rj = json.load(open(sys.argv[3]))
+ok = bool(rev) and all("reserve_usd" not in r for r in rev)
 for r in rev:
     s = settles.get(r["token"])
-    ok = ok and s is not None and (s["cost_usd"] is None or abs(s["settled_usd"] - s["cost_usd"]) < 1e-9)
-ok = ok and any(settles[r["token"]]["cost_usd"] is not None for r in rev)
+    ok = ok and s is not None and s.get("settled_usd") == 0.0 and "cost_usd" not in s
+ok = ok and any(x.get("cost_usd") is not None for rd in rj["rounds"] for x in rd["runs"])
 sys.exit(0 if ok else 1)
 PYEOF
 }
 new_impl_fixture
 review_reserves_cap
-check "77w a review call reserves the reviewer's own cap and settles at the cost its stream reports" $?
+check "77w each review call admits and settles with no dollar cap, while review.json keeps observational cost_usd" $?
 sabotage2 "77x sabotage: approve --auto that trusts an unverified upstream" 'trust = mod.auto_problems(ROOT, policy)' 'trust = []' setup_or_hold unverified_refused
 sabotage2 "77y sabotage: a judge refusal counted as a failed run" '        runs.pop()' '        pass' setup_or_hold halted_judge_uncounted
-sabotage2 "77z sabotage: a resumed attempt settled at the conversation's whole cost" '    guard_settle(proc, cost)' '    guard_settle(proc, parsed.cost)' setup_or_hold resumed_share_settles
-sabotage2 "77aa sabotage: a review call admitted with no budget, at the flat assumption" '        budget=cap,' '        budget=0.0,' setup_or_hold review_reserves_cap
-sabotage2 "77ab sabotage: both review calls settled with no reported cost" 'cost_of=lambda: call_output(' 'cost_of=lambda: None and call_output(' setup_or_hold review_reserves_cap
+sabotage2 "77z sabotage: a developer attempt that skips guard_settle" $'    tokens, cost = usage_of_attempt(run, parsed, resumed)\n    guard_settle(proc)' $'    tokens, cost = usage_of_attempt(run, parsed, resumed)\n    pass' setup_or_hold resumed_share_settles
+sabotage2 "77aa sabotage: a review call that skips guard_admit" '    ticket = guard_admit("reviewer", sid_of_dir(directory))' '    ticket = GuardTicket("fake", "reviewer", sid_of_dir(directory))' setup_or_hold review_reserves_cap
+sabotage2 "77ab sabotage: a review call that skips guard_settle" $'    code = stop(proc)\n    guard_settle(proc)\n    # A halt or a wall limit stops a running reviewer' $'    code = stop(proc)\n    pass\n    # A halt or a wall limit stops a running reviewer' setup_or_hold review_reserves_cap
 new_impl_fixture
-detect_77 human "$TMP/dev-77" claude-code,budget=7
-[ "$?" -eq 0 ] && grep -qF '"reserve_usd":7.0,"role":"planner"' "$FG/journal.jsonl"
-check "77ac a planner reserves its own dollar cap, not the flat planner assumption" $?
+printf '%s\n' 'schema = 1' '[session]' 'usd = 1.0' 'spawns = 400' 'wall_hours = 72.0' '[run]' 'usd = 1.0' 'items = 50' 'commits_ahead = 200' 'wall_hours = 336.0' '[day]' 'usd = 1.0' 'spawns = 2000' '[assume_usd]' 'planner = 5.0' 'developer = 5.0' 'reviewer = 5.0' 'judge = 5.0' '[landing]' 'files = 400' 'added_lines = 60000' 'removed_lines = 10000' 'removed_files = 50' >"$FX/tools/prism/guard.toml"
+git -C "$FX" commit -q --no-verify -am 'schema 1 guard policy with tight usd keys'
+git -C "$FX" push -q origin "$BRANCH"
+detect_77 human "$TMP/dev-77"
+[ "$?" -eq 0 ] && ! grep -qF 'reserve_usd' "$FG/journal.jsonl" && ! grep -qF 'guard_session_usd' "$SDIR/events.jsonl"
+check "77ac a schema-1 guard.toml with tight dollar caps still completes with no reserve_usd or guard_*_usd stop" $?
 new_impl_fixture
 guard_toml_77 landing.added_lines=1
 FP_BASE="$FP"
@@ -13928,6 +14265,80 @@ local_finish right
   && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ]
 check "78x a failing .githooks/pre-push does not break init-local or finish-local pushes to prism-local (ADR-0061)" $?
 rm -f -- "$TMP/local-pre-push-ran"
+
+new_local_impl_fixture
+printf '%s\n' '# Roadmap' 'Session 9.99 - Local item' >"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" -c core.hooksPath=/dev/null commit -qm 'local roadmap'
+git -C "$FX" push -q --no-verify prism-local "HEAD:refs/heads/$BRANCH"
+ar fetch
+good_cycle
+judge_run "$(judge_answer)"
+receipt2_edit ' attempts=3' ' budget=no-cost-cap attempts=3'
+rehash2
+ar close-draft "$SID" --roadmap-stamp 9.99
+r78y_1=$RC
+local_finish right
+[ "$r78y_1" -eq 0 ] && [ "$RC" -eq 0 ] && phase_is closed_local \
+  && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ] \
+  && grep -qE '^Session 9\.99 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Local item$' "$FX/docs/ROADMAP.md"
+check "78y a pre-1.03 Prompt #2 receipt with budget=no-cost-cap passes close-draft and finish-local and stamps Completed by LLM" $?
+
+new_local_impl_fixture
+printf '%s\n' '# Roadmap' 'Session 9.99 - Local item' >"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" -c core.hooksPath=/dev/null commit -qm 'local roadmap for 78z'
+git -C "$FX" push -q --no-verify prism-local "HEAD:refs/heads/$BRANCH"
+ar fetch
+LOCAL_78Z_BASE="$(git -C "$FX" rev-parse HEAD)"
+good_cycle
+judge_run "$(judge_answer)"
+ar close-draft "$SID" --roadmap-stamp 9.99
+"$PY" -I - "$SDIR/close/roadmap-change.txt" "$SDIR/state.json" <<'PYEOF'
+import hashlib, json, sys
+cp_path, sp = sys.argv[1:3]
+plain = open(cp_path, encoding="ascii").read().replace("Completed by LLM ", "Completed ", 1).encode("ascii")
+open(cp_path, "wb").write(plain)
+s = json.load(open(sp))
+s["close_draft"]["roadmap_sha256"] = hashlib.sha256(plain).hexdigest()
+json.dump(s, open(sp, "w"))
+PYEOF
+local_finish right
+r78z_h=$RC
+o78z_h="$OUT"
+ck78z_h="$(git -C "$LOCAL_CK" rev-parse "$BRANCH")"
+new_local_impl_fixture
+printf '%s\n' '# Roadmap' 'Session 9.99 - Local auto item' >"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" -c core.hooksPath=/dev/null commit -qm 'local auto roadmap for 78z'
+git -C "$FX" push -q --no-verify prism-local "HEAD:refs/heads/$BRANCH"
+ar fetch
+LOCAL_78Z_AUTO_BASE="$(git -C "$FX" rev-parse HEAD)"
+rm -f "$conf_c"
+plans_ready
+draft2
+ar_notty approve "$SID" prompt2 --auto
+developer_does <"$TMP/dev-good"
+ar implement "$SID"
+wait_impl
+judge_run "$(judge_answer)"
+ar close-draft "$SID" --roadmap-stamp 9.99
+"$PY" -I - "$SDIR/close/roadmap-change.txt" "$SDIR/state.json" <<'PYEOF'
+import hashlib, json, sys
+cp_path, sp = sys.argv[1:3]
+wrong = open(cp_path, encoding="ascii").read().replace("Completed with autonomous LLM ", "Completed by LLM ", 1).encode("ascii")
+open(cp_path, "wb").write(wrong)
+s = json.load(open(sp))
+s["close_draft"]["roadmap_sha256"] = hashlib.sha256(wrong).hexdigest()
+json.dump(s, open(sp, "w"))
+PYEOF
+local_finish right
+r78z_a=$RC
+o78z_a="$OUT"
+ck78z_a="$(git -C "$LOCAL_CK" rev-parse "$BRANCH")"
+[ "$r78z_h" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$o78z_h" && [ "$ck78z_h" = "$LOCAL_78Z_BASE" ] \
+  && [ "$r78z_a" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$o78z_a" && [ "$ck78z_a" = "$LOCAL_78Z_AUTO_BASE" ]
+check "78z finish-local refuses a pre-upgrade plain Completed stamp on human work and a Completed by LLM stamp on autonomous work" $?
 group_end 78
 
 # --- 79 Antigravity CLI, agy (ADR-0060) ---------------------------------------------
@@ -14052,13 +14463,13 @@ a = t.agents["antigravity"]
 cid = "cccccccc-1111-2222-3333-444444444444"
 off = ["--settings", '{"useG1Credits":false}']
 head = ["agy", "--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--disable-slash-commands"]
-ok = ar.agent_command(a, "overlay", "gemini-x", None, None) == head + ["--mode", "plan", "--dangerously-skip-permissions", "--model", "gemini-x"] + off
-ok = ok and ar.agent_command(a, "detect-only", None, "high", None) == head + ["--mode", "plan", "--effort", "high"] + off
-ok = ok and ar.developer_command(a, "overlay", "gemini-x", "high", None, None) == head + ["--mode", "accept-edits", "--dangerously-skip-permissions", "--model", "gemini-x", "--effort", "high"] + off
-resumed = ar.developer_command(a, "overlay", "gemini-x", None, None, cid)
+ok = ar.agent_command(a, "overlay", "gemini-x", None) == head + ["--mode", "plan", "--dangerously-skip-permissions", "--model", "gemini-x"] + off
+ok = ok and ar.agent_command(a, "detect-only", None, "high") == head + ["--mode", "plan", "--effort", "high"] + off
+ok = ok and ar.developer_command(a, "overlay", "gemini-x", "high", None) == head + ["--mode", "accept-edits", "--dangerously-skip-permissions", "--model", "gemini-x", "--effort", "high"] + off
+resumed = ar.developer_command(a, "overlay", "gemini-x", None, cid)
 ok = ok and resumed == ["agy", "--conversation", cid] + head[1:] + ["--mode", "accept-edits", "--dangerously-skip-permissions", "--model", "gemini-x"] + off
-ok = ok and ar.developer_command(a, "detect-only", "m", None, None, None) == head + ["--mode", "accept-edits", "--model", "m"] + off
-ok = ok and all("--settings" not in ar.agent_command(t.agents[n], "overlay", "m", None, None) for n in ("claude-code", "codex", "opencode"))
+ok = ok and ar.developer_command(a, "detect-only", "m", None, None) == head + ["--mode", "accept-edits", "--model", "m"] + off
+ok = ok and all("--settings" not in ar.agent_command(t.agents[n], "overlay", "m", None) for n in ("claude-code", "codex", "opencode"))
 ok = ok and "--settings" in ar.flag_tokens(a) and "--settings" not in ar.flag_tokens(t.agents["codex"])
 PYEOF
 cat >"$TMP/agy-login.py" <<'PYEOF'
@@ -14191,7 +14602,7 @@ cat >"$TMP/agy-repl.py" <<'PYEOF'
 real = ar.parse_table(open(args[0], "rb").read())
 mine = ar.load_table()
 ok = "antigravity" not in ar.DEFAULT_REPLACEMENT and real.agents["antigravity"].replacement == {} and mine.agents["antigravity"].replacement == {}
-ok = ok and not real.agents["antigravity"].budget_flag and all(c.agent != "antigravity" for lists in ar.DEFAULT_REPLACEMENT.values() for items in lists.values() for c in items)
+ok = ok and all(c.agent != "antigravity" for lists in ar.DEFAULT_REPLACEMENT.values() for items in lists.values() for c in items)
 PYEOF
 cat >"$TMP/agy-plan.py" <<'PYEOF'
 import os, tempfile
@@ -14969,7 +15380,7 @@ def make_session(sid, msg, files):
             "keep": str(keep),
             "bwrap": None,
             "artifacts": ["docs/d.md"],
-            "developer": {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_budget_usd": 0.0, "max_attempts": 1},
+            "developer": {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_attempts": 1},
             "attempts": [],
         },
         "gates": {},
@@ -15065,7 +15476,7 @@ def seed(sid, keep):
             "keep": str(keep),
             "bwrap": None,
             "artifacts": ["docs/d.md"],
-            "developer": {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_budget_usd": 0.0, "max_attempts": 1},
+            "developer": {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_attempts": 1},
             "attempts": [],
         },
         "gates": {},
@@ -15325,7 +15736,7 @@ def stopped_attempt(sid, files, during):
     for rel, body in files.items():
         (ov / "upper" / rel).parent.mkdir(parents=True, exist_ok=True)
         (ov / "upper" / rel).write_text(body)
-    developer = {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_budget_usd": 0.0, "max_attempts": 1}
+    developer = {"agent": dev_agent, "model": table.developer.model, "effort": table.developer.effort, "timeout_s": 60, "max_attempts": 1}
     implementation = {"status": "running", "level": "overlay", "keep": str(keep), "bwrap": None, "artifacts": ["docs/d.md", "docs/e.md"], "developer": developer, "attempts": []}
     state = {"schema": ar.STATE_SCHEMA, "id": sid, "phase": "implementing", "head_start": git("rev-parse", "HEAD").strip(), "overlay_dir": str(keep / sid), "choice": {"planner": 1, "agent": dev_agent, "override": False}, "implementation": implementation, "gates": {}}
     ar.write_json(sdir / "state.json", state)

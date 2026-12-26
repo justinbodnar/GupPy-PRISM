@@ -471,7 +471,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:9 01:66 02:60 03:22 04:12 05:5 06:39 07:55 08:14 09:20 10:42 11:49 12:34 13:22 guard:9 19:3"
+PLAN="00:9 01:67 02:60 03:22 04:12 05:5 06:39 07:55 08:14 09:20 10:42 11:49 12:34 13:22 guard:9 19:3"
 GUARD_ARGS=("$@")
 DONE=""
 GROUP_MARK=0
@@ -774,9 +774,9 @@ new_home() { # new_home <dir>: a fake HOME with each stub at its real install pa
   write_stub "$h/.opencode/bin/opencode"
 }
 
-guard_files() { # guard_files <dir>: guard.py, and a guard.toml at guard.py's ceilings, so no fixture's own cases trip a cap (ADR-0056)
+guard_files() { # guard_files <dir>: guard.py, and a guard.toml at guard.py's ceilings, so no fixture's own cases trip a cap (ADR-0056, ADR-0064)
   cp "$GUARD_SRC" "$1/"
-  printf '%s\n' 'schema = 1' '[session]' 'usd = 1000.0' 'spawns = 400' 'wall_hours = 72.0' '[run]' 'usd = 3000.0' 'items = 50' 'commits_ahead = 200' 'wall_hours = 336.0' '[day]' 'usd = 3000.0' 'spawns = 2000' '[landing]' 'files = 400' 'added_lines = 60000' 'removed_lines = 10000' 'removed_files = 50' >"$1/guard.toml"
+  printf '%s\n' 'schema = 2' '[session]' 'spawns = 400' 'wall_hours = 72.0' '[run]' 'items = 50' 'commits_ahead = 200' 'wall_hours = 336.0' '[day]' 'spawns = 2000' '[landing]' 'files = 400' 'added_lines = 60000' 'removed_lines = 10000' 'removed_files = 50' >"$1/guard.toml"
 }
 new_fixture() { # new_fixture: sets FX (a temp repo), FH (its HOME), FT (its TMPDIR), FP (PATH)
   SEQ=$((SEQ + 1))
@@ -803,7 +803,7 @@ if text.count(head) != 1:
     raise SystemExit("agents.toml: want exactly one [developer]")
 before, sep, rest = text.partition(head)
 body, nxt, tail = rest.partition("\n[")
-for key, value in (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"'), ("max_budget_usd", "50.0")):
+for key, value in (("agent", '"claude-code"'), ("model", '"claude-opus-5-5"'), ("effort", '"xhigh"')):
     body, found = re.subn(rf"^{key} = .*$", lambda _: f"{key} = {value}", body, count=1, flags=re.MULTILINE)
     if found != 1:
         raise SystemExit(f"agents.toml: [developer] has no {key}")
@@ -2029,6 +2029,10 @@ named = [line for line in lines if re.search(r"Claude|Codex|OpenCode|Gemini|Anti
 sys.exit(0 if len(named) == 1 and named[0].lstrip().startswith("z. ") else 1)
 PYEOF
 check "01w vendor-neutral: only step z's browser example names an agent" $?
+grep -qF 'every `Session` line in docs/ROADMAP.md with no `Completed`, `Completed by LLM`, or `Completed with autonomous LLM` stamp, top to bottom.' "$ORCH" \
+  && grep -qF 'It stamps the item `Completed with autonomous LLM` and commits the ROADMAP stamp and ledger line through the hook, with no signature and no push, and the next item starts on top of it.' "$ORCH" \
+  && grep -qF '(it stamps `Completed by LLM` for a human-approved session and `Completed with autonomous LLM` for an autonomous run; plain `Completed` is reserved for work a human did and is never written by the runner)' "$ORCH"
+check "01bf ORCHESTRATOR.md names all three ROADMAP provenance stamps" $?
 group_end 01
 
 # --- 02 recommend -------------------------------------------------------------------
@@ -2320,7 +2324,7 @@ import json, sys
 line = json.loads(open(sys.argv[1]).read())
 change = open(sys.argv[2]).read()
 ok = line["task_type"] == "tool" and line["topics"] == ["runner"] and line["roadmap"] == "9.99" and line["gates"]["selection"] is False
-ok = ok and line["judge"]["outcome"] == "scored" and "+Session 9.99 - Completed " in change
+ok = ok and line["judge"]["outcome"] == "scored" and "+Session 9.99 - Completed by LLM " in change
 sys.exit(0 if ok else 1)
 PYEOF
 check "03q the judge and close-draft: the final line carries the classification and the stamp" $?
@@ -2332,7 +2336,7 @@ close_block not-the-passphrase
 check "03s Step 17: a wrong passphrase stops the close at sign, nothing is pushed, and it prints the same command again" $?
 close_block throwaway-passphrase
 expect_rc "03t Step 17: the one command, run again with the passphrase, accepts, signs, bookkeeps and pushes" 0 "pushed session"
-[ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ] && [ "$(git -C "$BARE" log -1 --format=%s "$BRANCH")" = "Bookkeeping for session $SID" ] && grep -q '^Session 9.99 - Completed ' <<<"$(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md")"
+[ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ] && [ "$(git -C "$BARE" log -1 --format=%s "$BRANCH")" = "Bookkeeping for session $SID" ] && grep -q '^Session 9.99 - Completed by LLM ' <<<"$(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md")"
 check "03u and both commits reached the remote, the ROADMAP stamped" $?
 git -C "$FX" remote set-url --push origin git@github.com:owner/repo.git
 ar ci "$SID"
@@ -2751,7 +2755,7 @@ check "08k every self-test on disk is listed, each with covers" $?
 import sys, tomllib
 data = tomllib.load(open(sys.argv[1], "rb"))
 agents = data["agents"]
-ok = data["schema"] == 6 and data["recommend"]["min_cell_plans"] == 5 and data["recommend"]["min_ranked_cells"] == 2
+ok = data["schema"] in (6, 7) and data["recommend"]["min_cell_plans"] == 5 and data["recommend"]["min_ranked_cells"] == 2
 ok = ok and agents["claude-code"]["models"] and agents["codex"]["efforts"] and agents["opencode"]["models"] == []
 sys.exit(0 if ok else 1)
 PYEOF

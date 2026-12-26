@@ -5,8 +5,8 @@
 # every `start` and fails `make agents-check` with exit 3. Nothing here is secret.
 #
 # The prompt always goes on stdin, so no key can name it: the only placeholders are
-# {args}, {session_id}, {model}, {effort} and {usd}, each where its key allows it.
-# {args} expands to readonly_args for the level, then the model, effort and budget flags.
+# {args}, {session_id}, {model} and {effort}, each where its key allows it.
+# {args} expands to readonly_args for the level, then the model and effort flags.
 #
 # readonly_args is per enforcement level. Codex's own sandbox is bubblewrap, which
 # cannot nest, so inside the outer sandbox `-s read-only` would lose its shell entirely.
@@ -43,8 +43,8 @@
 # the developer only, when a red gate is fed back. Planners are never resumed (ADR-0026).
 #
 # [developer] at the end of this file is the project's fixed developer. Only the human
-# chooses or changes it. Its caps are its own, per attempt, and were chosen by the human
-# with no real implementation run behind them; Session 1.42 measures them. Its optional
+# chooses or changes it. Its timeout is its own, per attempt, and was chosen by the human
+# with no real implementation run behind it; Session 1.42 measures it. Its optional
 # max_attempts, 1 to 5 and 3 when absent, is how many rounds a cycle gives it, the first
 # run included; draft-prompt2 binds it, and the approval screen and receipt show it
 # (ADR-0051).
@@ -87,9 +87,10 @@
 # argv, so its model, effort and sandbox ride in it. A builtin_argv review runs only inside
 # the outer sandbox, so `-c sandbox_mode="danger-full-access"` there is what readonly_args'
 # `-s danger-full-access` is: `exec review` has no -s. extract_args is all the findings call
-# gets, so it repeats isolate_args. A reviewer whose agent has no budget_flag has no dollar
-# cap, only its timeout_s. Schema 5 was dropped; only a session approved before that still
-# reads it, through accept (ADR-0036).
+# gets, so it repeats isolate_args. Schema 7 (ADR-0064) removes budget_flag and
+# max_budget_usd; this file stays at schema 6 until the follow-up hand commit drops those
+# retired keys, which the runner already ignores. Schema 5 was dropped; only a session
+# approved before that still reads it, through accept (ADR-0036).
 
 schema = 6
 
@@ -153,7 +154,7 @@ env_pass = []
 # category. antigravity has no list, so a paid agent never reruns its work. An optional [agents.<name>.replacement] table, with keys cyber, bio,
 # frontier_llm, reasoning_extraction, general_harms and default, each a list of at most
 # 4 { model, effort?, agent? } tables, replaces those lists for its agent; every candidate
-# must run on an enabled agent with a native cost cap. A slot spends at most twice its cap.
+# must run on an enabled agent with a model flag. A slot spends at most twice its timeout.
 
 [agents.claude-code]
 enabled = true
@@ -667,7 +668,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 1971
+baseline = 1980
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
@@ -696,7 +697,7 @@ stage_reads = ["src/"]
 [[self_tests]]
 name = "orchestrator"
 argv = ["tools/prism/orchestrator-gate-test.sh"]
-baseline = 462
+baseline = 463
 timeout_s = 1800
 # It pins ORCHESTRATOR.md's text and parses the real ledger.
 covers = ["ORCHESTRATOR.md", "docs/AGENT-REFERENCE.md", "ledger/"]
@@ -706,7 +707,7 @@ name = "guard"
 argv = ["tools/prism/guard-gate-test.sh"]
 # Group 07 signs resume requests with throwaway keys, as init's case 02w does.
 requires = "/usr/bin/ssh-keygen"
-baseline = 69
+baseline = 71
 timeout_s = 1800
 # Every case runs guard.py, or the runner's halt and resume, in temp fixtures; it reads
 # nothing outside tools/prism/ (ADR-0056).
@@ -717,7 +718,7 @@ name = "init"
 argv = ["tools/prism/init-gate-test.sh"]
 # Case 02w runs ssh-keygen -l on synthetic public halves, as an oracle for init's check.
 requires = "/usr/bin/ssh-keygen"
-baseline = 248
+baseline = 249
 timeout_s = 1800
 # Its fixture is HEAD's tree through git archive, with only what differs from HEAD laid
 # over it, so it reads every tools/prism/ file through git (the map), and the rest of the
