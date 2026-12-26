@@ -1,7 +1,7 @@
 ---
 id: "0063"
 title: "Shorter self-test wait"
-status: proposed
+status: accepted
 notes: "Amends ADR-0027 (part-level selection for agent-run), ADR-0029 (scoped canary --parts and --groups), ADR-0041 (section 1 early check before review, section 3 canary borrowing allowance, section 9 --limit), and ADR-0044 (section 1 updated seeds and simulated pass-time bound)."
 date: 2026-12-25
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0063: Shorter self-test wait
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 - **Deciders:** Justin Bodnar
 

@@ -115,5 +115,5 @@ A status only moves forward: Proposed, Accepted, Deprecated, Superseded (it may 
 | [0060](0060-antigravity-cli-as-the-google-agent.md) | Antigravity CLI as the Google agent | Accepted |
 | [0061](0061-check-a-push-before-it-leaves-the-machine.md) | Check a push before it leaves the machine | Accepted |
 | [0062](0062-autonomous-run-resilience-and-copy-self-tests.md) | Autonomous-run resilience and copy self-tests | Accepted |
-| [0063](0063-shorter-self-test-wait.md) | Shorter self-test wait | Proposed |
+| [0063](0063-shorter-self-test-wait.md) | Shorter self-test wait | Accepted |
 | [0064](0064-remove-money-limits-and-stamp-roadmap-provenance.md) | Remove money limits and stamp ROADMAP provenance | Proposed |
