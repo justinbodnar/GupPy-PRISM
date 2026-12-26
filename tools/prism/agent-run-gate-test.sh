@@ -1014,7 +1014,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:26 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:26 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:20 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -4984,6 +4984,8 @@ s = json.load(open(sp))
 s["bindings"]["prompt1"]["file_sha256"] = hashlib.sha256(data).hexdigest()
 json.dump(s, open(sp, "w"))
 PYEOF
+grep -qE '^planner 1 .* timeout_s=[0-9]+ budget_usd=10\.0$' "$SDIR/$BINDING" && grep -qE '^planner 2 .* timeout_s=[0-9]+ budget=no-cost-cap$' "$SDIR/$BINDING"
+r22ah_bind=$?
 ar start "$SID"
 r22ah_start=$RC
 wait_run
@@ -4992,6 +4994,8 @@ new_impl_fixture
 approve2_in_place
 receipt2_edit ' attempts=3' ' budget_usd=50.0 attempts=3'
 rehash2
+grep -qE '^developer .* timeout_s=[0-9]+ budget_usd=50\.0 attempts=3 ' "$SDIR/approvals/prompt2.txt"
+r22ah_e1=$?
 (cd "$FX" && env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/armod.py" "$SCRIPT_UNDER" '
 st = ar.read_state(args[0])
 f1 = ar.verify_receipt(args[0], "prompt2", st)
@@ -5000,13 +5004,15 @@ ok = f1["gate"] == "prompt2"
 r22ah_vr1=$?
 receipt2_edit ' budget_usd=50.0' ' budget=no-cost-cap'
 rehash2
+grep -qE '^developer .* timeout_s=[0-9]+ budget=no-cost-cap attempts=3 ' "$SDIR/approvals/prompt2.txt"
+r22ah_e2=$?
 (cd "$FX" && env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B "$TMP/armod.py" "$SCRIPT_UNDER" '
 st = ar.read_state(args[0])
 f2 = ar.verify_receipt(args[0], "prompt2", st)
 ok = f2["gate"] == "prompt2"
 ' "$SID" >/dev/null 2>&1 </dev/null)
 r22ah_vr2=$?
-[ "$r22ah_start" -eq 0 ] && [ "$r22ah_wait" -eq 0 ] && [ "$r22ah_vr1" -eq 0 ] && [ "$r22ah_vr2" -eq 0 ]
+[ "$r22ah_bind" -eq 0 ] && [ "$r22ah_start" -eq 0 ] && [ "$r22ah_wait" -eq 0 ] && [ "$r22ah_e1" -eq 0 ] && [ "$r22ah_vr1" -eq 0 ] && [ "$r22ah_e2" -eq 0 ] && [ "$r22ah_vr2" -eq 0 ]
 check "22ah pre-1.03 bindings and Prompt #2 receipts with budget_usd= or budget=no-cost-cap pass verify_binding (start) and verify_receipt without a false changed-scope error" $?
 group_end 22
 
@@ -5597,6 +5603,35 @@ expect_rc "27o wait on a finished schema-1 session gives 0" 0 "phase plans_ready
 old_state stopped crashed
 ar wait --timeout 2 "$OLD_ID"
 expect_rc "27p wait on a stopped schema-1 session gives 5" 5 "claude-code: crashed"
+old_state stopped over_budget
+ar status "$OLD_ID"
+r27aa_status=$RC
+o27aa_status="$OUT"
+ar wait --timeout 2 "$OLD_ID"
+[ "$r27aa_status" -eq 0 ] && grep -qF 'planner 1 claude-code: over_budget, enforcement overlay, exit 0, 6 s, cost $0.0871' <<<"$o27aa_status" && ! grep -qF -e 'Traceback' -e 'the tool failed' <<<"$o27aa_status" && [ "$RC" -eq 5 ] && grep -qF 'planner 1 claude-code: over_budget, ' <<<"$OUT" && ! grep -qF -e 'Traceback' -e 'the tool failed' <<<"$OUT"
+check "27aa a stopped schema-1 session whose planner ended over_budget reads in status, and wait on it gives 5, with no tool failure and no traceback" $?
+old_state reported ok
+"$PY" -I - "$OLD/state.json" "$CLAUDE_STUB_VERSION" <<'PYEOF'
+import json, sys
+path, version = sys.argv[1:3]
+s = json.load(open(path))
+# What status reads of a session whose review reached its cap twice, as the runner before
+# ADR-0064 left it: review_failed and reported, with each run's outcome over_budget.
+run = {"mode": "builtin", "outcome": "over_budget", "detail": "the review reached the $10.0 cap", "cost_usd": None, "seconds": 1}
+review = {"status": "failed", "why": "the review did not run: over_budget, the review reached the $10.0 cap", "agent": "claude-code",
+          "requested": {"model": "claude-opus-5-5", "effort": "xhigh"}, "caps": {"timeout_s": 1800, "max_budget_usd": 10.0},
+          "rounds": [{"round": 1, "outcome": "over_budget", "runs": [dict(run, n=1), dict(run, n=2)]}], "findings": {}, "reviewed_commit": "0" * 40}
+s.update(schema=2, gates={"verify": {"status": "green"}, "security": {"status": "green"}, "review": review, "deploy": {"status": "skipped"}},
+         implementation={"status": "review_failed", "mode": "fresh", "level": "overlay", "attempts": [{"n": 1, "outcome": "committed"}], "cost_usd": 0.1234, "commit": "0" * 40,
+                         "developer": {"agent": "claude-code", "model": "claude-opus-5-5", "effort": "xhigh", "timeout_s": 14400, "max_budget_usd": 50.0, "version": version}})
+json.dump(s, open(path, "w"))
+PYEOF
+ar status "$OLD_ID"
+r27ab_status=$RC
+o27ab_status="$OUT"
+ar wait --timeout 2 "$OLD_ID"
+[ "$r27ab_status" -eq 0 ] && grep -qF 'developer claude-code: review_failed, ' <<<"$o27ab_status" && grep -qF 'review: failed, reviewer claude-code claude-opus-5-5/xhigh, 1 round(s), 2 run(s), ' <<<"$o27ab_status" && grep -qF 'the review did not run: over_budget, the review reached the $10.0 cap' <<<"$o27ab_status" && ! grep -qF -e 'Traceback' -e 'the tool failed' <<<"$o27ab_status" && [ "$RC" -eq 5 ] && grep -qF 'the review did not run: over_budget, ' <<<"$OUT" && ! grep -qF -e 'Traceback' -e 'the tool failed' <<<"$OUT"
+check "27ab a reported session whose review ended over_budget reads in status, and wait on it gives 5, with no tool failure and no traceback" $?
 old_state planning running
 ar status "$OLD_ID"
 expect_rc "27q a schema-1 session with no supervisor is orphaned" 0 "claude-code: orphaned"
@@ -13460,13 +13495,13 @@ cycle "$TMP/dev-red-72"
 impl_status_is red_gate && [ "$(attempts_made)" = 1 ] && [ ! -e "$(idir 2)" ] && grep -qF 'the hook stayed red after 1 attempt' <<<"$(ifield detail)"
 check "72k at max_attempts 1 a red hook stops after the one round, with no feedback" $?
 armod '
-dev = {"agent": "claude-code", "model": "m", "effort": "e", "timeout_s": 60, "version": "1"}
+dev = {"agent": "claude-code", "model": "m", "effort": "e", "timeout_s": 60, "max_budget_usd": 1.0, "version": "1"}
 old = ar.bound_attempts(dev)
 odd = [ar.bound_attempts({**dev, "max_attempts": v}) for v in (9, 0, True, "5", 5.0)]
 lines = ar.prompt2_scope_lines({"implementation": {"developer": dev, "artifacts": []}, "choice": {}})
-ok = old == 3 and odd == [3, 3, 3, 3, 3] and ar.bound_attempts({**dev, "max_attempts": 5}) == 5 and " attempts=3 " in lines[1]
+ok = old == 3 and odd == [3, 3, 3, 3, 3] and ar.bound_attempts({**dev, "max_attempts": 5}) == 5 and " attempts=3 " in lines[1] and not any("budget" in line for line in lines)
 '
-check "72l a session drafted before the cap was bound reads 3, and so does a value outside 1 to 5" $?
+check "72l a session drafted before the cap was bound reads 3 with its max_budget_usd in no scope line, and so does a value outside 1 to 5" $?
 draft_binds_four() { # draft-prompt2 binds the table's max_attempts 4; 2 if a step failed
   attempts_are 4
   plans_ready
@@ -13830,6 +13865,25 @@ human_close_auto_refused() { # a green item the human approved: close --auto ref
   ar_notty close "$SID" --auto
   [ "$RC" -eq 3 ] && grep -qF 'only a session approved with --auto closes with --auto' <<<"$OUT" && [ "$(head_76)" = "$before" ]
 }
+edited_approval_refused() { # edited_approval_refused <human|auto>: a green item approved that way, its state.json then edited to say the other: close --auto refuses it and commits nothing; 2 if a step failed
+  local by="$1" other before
+  if [ "$by" = auto ]; then
+    other=human
+    auto_item "edited line"
+  else
+    other=auto
+    rm -f "$conf_c"
+    good_cycle
+  fi
+  [ "$RC" -eq 0 ] || return 2
+  close_ready --no-roadmap
+  [ "$RC" -eq 0 ] || return 2
+  state_edit "s['approvals']['prompt2']['approved_by'] = '$other'"
+  grep -qx "approved_by $by" "$SDIR/approvals/prompt2.txt" && [ "$(sfield approvals | grep -o '"approved_by": "[a-z]*"')" = "\"approved_by\": \"$other\"" ] || return 2
+  before="$(head_76)"
+  ar_notty close "$SID" --auto
+  [ "$RC" -eq 3 ] && grep -qF 'only a session approved with --auto closes with --auto' <<<"$OUT" && [ "$(head_76)" = "$before" ] && [ "$(sfield bookkeeping)" = null ]
+}
 park_moved_head_refused() { # a commit on top of an auto item's: park refuses and moves nothing; 2 if a step failed
   auto_item "parked line"
   [ "$RC" -eq 0 ] || return 2
@@ -13940,6 +13994,10 @@ control run_fixture "76m control: close --auto refuses a green item the human ap
 sabotage2 "76n sabotage: close --auto that skips the approved_by check" $'    if (\n        not auto_approved\n        or receipt_by != "auto"\n        or approval.get("approved_by") != "auto"\n    ):' '    if False:' setup_or_hold human_close_auto_refused
 control run_fixture "76o control: park refuses when a commit sits on the item's" park_moved_head_refused
 sabotage2 "76p sabotage: park that skips the HEAD check" 'if tip != commit:' 'if False:' setup_or_hold park_moved_head_refused
+control run_fixture "76q control: close --auto refuses a green item the human approved whose state.json was edited to say auto" edited_approval_refused human
+sabotage2 "76r sabotage: close --auto that skips the receipt's approved_by" $'        or receipt_by != "auto"\n' '' setup_or_hold edited_approval_refused human
+control run_fixture "76s control: close --auto refuses a green item approved with --auto whose state.json was edited to say human" edited_approval_refused auto
+sabotage2 "76t sabotage: close --auto that skips the state's approved_by" $'        or approval.get("approved_by") != "auto"\n' '' setup_or_hold edited_approval_refused auto
 group_end 76
 
 # --- 77 the guard: hard backstops at the runner (ADR-0056) ------------------------------
@@ -14508,10 +14566,29 @@ good_cycle
 judge_run "$(judge_answer)"
 receipt2_edit ' attempts=3' ' budget=no-cost-cap attempts=3'
 rehash2
+grep -qE '^developer .* timeout_s=[0-9]+ budget=no-cost-cap attempts=3 ' "$SDIR/approvals/prompt2.txt"
+r78y_e=$?
+# The session's records as the runner before ADR-0064 wrote them: a dollar cap beside each
+# timeout, and null for the developer, which is what its receipt's budget=no-cost-cap says,
+# in state.json and in the review.json that its review record binds by sha256.
+state_edit '
+import hashlib, os
+s["implementation"]["developer"]["max_budget_usd"] = None
+for cap in s["caps"]["planners"]:
+    cap["max_budget_usd"] = 10.0
+review = s["gates"]["review"]
+review["caps"]["max_budget_usd"] = 10.0
+data = json.dumps({k: v for k, v in review.items() if k != "review_sha256"}, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n"
+open(os.path.join(os.path.dirname(sys.argv[1]), "review", "review.json"), "wb").write(data)
+review["review_sha256"] = hashlib.sha256(data).hexdigest()
+'
+[ "$(ifield developer | grep -o '"max_budget_usd": [a-z0-9.]*')" = '"max_budget_usd": null' ] && [ "$(sfield caps)" = '{"planners": [{"max_budget_usd": 10.0, "n": 1, "timeout_s": 1800}]}' ] \
+  && [ "$(gfield 'g["review"]["caps"]')" = '{"max_budget_usd": 10.0, "timeout_s": 1800}' ] && grep -qF '"caps":{"max_budget_usd":10.0,"timeout_s":1800}' "$SDIR/review/review.json"
+r78y_s=$?
 ar close-draft "$SID" --roadmap-stamp 9.99
 r78y_1=$RC
 local_finish right
-[ "$r78y_1" -eq 0 ] && [ "$RC" -eq 0 ] && phase_is closed_local \
+[ "$r78y_e" -eq 0 ] && [ "$r78y_s" -eq 0 ] && [ "$r78y_1" -eq 0 ] && [ "$RC" -eq 0 ] && phase_is closed_local \
   && [ "$(git -C "$LOCAL_CK" rev-parse "$BRANCH")" = "$(git -C "$FX" rev-parse HEAD)" ] \
   && grep -qE '^Session 9\.99 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Local item$' "$FX/docs/ROADMAP.md"
 check "78y a pre-1.03 Prompt #2 receipt with budget=no-cost-cap passes close-draft and finish-local and stamps Completed by LLM" $?
@@ -14535,6 +14612,8 @@ s = json.load(open(sp))
 s["close_draft"]["roadmap_sha256"] = hashlib.sha256(plain).hexdigest()
 json.dump(s, open(sp, "w"))
 PYEOF
+grep -qE '^\+Session 9\.99 - Completed [0-9]+/[0-9]+/[0-9]{4} - Local item$' "$SDIR/close/roadmap-change.txt"
+e78z_h=$?
 local_finish right
 r78z_h=$RC
 o78z_h="$OUT"
@@ -14564,12 +14643,14 @@ s = json.load(open(sp))
 s["close_draft"]["roadmap_sha256"] = hashlib.sha256(wrong).hexdigest()
 json.dump(s, open(sp, "w"))
 PYEOF
+grep -qE '^\+Session 9\.99 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Local auto item$' "$SDIR/close/roadmap-change.txt"
+e78z_a=$?
 local_finish right
 r78z_a=$RC
 o78z_a="$OUT"
 ck78z_a="$(git -C "$LOCAL_CK" rev-parse "$BRANCH")"
-[ "$r78z_h" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$o78z_h" && [ "$ck78z_h" = "$LOCAL_78Z_BASE" ] \
-  && [ "$r78z_a" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$o78z_a" && [ "$ck78z_a" = "$LOCAL_78Z_AUTO_BASE" ]
+[ "$e78z_h" -eq 0 ] && [ "$r78z_h" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$o78z_h" && [ "$ck78z_h" = "$LOCAL_78Z_BASE" ] \
+  && [ "$e78z_a" -eq 0 ] && [ "$r78z_a" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$o78z_a" && [ "$ck78z_a" = "$LOCAL_78Z_AUTO_BASE" ]
 check "78z finish-local refuses a pre-upgrade plain Completed stamp on human work and a Completed by LLM stamp on autonomous work" $?
 group_end 78
 
