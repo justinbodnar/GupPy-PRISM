@@ -1014,7 +1014,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:26 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:20 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:26 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:23 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -13998,6 +13998,64 @@ control run_fixture "76q control: close --auto refuses a green item the human ap
 sabotage2 "76r sabotage: close --auto that skips the receipt's approved_by" $'        or receipt_by != "auto"\n' '' setup_or_hold edited_approval_refused human
 control run_fixture "76s control: close --auto refuses a green item approved with --auto whose state.json was edited to say human" edited_approval_refused auto
 sabotage2 "76t sabotage: close --auto that skips the state's approved_by" $'        or approval.get("approved_by") != "auto"\n' '' setup_or_hold edited_approval_refused auto
+approvals_76() { # the guard journal's approval records for this session: their kinds, in journal order
+  "$PY" -I -c 'import json, sys
+print(" ".join(e["kind"] for e in map(json.loads, open(sys.argv[1])) if e.get("kind") in ("auto", "human") and e.get("session") == sys.argv[2]))' "$FG/journal.jsonl" "$SID" 2>/dev/null
+}
+auto_approved_76() { # a Prompt #2 approved with --auto, and not started; 2 if a step failed
+  rm -f "$conf_c"
+  plans_ready
+  [ "$RC" -eq 0 ] || return 2
+  draft2
+  [ "$RC" -eq 0 ] || return 2
+  ar_notty approve "$SID" prompt2 --auto
+  [ "$RC" -eq 0 ] || return 2
+}
+says_human_76() { grep -qx 'approved_by human' "$SDIR/approvals/prompt2.txt" && [ "$(sfield approvals | grep -o '"approved_by": "[a-z]*"')" = '"approved_by": "human"' ]; }
+human_after_auto_stamp() { # an item approved with --auto, then by the human at their terminal, to its close draft: stamped Completed by LLM, and the guard journal holds its auto record, then its human one; 2 if a step failed
+  printf '%s\n' '# Roadmap' 'Session 9.98 - The first item' >"$FX/docs/ROADMAP.md"
+  git -C "$FX" add -A
+  git -C "$FX" commit -q --no-verify -m roadmap
+  git -C "$FX" push -q origin "$BRANCH"
+  auto_approved_76 || return 2
+  ar_approve "$SID" prompt2
+  [ "$RC" -eq 0 ] && says_human_76 || return 2
+  printf 'echo "approved twice" >>docs/d.md\n' >"$TMP/dev-76-twice"
+  developer_does <"$TMP/dev-76-twice"
+  ar implement "$SID"
+  [ "$RC" -eq 0 ] || return 2
+  wait_impl
+  [ "$RC" -eq 0 ] || return 2
+  close_ready --roadmap-stamp 9.98
+  [ "$RC" -eq 0 ] || return 2
+  grep -q '^+Session 9\.98 - Completed by LLM [0-9/]* - The first item$' "$SDIR/close/roadmap-change.txt" && [ "$(approvals_76)" = "auto human" ]
+}
+control new_impl_fixture "76u control: an item approved with --auto, then by the human at their terminal, is stamped Completed by LLM, and the guard journal holds its auto record, then its human one" human_after_auto_stamp
+sabotage2 "76v sabotage: the human's approval that the guard journal never hears of" $'        if gate == "prompt2":\n            guard_human_approve(sid)\n' '' setup_or_hold human_after_auto_stamp
+NOTE76='note - the guard journal could not record this approval ('
+noted_76() { # noted_76 [reason]: the last approval went through, its receipt says human, and it printed that note once, with that reason
+  [ "$RC" -eq 0 ] && grep -qF "approved session $SID gate prompt2" <<<"$OUT" && says_human_76 && [ "$(grep -cF "$NOTE76" <<<"$OUT")" -eq 1 ] && grep -qF "$NOTE76${1:-}" <<<"$OUT" && grep -qF 'so a session that was once approved with --auto would still be stamped as autonomous' <<<"$OUT"
+}
+new_impl_fixture
+auto_approved_76
+rc76w=$?
+r76w=""
+cp "$FG/journal.jsonl" "$TMP/f$SEQ/journal.good"
+printf '{"cut' >>"$FG/journal.jsonl"
+cp "$FG/journal.jsonl" "$TMP/f$SEQ/journal.cut"
+ar_approve "$SID" prompt2
+noted_76 'the journal is broken at line ' && cmp -s "$TMP/f$SEQ/journal.cut" "$FG/journal.jsonl" || r76w="$r76w cut"
+cp "$TMP/f$SEQ/journal.good" "$FG/journal.jsonl"
+mv "$FG/lock" "$TMP/f$SEQ/lock.away"
+mkdir "$FG/lock"
+ar_approve "$SID" prompt2
+noted_76 || r76w="$r76w lock"
+rmdir "$FG/lock" && mv "$TMP/f$SEQ/lock.away" "$FG/lock" || r76w="$r76w lock-back"
+A76W="$(approvals_76)"
+ar_approve "$SID" prompt2
+[ "$rc76w" -eq 0 ] && [ -z "$r76w" ] && [ "$A76W" = "auto" ] && [ "$RC" -eq 0 ] && ! grep -qF "$NOTE76" <<<"$OUT" && [ "$(approvals_76)" = "auto human" ] && phase_is prompt2_approved
+check "76w the human's approval that the guard journal cannot record, its chain cut short or its lock unopenable, still approves and says so in one note, and the next one, with the journal back, records it and says nothing" $?
+[ "$rc76w" -eq 0 ] && [ -z "$r76w" ] || printf '        setup %s; no approval with its one note for:%s; records before the last approval: %s\n' "$rc76w" "$r76w" "$A76W"
 group_end 76
 
 # --- 77 the guard: hard backstops at the runner (ADR-0056) ------------------------------

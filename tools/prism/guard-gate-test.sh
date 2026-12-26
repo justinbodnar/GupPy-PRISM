@@ -48,7 +48,7 @@ for t in git ssh-keygen setsid sha256sum; do
   fi
 done
 
-PLAN=73
+PLAN=81
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/guard.XXXXXX")" || exit 1
 TMP="$(realpath "$TMP")"
 N=0
@@ -791,6 +791,132 @@ o1="$OUT"
 g admit --session r2 --role developer
 [ "$r0" -eq 0 ] && [ "$r1" -eq 3 ] && grep -qF 'guard_run_wall_hours' <<<"$o1" && [ "$RC" -eq 0 ]
 check "09e an item's agents are held to their run's wall hours at admit, and a session outside the run is admitted" $?
+latest_approval_decides() { # no record is no, an auto yes, a later human no, a second auto yes again; another session's or checkout's human changes nothing
+  OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+guard = g.Guard.here(g.Path(sys.argv[2]))
+seen = []
+def note():
+    seen.append(g.auto_stands(guard.view(), guard.ck, "o1"))
+def add(kind, ck=guard.ck, sid="o1"):
+    with g.locked(guard.directory):
+        v = g.read_view(guard.directory)
+        g.append(guard.directory, v, {"kind": kind, "checkout": ck, "session": sid})
+note()
+add("auto")
+note()
+add("human", sid="o2")
+add("human", ck=guard.ck + "-other")
+note()
+add("human")
+note()
+add("auto")
+note()
+print(seen)
+PY
+  )"
+  [ "$?" -eq 0 ] && [ "$OUT" = "[False, True, True, False, True]" ]
+}
+human_approves() { # human_approves <session>: Guard.human in the fixture, on its guard dir; sets OUT (True when it wrote the record) and RC
+  OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" "$1" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+print(g.Guard.here(g.Path(sys.argv[2])).human(sys.argv[3]))
+PY
+  )"
+  RC=$?
+}
+human_recorded_once() { # one human record after an --auto approval, none for a session never approved with --auto, none for a second call
+  g auto --session h1 --remote origin --branch master --check-remote
+  [ "$RC" -eq 0 ] || return 1
+  cp "$FG/journal.jsonl" "$TMP/j09g"
+  human_approves h0
+  [ "$RC" -eq 0 ] && [ "$OUT" = False ] && cmp -s "$TMP/j09g" "$FG/journal.jsonl" || return 1
+  human_approves h1
+  [ "$RC" -eq 0 ] && [ "$OUT" = True ] && [ "$(($(wc -l <"$TMP/j09g") + 1))" -eq "$(wc -l <"$FG/journal.jsonl")" ] && [ "$(grep -c "\"checkout\":\"$FX\",.*\"kind\":\"human\",.*\"session\":\"h1\"}\$" "$FG/journal.jsonl")" -eq 1 ] || return 1
+  cp "$FG/journal.jsonl" "$TMP/j09g"
+  human_approves h1
+  [ "$RC" -eq 0 ] && [ "$OUT" = False ] && cmp -s "$TMP/j09g" "$FG/journal.jsonl"
+}
+broken_chain_not_extended() { # no journal is made where none is, and a chain that is cut short after an --auto approval gets no line
+  human_approves j1
+  [ "$RC" -eq 0 ] && [ "$OUT" = False ] && [ ! -e "$FG/journal.jsonl" ] || return 1
+  g auto --session j1 --remote origin --branch master --check-remote
+  [ "$RC" -eq 0 ] || return 1
+  printf '{"cut' >>"$FG/journal.jsonl"
+  cp "$FG/journal.jsonl" "$TMP/j09j"
+  human_approves j1
+  [ "$RC" -eq 0 ] && [ "$OUT" = False ] && cmp -s "$TMP/j09j" "$FG/journal.jsonl"
+}
+fixture
+latest_approval_decides
+check "09f the journal's latest approval record for a checkout's session decides whether its --auto approval stands, in journal order" $?
+fixture
+human_recorded_once
+check "09g Guard.human records the human's approval once over an --auto approval that stands, and adds no line for a session never approved with --auto or for a second call" $?
+fixture
+write_toml "$FX/tools/prism/guard.toml" run.items=2
+up 'two items'
+g auto --session i1 --remote origin --branch master --check-remote
+r1=$RC
+human_approves i1
+o2="$OUT"
+g verify
+r3=$RC
+o3="$OUT"
+g auto --session i2 --remote origin --branch master --check-remote
+r4=$RC
+g auto --session i3 --remote origin --branch master --check-remote
+[ "$r1" -eq 0 ] && [ "$o2" = True ] && [ "$r3" -eq 0 ] && grep -qF 'chain intact' <<<"$o3" && [ "$r4" -eq 0 ] && [ "$RC" -eq 3 ] && grep -qF 'guard_run_items' <<<"$OUT"
+check "09h a journal that holds a human record verifies, and its session still counts as an item of its run: the item cap refuses the same third item" $?
+fixture
+g admit --session s1 --role planner
+r1=$RC
+OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/home" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "$PY" -I -B -S - "$FX/tools/prism/guard.py" "$FX" 2>&1 <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("g", sys.argv[1])
+g = importlib.util.module_from_spec(spec)
+sys.modules["g"] = g
+spec.loader.exec_module(g)
+guard = g.Guard.here(g.Path(sys.argv[2]))
+# A line another copy's newer guard.py wrote, of a kind this reader has no branch for.
+with g.locked(guard.directory):
+    v = g.read_view(guard.directory)
+    g.append(guard.directory, v, {"kind": "a-kind-of-a-later-guard", "checkout": guard.ck, "session": "s1", "word": "x"})
+view = guard.view()
+print(view.problem, len(view.entries), view.entries[-1]["kind"])
+PY
+)"
+r2=$?
+o2="$OUT"
+g admit --session s1 --role planner
+r3=$RC
+g verify
+r4=$RC
+o4="$OUT"
+# The same for a human record and a guard.py with no branch for one, as an older copy's.
+g auto --session s1 --remote origin --branch master --check-remote
+r5=$RC
+human_approves s1
+o6="$OUT"
+mutant $'    elif kind == "human":\n        view.humans.append(dict(e))\n' ''
+r7=$?
+g verify
+r8=$RC
+o8="$OUT"
+g admit --session s1 --role planner
+[ "$r1" -eq 0 ] && [ "$r2" -eq 0 ] && [ "$o2" = "None 4 a-kind-of-a-later-guard" ] && [ "$r3" -eq 0 ] && [ "$r4" -eq 0 ] && grep -qF 'chain intact' <<<"$o4" && [ "$r5" -eq 0 ] && [ "$o6" = True ] && [ "$r7" -eq 0 ] && [ "$r8" -eq 0 ] && grep -qF 'chain intact' <<<"$o8" && [ "$RC" -eq 0 ]
+check "09i a record of a kind the reader does not know leaves the journal verified and its chain open to the next admission, and so does a human record for a guard.py with no branch for it, as an older copy's" $?
+fixture
+broken_chain_not_extended
+check "09j Guard.human makes no journal where none is, and never extends a chain that is cut short" $?
 
 # --- 10 where the journal lives -------------------------------------------------------
 OUT="$(env -i PATH=/usr/bin:/bin HOME="$TMP/elsewhere" XDG_STATE_HOME="$TMP/elsewhere" "$PY" -I -B -S - "$GUARD_SRC" <<'PYEOF'
@@ -847,6 +973,9 @@ spawns_capped() { write_toml "$FX/tools/prism/guard.toml" session.spawns=1 && g 
 sabotage "12e sabotage: no agent-count cap" 'if len(mine) + 1 > lim["session_spawns"]:' 'if False:' spawns_capped
 sabotage "12f sabotage: the --auto trust check takes an unverified tracking ref" 'if not policy.verified or not policy.upstream_sha:' 'if False:' forged_ref_refused
 sabotage "12g sabotage: the commits-ahead count trusts an unverified tracking ref" 'if not (policy.verified and policy.upstream_sha):' 'if False:' unverified_count_refused
+sabotage "12h sabotage: any --auto record counts, whatever came after it" 'return last["auto"] > last["human"]' 'return last["auto"] >= 0' latest_approval_decides
+sabotage "12i sabotage: Guard.human writes its record whatever the journal holds" 'if view.problem is not None or not auto_stands(view, self.ck, sid):' 'if False:' human_recorded_once
+sabotage "12j sabotage: Guard.human extends a broken chain" 'if view.problem is not None or not auto_stands(view, self.ck, sid):' 'if not auto_stands(view, self.ck, sid):' broken_chain_not_extended
 
 # --- 13 findings from ROADMAP 2.02's review, fixed by hand -----------------------------
 gpy() { # gpy <args...> <<'PY': python with the fixture's guard.py loaded as g, on the fixture's guard dir; sets OUT, RC

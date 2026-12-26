@@ -607,6 +607,7 @@ class View:
     halts: dict[str, dict[str, object]] = field(default_factory=dict)
     resumes: int = 0
     autos: list[dict[str, object]] = field(default_factory=list)
+    humans: list[dict[str, object]] = field(default_factory=list)
     supervisors: list[dict[str, object]] = field(default_factory=list)
 
 
@@ -703,8 +704,27 @@ def fold(view: View, e: Mapping[str, object]) -> None:
             )
     elif kind == "auto":
         view.autos.append(dict(e))
+    elif kind == "human":
+        view.humans.append(dict(e))
     elif kind == "supervisor":
         view.supervisors.append(dict(e))
+
+
+def auto_stands(view: View, ck: str, sid: str) -> bool:
+    """Whether the journal's latest approval record for this checkout's session is an
+    --auto one. Journal order decides: the human's approval at the terminal after it ends
+    it, an --auto approval after that makes it stand again, and no record is no."""
+    last = {"auto": -1.0, "human": -1.0}
+    for kind, records in (("auto", view.autos), ("human", view.humans)):
+        for r in records:
+            seq = r.get("seq")
+            if (
+                isinstance(seq, int | float)
+                and r.get("checkout") == ck
+                and r.get("session") == sid
+            ):
+                last[kind] = float(seq)
+    return last["auto"] > last["human"]
 
 
 def append(directory: Path, view: View, record: dict[str, object]) -> dict[str, object]:
@@ -1138,6 +1158,23 @@ class Guard:
                 view,
                 {"kind": "auto", "checkout": self.ck, "session": sid, "upstream": tip},
             )
+
+    def human(self, sid: str) -> bool:
+        """The human approved this session's Prompt #2 at their terminal. It goes on
+        record only over an --auto approval that stands, so the journal's latest approval
+        record says who approved last and a session never approved with --auto adds no
+        line. A journal that is missing or broken gets nothing: it shows no approval to
+        answer, and a broken chain is never extended. True when it wrote the record."""
+        with locked(self.directory):
+            view = read_view(self.directory)
+            if view.problem is not None or not auto_stands(view, self.ck, sid):
+                return False
+            append(
+                self.directory,
+                view,
+                {"kind": "human", "checkout": self.ck, "session": sid},
+            )
+        return True
 
     def halt(self, host: bool, by: str) -> dict[str, object]:
         """The latch, in the journal, so deleting the halt file resumes nothing."""

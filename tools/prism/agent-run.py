@@ -8261,7 +8261,10 @@ def approve_on(tty: int, sid: str, gate: str) -> int:
             raise Refused(
                 f"{NAME}: FAIL - session {sid}: not approved, nothing written"
             )
-        return record_approval(sid, gate, state, screen, review, "human")
+        done = record_approval(sid, gate, state, screen, review, "human")
+        if gate == "prompt2":
+            guard_human_approve(sid)
+        return done
     finally:
         os.close(lock_fd)
 
@@ -8781,6 +8784,25 @@ def guard_auto_approve(sid: str, state: JsonObject) -> None:
         raise Refused(
             f"{NAME}: FAIL - session {sid}: {exc.stop_reason}: {exc}"
         ) from None
+
+
+def guard_human_approve(sid: str) -> None:
+    """The human's own approval of Prompt #2, on record in the guard journal when an
+    --auto approval of this session stands there, so the ROADMAP stamp follows the latest
+    approval (ADR-0064). It never fails or undoes the approval: a guard that cannot load,
+    or a journal that cannot be read, verified or written, is one note."""
+    try:
+        g = guard_obj()
+        problem = None if g.human(sid) else g.view().problem
+    except Exception as exc:
+        problem = str(exc) or type(exc).__name__
+    if problem in (None, "missing"):
+        return
+    print(
+        f"{NAME}: note - the guard journal could not record this approval ({problem}), "
+        "so a session that was once approved with --auto would still be stamped as "
+        "autonomous"
+    )
 
 
 def guard_auto_close(sid: str, state: Mapping[str, object], commit: str) -> None:
@@ -19055,7 +19077,9 @@ JOURNAL_RESUME = (
 def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
     """True when any of the three provenance records says this session was approved with
     --auto: the hash-checked Prompt #2 receipt, state.json, or the host-wide guard
-    journal (ADR-0064). Raises ReceiptRefused if the receipt is missing, altered, or
+    journal (ADR-0064). The journal counts by its latest approval record for the session,
+    so the human's approval at the terminal after an --auto one, which approve records
+    there, ends it. Raises ReceiptRefused if the receipt is missing, altered, or
     unreadable, and JournalRefused if the guard journal cannot be read or verified, or
     is missing for a guard-aware session."""
     data = read_receipt(sid, "prompt2")
@@ -19074,7 +19098,7 @@ def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
             f"the guard journal cannot be read ({exc}), {JOURNAL_UNKNOWN}. Fix that "
             "and run this again"
         ) from None
-    if any(a.get("checkout") == g.ck and a.get("session") == sid for a in view.autos):
+    if guard_module().auto_stands(view, g.ck, sid):
         return True
     if view.problem is not None and view.problem != "missing":
         raise JournalRefused(

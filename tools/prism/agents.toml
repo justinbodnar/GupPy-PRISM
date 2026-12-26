@@ -657,7 +657,7 @@ covers = [
 [[self_tests]]
 name = "agent-run"
 argv = ["tools/prism/agent-run-gate-test.sh"]
-baseline = 2001
+baseline = 2004
 timeout_s = 3600
 # Case 51x closes a fixture on copies of the real ADR-0031 and ADR-0032 (ADR-0032).
 covers = [
@@ -696,7 +696,7 @@ name = "guard"
 argv = ["tools/prism/guard-gate-test.sh"]
 # Group 07 signs resume requests with throwaway keys, as init's case 02w does.
 requires = "/usr/bin/ssh-keygen"
-baseline = 73
+baseline = 81
 timeout_s = 1800
 # Every case runs guard.py, or the runner's halt and resume, in temp fixtures; it reads
 # nothing outside tools/prism/ (ADR-0056).
