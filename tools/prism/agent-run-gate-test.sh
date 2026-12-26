@@ -1014,7 +1014,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:26 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:23 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:28 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:33 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:23 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -8445,6 +8445,54 @@ PYEOF
 journal_named() { # journal_named <what is wrong> <what to do>: the last refusal names the guard journal with both, and never the receipt
   [ "$RC" -eq 3 ] && grep -qF "the guard journal $1" <<<"$OUT" && grep -qF "$2" <<<"$OUT" && ! grep -qF 'receipt refused' <<<"$OUT"
 }
+redraft_hint() { # redraft_hint [item]: the last refusal names the close-draft that writes the stamp the runner derives, for 9.99 unless an item is given
+  grep -qF "Drafting the close again with \`tools/prism/agent-run close-draft $SID --roadmap-stamp ${1:-9.99}\` writes the stamp the runner derives" <<<"$OUT"
+}
+not_a_stamp() { # not_a_stamp <label> <line>: the last refusal says that line reads as a completion stamp the runner does not write, gives the shape with that label and says to reword
+  [ "$RC" -eq 3 ] && grep -qF "reads as a completion stamp but is not one the runner writes: '$2'" <<<"$OUT" && grep -qF "'Session <item> - $1 <M/D/YYYY> - <text>'" <<<"$OUT" && grep -qF 'reword a description that only begins with the word Completed' <<<"$OUT"
+}
+where_it_stands() { # where_it_stands: the last refusal says 9.98's stamp is written again, and that a stamped line can only be rewritten where it stands
+  [ "$RC" -eq 3 ] && grep -qF "writes Session 9.98's stamp 'Completed 1/2/2026' again: a line that is stamped already can only be rewritten where it stands, once, by a replace of that very line" <<<"$OUT"
+}
+draft_as_is() { # draft_as_is: every file of the close draft as it stands, or none before the first draft
+  if [ -d "$SDIR/close" ]; then tree_sum "$SDIR/close"; else echo none; fi
+}
+plain_stamped_accept() { # plain_stamped_accept: the close draft and the accept as the older runner wrote them, their stamp plain Completed, with state.json agreeing with the accept
+  "$PY" -I - "$SDIR/approvals/accept.txt" "$SDIR/close/roadmap-change.txt" "$SDIR/state.json" <<'PYEOF'
+import hashlib, json, os, sys
+ap, cp_path, sp = sys.argv[1:4]
+plain = open(cp_path, encoding="ascii").read().replace("Completed by LLM ", "Completed ", 1).encode("ascii")
+open(cp_path, "wb").write(plain)
+old_lines = open(ap, encoding="ascii").read().splitlines()
+new_lines = []
+for line in old_lines:
+    if line.startswith("roadmap_change_sha256 "):
+        new_lines.append("roadmap_change_sha256 " + hashlib.sha256(plain).hexdigest())
+    elif line.startswith("roadmap +Session ") and " - Completed by LLM " in line:
+        new_lines.append(line.replace("Completed by LLM ", "Completed ", 1))
+    else:
+        new_lines.append(line)
+adata = ("\n".join(new_lines) + "\n").encode("ascii")
+open(ap, "wb").write(adata)
+os.chmod(ap, 0o600)
+s = json.load(open(sp))
+s["approvals"]["accept"]["file_sha256"] = hashlib.sha256(adata).hexdigest()
+json.dump(s, open(sp, "w"))
+PYEOF
+}
+close_on_pty() { # close_on_pty: the human's close in the fixture, on a private pty that types the approval key's passphrase; sets OUT, RC
+  if [ ! -e "$FX/.venv/bin/python" ]; then
+    mkdir -p "$FX/.venv/bin"
+    ln -s "$PY" "$FX/.venv/bin/python"
+    printf '.venv/\n' >>"$FX/.git/info/exclude"
+  fi
+  if [ ! -e "$FX/tools/prism/agent-run" ]; then
+    cp "$HERE/agent-run" "$FX/tools/prism/agent-run"
+    printf '/tools/prism/agent-run\n' >>"$FX/.git/info/exclude"
+  fi
+  OUT="$("$PY" -I -B -S "$TMP/close-pty.py" "$FX" throwaway-passphrase -- "${CLOSE_WRAP[@]}" /usr/bin/env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "${CLOSE_ENV[@]}" tools/prism/agent-run close "$SID" 2>&1 </dev/null)"
+  RC=$?
+}
 roadmap_fixture
 good_cycle
 ar close-draft "$SID" --roadmap-stamp 9.99
@@ -8624,40 +8672,32 @@ change_file "$TMP/f$SEQ/plain-stamp" replace 3 'Session 9.99 - A change' 'Sessio
 change_file "$TMP/f$SEQ/auto-stamp" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed with autonomous LLM 1/2/2026 - A change'
 change_file "$TMP/f$SEQ/llm-stamp" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed by LLM 1/2/2026 - A change'
 ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/plain-stamp"
-[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && redraft_hint || r45u=0
 ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/auto-stamp"
-[ "$RC" -eq 3 ] && grep -qF "requires 'Completed by LLM'" <<<"$OUT" || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "requires 'Completed by LLM'" <<<"$OUT" && redraft_hint || r45u=0
 ar close-draft "$SID" --roadmap-stamp 9.99
 [ "$RC" -eq 0 ] || r45u=0
 cp "$TMP/f$SEQ/plain-stamp" "$SDIR/close/roadmap-change.txt"
 ar accept "$SID"
-[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && [ ! -e "$SDIR/approvals/accept.txt" ] || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && redraft_hint && [ ! -e "$SDIR/approvals/accept.txt" ] || r45u=0
 ar close-draft "$SID" --roadmap-stamp 9.99
 accept_and_sign
-"$PY" -I - "$SDIR/approvals/accept.txt" "$SDIR/close/roadmap-change.txt" "$SDIR/state.json" <<'PYEOF'
-import hashlib, json, os, sys
-ap, cp_path, sp = sys.argv[1:4]
-plain = open(cp_path, encoding="ascii").read().replace("Completed by LLM ", "Completed ", 1).encode("ascii")
-open(cp_path, "wb").write(plain)
-old_lines = open(ap, encoding="ascii").read().splitlines()
-new_lines = []
-for line in old_lines:
-    if line.startswith("roadmap_change_sha256 "):
-        new_lines.append("roadmap_change_sha256 " + hashlib.sha256(plain).hexdigest())
-    elif line.startswith("roadmap +Session 9.99 - Completed by LLM "):
-        new_lines.append(line.replace("Completed by LLM ", "Completed ", 1))
-    else:
-        new_lines.append(line)
-adata = ("\n".join(new_lines) + "\n").encode("ascii")
-open(ap, "wb").write(adata)
-os.chmod(ap, 0o600)
-s = json.load(open(sp))
-s["approvals"]["accept"]["file_sha256"] = hashlib.sha256(adata).hexdigest()
-json.dump(s, open(sp, "w"))
-PYEOF
+plain_stamped_accept
 sign_file "$SDIR/approvals/accept.txt"
+SIGNED45U="$(sed -n 's/^roadmap +//p' "$SDIR/approvals/accept.txt")"
+grep -qxE 'Session 9\.99 - Completed [0-9]+/[0-9]+/[0-9]{4} - A change' <<<"$SIGNED45U" || r45u=0
 ar bookkeep "$SID"
-[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" || r45u=0
+[ "$RC" -eq 0 ] || r45u=0
+ar push "$SID"
+[ "$RC" -eq 0 ] && phase_is pushed || r45u=0
+"$PY" -I - "$BARE" "$BRANCH" "$SIGNED45U" <<'PYEOF' || r45u=0
+import subprocess, sys
+bare, branch, signed = sys.argv[1:4]
+new = subprocess.run(["git", "--git-dir", bare, "show", f"{branch}:docs/ROADMAP.md"], capture_output=True, check=True).stdout.split(b"\n")
+old = subprocess.run(["git", "--git-dir", bare, "show", f"{branch}^^:docs/ROADMAP.md"], capture_output=True, check=True).stdout.split(b"\n")
+changed = [i for i in range(len(old)) if old[i] != new[i]]
+sys.exit(0 if len(old) == len(new) and changed == [2] and new[2] == signed.encode("ascii") else 1)
+PYEOF
 roadmap_fixture
 rm -f "$conf_c"
 plans_ready
@@ -8670,19 +8710,174 @@ judge_run "$(judge_answer)"
 change_file "$TMP/f$SEQ/plain-stamp-a" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed 1/2/2026 - A change'
 change_file "$TMP/f$SEQ/llm-stamp-a" replace 3 'Session 9.99 - A change' 'Session 9.99 - Completed by LLM 1/2/2026 - A change'
 ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/plain-stamp-a"
-[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && redraft_hint || r45u=0
 ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/llm-stamp-a"
-[ "$RC" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$OUT" || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$OUT" && redraft_hint || r45u=0
 ar close-draft "$SID" --roadmap-stamp 9.99
 HEAD45U="$(git -C "$FX" rev-parse HEAD)"
 cp "$TMP/f$SEQ/llm-stamp-a" "$SDIR/close/roadmap-change.txt"
 ar_notty close "$SID" --auto
-[ "$RC" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$OUT" && redraft_hint && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
 cp "$TMP/f$SEQ/plain-stamp-a" "$SDIR/close/roadmap-change.txt"
 ar_notty close "$SID" --auto
-[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
+[ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && redraft_hint && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
 [ "$r45u" = 1 ]
-check "45u close-draft --roadmap-change, accept, bookkeep and close --auto all refuse plain Completed and mismatched LLM/autonomous stamps" $?
+check "45u close-draft --roadmap-change, accept and close --auto all refuse plain Completed and mismatched LLM/autonomous stamps, and name the close-draft that writes the derived stamp, while bookkeep and push take an accept the human signed with plain Completed and push exactly the signed line" $?
+
+# A line of a ROADMAP change that reads as a completion stamp is a line the ROADMAP has
+# stamped already, its label and date kept, or this session's own new stamp as the runner
+# writes it (ADR-0064). 45u is a new stamp with the wrong label; these are a stamped line
+# and a line that only looks like a stamp. One human-approved session serves the first five.
+roadmap_fixture
+printf '%s\n' 'Session 9.92 - Completed with autonomous LLM 1/2/2026 - Done auto' >>"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m 'a line an autonomous run stamped'
+git -C "$FX" push -q origin "$BRANCH"
+good_cycle
+judge_run "$(judge_answer)"
+d45aa="$(draft_as_is)"
+change_file "$TMP/f$SEQ/restamp" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed by LLM 1/2/2026 - Done before'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/restamp"
+[ "$RC" -eq 3 ] && grep -qF "restamps Session 9.98, which docs/ROADMAP.md at the session's commit has stamped already as 'Completed 1/2/2026'" <<<"$OUT"
+r45aa_1=$?
+change_file "$TMP/f$SEQ/redate" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed 1/3/2026 - Done before'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/redate"
+[ "$RC" -eq 3 ] && grep -qF 'restamps Session 9.98' <<<"$OUT" && grep -qF 'a line that is stamped already keeps its label and its date' <<<"$OUT"
+r45aa_2=$?
+[ "$r45aa_1" -eq 0 ] && [ "$r45aa_2" -eq 0 ] && [ "$(draft_as_is)" = "$d45aa" ]
+check "45aa a change that gives a line the ROADMAP has stamped already this session's own label, or another date, is refused as a restamp" $?
+[ "$r45aa_1$r45aa_2" = 00 ] || printf '        the label %s, the date %s: %s\n' "$r45aa_1" "$r45aa_2" "$(head -c 400 <<<"$OUT")"
+d45ag="$(draft_as_is)"
+change_file "$TMP/f$SEQ/carried-in" insert-after 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed 1/2/2026 - More done before'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/carried-in"
+where_it_stands
+r45ag_1=$?
+change_file "$TMP/f$SEQ/carried-over" replace 3 'Session 9.99 - A change' 'Session 9.98 - Completed 1/2/2026 - A change'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/carried-over"
+where_it_stands
+r45ag_2=$?
+change_file "$TMP/f$SEQ/twice" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed 1/2/2026 - Done before'
+sed -i 's|^end$|+Session 9.98 - Completed 1/2/2026 - A change\nend|' "$TMP/f$SEQ/twice"
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/twice"
+where_it_stands && [ "$(grep -c '^+Session 9\.98 - Completed 1/2/2026 - ' "$TMP/f$SEQ/twice")" = 2 ]
+r45ag_3=$?
+[ "$(draft_as_is)" = "$d45ag" ]
+r45ag_4=$?
+change_file "$TMP/f$SEQ/beside" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed 1/2/2026 - Done before'
+sed -i 's|^end$|+Session 9.98b - A part split off\nend|' "$TMP/f$SEQ/beside"
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/beside"
+[ "$r45ag_1" -eq 0 ] && [ "$r45ag_2" -eq 0 ] && [ "$r45ag_3" -eq 0 ] && [ "$r45ag_4" -eq 0 ] && [ "$RC" -eq 0 ] && grep -qxF '+Session 9.98b - A part split off' "$SDIR/close/roadmap-change.txt" && cmp -s "$TMP/f$SEQ/beside" "$SDIR/close/roadmap-change.txt"
+check "45ag a stamped line's stamp is refused anywhere but where it stands: in an insert-after, in a replace of another line, and a second time in the replace of its own line, while that replace may add another line beside it" $?
+[ "$r45ag_1$r45ag_2$r45ag_3$r45ag_4" = 0000 ] || printf '        the insert-after %s, the other line %s, the second time %s, the draft unchanged %s: %s\n' "$r45ag_1" "$r45ag_2" "$r45ag_3" "$r45ag_4" "$(head -c 400 <<<"$OUT")"
+r45ab=""
+d45ab="$(draft_as_is)"
+for line in 'Session 9.99 - Completed on 12/25/2026 - A change' '**Session 9.99** - Completed 12/25/2026 - A change' 'Session 9.99 - completed 12/25/2026 - A change' '1. Session 9.99 - Completed 12/25/2026 - A change' '- Session 9.99 - Completed by LLM 12/25/2026 - A change' \
+  '> Session 9.99 - Completed 12/25/2026 - A change' '# Session 9.99 - Completed 12/25/2026 - A change' '- [x] Session 9.99 - Completed 12/25/2026 - A change' '| Session 9.99 | Completed 12/25/2026 | A change |' 'Session 9.99 (Completed 12/25/2026) - A change' '[Session 9.99] - Completed 12/25/2026 - A change'; do
+  change_file "$TMP/f$SEQ/alike" replace 3 'Session 9.99 - A change' "$line"
+  ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/alike"
+  not_a_stamp 'Completed by LLM' "$line" || r45ab="$r45ab [$line]"
+done
+[ -z "$r45ab" ] && [ "$(draft_as_is)" = "$d45ab" ]
+r45ab_1=$?
+change_file "$TMP/f$SEQ/prose-ok" replace 3 'Session 9.99 - A change' 'Session 9.99 - Mark completed items'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/prose-ok"
+[ "$r45ab_1" -eq 0 ] && [ "$RC" -eq 0 ] && cmp -s "$TMP/f$SEQ/prose-ok" "$SDIR/close/roadmap-change.txt"
+check "45ab a line that only reads as a stamp is refused, with the shape the runner writes: Completed on a date, a bold Session, a lowercase completed, a numbered, bulleted, quoted, heading or task-list line, a table row, and parentheses or brackets around the word or the Session; a line whose first word after the item is not completed is taken" $?
+[ -z "$r45ab" ] || printf '        not refused as reading like a stamp:%s\n' "$r45ab"
+[ "$r45ab_1" -ne 0 ] || [ "$RC" -eq 0 ] || printf '        refused, though completed is not its first word: %s\n' "$(head -c 400 <<<"$OUT")"
+d45ac="$(draft_as_is)"
+change_file "$TMP/f$SEQ/prose" insert-after 3 'Session 9.99 - A change' 'Session 9.99c - Completed work cleanup'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/prose"
+not_a_stamp 'Completed by LLM' 'Session 9.99c - Completed work cleanup' && [ "$(draft_as_is)" = "$d45ac" ]
+r45ac=$?
+change_file "$TMP/f$SEQ/reworded" insert-after 3 'Session 9.99 - A change' 'Session 9.99c - Cleanup of the completed work'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/reworded"
+[ "$r45ac" -eq 0 ] && [ "$RC" -eq 0 ] && cmp -s "$TMP/f$SEQ/reworded" "$SDIR/close/roadmap-change.txt"
+check "45ac a new line whose description begins with Completed is refused through a change file, which says to reword it, and is taken once reworded" $?
+change_file "$TMP/f$SEQ/auto-edited" replace 9 'Session 9.92 - Completed with autonomous LLM 1/2/2026 - Done auto' 'Session 9.92 - Completed with autonomous LLM 1/2/2026 - Done auto, described again'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/auto-edited"
+[ "$RC" -eq 0 ] && cmp -s "$TMP/f$SEQ/auto-edited" "$SDIR/close/roadmap-change.txt"
+r45ad_0=$?
+change_file "$TMP/f$SEQ/old-edited" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed 1/2/2026 - Done before, described again'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/old-edited"
+r45ad_1=$RC
+cmp -s "$TMP/f$SEQ/old-edited" "$SDIR/close/roadmap-change.txt"
+d45ad=$?
+accept_and_sign
+r45ad_2=$RC
+ar bookkeep "$SID"
+r45ad_3=$RC
+ar push "$SID"
+r45ad_4=$RC
+"$PY" -I - "$BARE" "$BRANCH" <<'PYEOF'
+import subprocess, sys
+bare, branch = sys.argv[1:3]
+new = subprocess.run(["git", "--git-dir", bare, "show", f"{branch}:docs/ROADMAP.md"], capture_output=True, check=True).stdout.split(b"\n")
+old = subprocess.run(["git", "--git-dir", bare, "show", f"{branch}^^:docs/ROADMAP.md"], capture_output=True, check=True).stdout.split(b"\n")
+changed = [i for i in range(len(old)) if old[i] != new[i]]
+sys.exit(0 if len(old) == len(new) and changed == [1] and old[1] == b"Session 9.98 - Completed 1/2/2026 - Done before" and new[1] == b"Session 9.98 - Completed 1/2/2026 - Done before, described again" else 1)
+PYEOF
+[ "$?" -eq 0 ] && [ "$r45ad_0" -eq 0 ] && [ "$r45ad_1" -eq 0 ] && [ "$d45ad" -eq 0 ] && [ "$r45ad_2" -eq 0 ] && [ "$r45ad_3" -eq 0 ] && [ "$r45ad_4" -eq 0 ] && phase_is pushed
+check "45ad a change that writes again a line the ROADMAP has stamped already, its description edited, is taken whether an autonomous run stamped it or it is plain Completed, and the plain one passes close-draft, accept, bookkeep and push, the pushed ROADMAP differing in that line alone" $?
+[ "$r45ad_0$r45ad_1$d45ad$r45ad_2$r45ad_3$r45ad_4" = 000000 ] || printf '        the autonomous line %s, close-draft %s, the draft as written %s, accept %s, bookkeep %s, push %s: %s\n' "$r45ad_0" "$r45ad_1" "$d45ad" "$r45ad_2" "$r45ad_3" "$r45ad_4" "$(head -c 400 <<<"$OUT")"
+roadmap_fixture
+rm -f "$conf_c"
+plans_ready
+draft2
+ar_notty approve "$SID" prompt2 --auto
+developer_does <"$TMP/dev-good"
+ar implement "$SID"
+wait_impl
+judge_run "$(judge_answer)"
+ar close-draft "$SID" --roadmap-stamp 9.99
+HEAD45AE="$(git -C "$FX" rev-parse HEAD)"
+change_file "$TMP/f$SEQ/bold-a" replace 3 'Session 9.99 - A change' '**Session 9.99** - Completed 12/25/2026 - A change'
+cp "$TMP/f$SEQ/bold-a" "$SDIR/close/roadmap-change.txt"
+ar_notty close "$SID" --auto
+not_a_stamp 'Completed with autonomous LLM' '**Session 9.99** - Completed 12/25/2026 - A change' && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45AE" ]
+r45ae_1=$?
+change_file "$TMP/f$SEQ/restamp-a" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed with autonomous LLM 1/2/2026 - Done before'
+cp "$TMP/f$SEQ/restamp-a" "$SDIR/close/roadmap-change.txt"
+ar_notty close "$SID" --auto
+[ "$RC" -eq 3 ] && grep -qF 'restamps Session 9.98' <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45AE" ]
+r45ae_2=$?
+change_file "$TMP/f$SEQ/carried-a" replace 3 'Session 9.99 - A change' 'Session 9.98 - Completed 1/2/2026 - A change'
+cp "$TMP/f$SEQ/carried-a" "$SDIR/close/roadmap-change.txt"
+ar_notty close "$SID" --auto
+where_it_stands && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45AE" ]
+r45ae_4=$?
+change_file "$TMP/f$SEQ/old-edited-a" replace 2 'Session 9.98 - Completed 1/2/2026 - Done before' 'Session 9.98 - Completed 1/2/2026 - Done before, described again'
+ar close-draft "$SID" --roadmap-change "$TMP/f$SEQ/old-edited-a"
+r45ae_3=$RC
+ar_notty close "$SID" --auto
+[ "$r45ae_1" -eq 0 ] && [ "$r45ae_2" -eq 0 ] && [ "$r45ae_4" -eq 0 ] && [ "$r45ae_3" -eq 0 ] && [ "$RC" -eq 0 ] && [ "$(git -C "$FX" rev-parse HEAD^)" = "$HEAD45AE" ] && [ "$(git -C "$FX" show HEAD:docs/ROADMAP.md | sed -n 2p)" = 'Session 9.98 - Completed 1/2/2026 - Done before, described again' ]
+check "45ae close --auto refuses a line that only reads as a stamp, a restamp and a stamp carried onto the session's own line, each put in the draft by hand, committing nothing, and commits a stamped line's edited description" $?
+[ "$r45ae_1$r45ae_2$r45ae_4$r45ae_3" = 0000 ] || printf '        the look-alike %s, the restamp %s, the carried stamp %s, close-draft %s: %s\n' "$r45ae_1" "$r45ae_2" "$r45ae_4" "$r45ae_3" "$(head -c 400 <<<"$OUT")"
+# bookkeep and push take what the human signed (45u), so close must not hand the human an
+# accept to sign whose stamp accept never judged: one the older runner wrote, not signed.
+locked_key_fixture
+printf '%s\n' '# Roadmap' 'Session 9.99a - Another' >"$FX/docs/ROADMAP.md"
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m 'roadmap for an unsigned accept'
+git -C "$FX" push -q origin "$BRANCH"
+good_cycle
+judge_run "$(judge_answer)"
+ar close-draft "$SID" --roadmap-stamp 9.99a
+ar accept "$SID"
+r45af_1=$RC
+plain_stamped_accept
+grep -qxE 'roadmap \+Session 9\.99a - Completed [0-9]+/[0-9]+/[0-9]{4} - Another' "$SDIR/approvals/accept.txt"
+e45af=$?
+BEFORE45AF="$(git -C "$BARE" rev-parse "$BRANCH")"
+close_on_pty
+[ "$RC" -eq 3 ] && grep -qF 'close stopped at accept' <<<"$OUT" && grep -qF "plain 'Completed'" <<<"$OUT" && redraft_hint 9.99a && ! grep -qF 'Enter passphrase' <<<"$OUT" && [ ! -e "$SDIR/approvals/accept.txt.sig" ] && [ "$(git -C "$BARE" rev-parse "$BRANCH")" = "$BEFORE45AF" ]
+r45af_2=$?
+out45af="$OUT"
+ar close-draft "$SID" --roadmap-stamp 9.99a
+close_on_pty
+[ "$r45af_1" -eq 0 ] && [ "$e45af" -eq 0 ] && [ "$r45af_2" -eq 0 ] && [ "$RC" -eq 0 ] && phase_is pushed && grep -qE '^Session 9\.99a - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Another$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md")
+check "45af close signs no accept the older runner wrote with plain Completed and nobody signed: it stops at accept, names the close-draft that writes the derived stamp, and closes once that draft is made" $?
+[ "$r45af_1$e45af$r45af_2" = 000 ] || printf '        accept %s, the older accept made %s, the first close %s: %s\n' "$r45af_1" "$e45af" "$r45af_2" "$(head -c 600 <<<"$out45af")"
 
 # The stamp's word is read from the receipt, state.json or the guard journal, any one of
 # them (ADR-0064): 45s is the journal alone, and these are the other two, then a journal
@@ -14675,6 +14870,8 @@ e78z_h=$?
 local_finish right
 r78z_h=$RC
 o78z_h="$OUT"
+redraft_hint
+h78z_h=$?
 ck78z_h="$(git -C "$LOCAL_CK" rev-parse "$BRANCH")"
 new_local_impl_fixture
 printf '%s\n' '# Roadmap' 'Session 9.99 - Local auto item' >"$FX/docs/ROADMAP.md"
@@ -14706,10 +14903,12 @@ e78z_a=$?
 local_finish right
 r78z_a=$RC
 o78z_a="$OUT"
+redraft_hint
+h78z_a=$?
 ck78z_a="$(git -C "$LOCAL_CK" rev-parse "$BRANCH")"
-[ "$e78z_h" -eq 0 ] && [ "$r78z_h" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$o78z_h" && [ "$ck78z_h" = "$LOCAL_78Z_BASE" ] \
-  && [ "$e78z_a" -eq 0 ] && [ "$r78z_a" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$o78z_a" && [ "$ck78z_a" = "$LOCAL_78Z_AUTO_BASE" ]
-check "78z finish-local refuses a pre-upgrade plain Completed stamp on human work and a Completed by LLM stamp on autonomous work" $?
+[ "$e78z_h" -eq 0 ] && [ "$r78z_h" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$o78z_h" && [ "$h78z_h" -eq 0 ] && [ "$ck78z_h" = "$LOCAL_78Z_BASE" ] \
+  && [ "$e78z_a" -eq 0 ] && [ "$r78z_a" -eq 3 ] && grep -qF "requires 'Completed with autonomous LLM'" <<<"$o78z_a" && [ "$h78z_a" -eq 0 ] && [ "$ck78z_a" = "$LOCAL_78Z_AUTO_BASE" ]
+check "78z finish-local refuses a pre-upgrade plain Completed stamp on human work and a Completed by LLM stamp on autonomous work, and names the close-draft that writes the derived stamp" $?
 group_end 78
 
 # --- 79 Antigravity CLI, agy (ADR-0060) ---------------------------------------------

@@ -184,7 +184,9 @@ To drop a copy's retired money keys by hand after merging:
 2. In `tools/prism/guard.toml`, set `schema = 2`, remove `usd` from `[session]`, `[run]`, and `[day]`, and remove the `[assume_usd]` table.
 3. Run `make agents-check` (the ignored-key notice disappears) and `make verify`.
 
-Push any session that is already signed before you merge, and draft the close of any other open session again afterwards. A close drafted by the older runner stamps plain `Completed`, which the merged runner refuses at `accept`, `bookkeep`, `push`, `close --auto` and `finish-local`; `close-draft --roadmap-stamp` run again derives the stamp.
+A session whose accept you have signed needs nothing done before you merge: the merged runner bookkeeps and pushes it as signed, because `bookkeep` and `push` verify your signature and do not judge the stamp again. Draft the close of any other open session again after the merge. A close drafted by the older runner stamps plain `Completed`, which the merged runner refuses at `accept`, `close`, `close --auto` and `finish-local`; the refusal names the command that drafts it again, `close-draft SESSION --roadmap-stamp ITEM`, which derives the stamp.
+
+Fast-forward every other clone of the project before its next cycle. An older `guard.py` reads the policy from the upstream it fetched, refuses that file's `schema = 2` with `schema must be 1`, and starts no agent until the clone is updated; it needs nothing else.
 
 `make init` sets `[reviewer]` from `reviewer_agent` (`INSTALL.md` question 2). To change it by hand, edit its keys: an enabled agent that can review (here `claude-code` or `codex`), its model and effort, and `timeout_s = 1800`. Then run `make agents-check`: it names the reviewer, and fails while the reviewer is not installed. Only the human changes it. The review stays on by default in every cycle; the human can switch it off for one session only, by typing the approval code with `-off` (ADR-0041).
 

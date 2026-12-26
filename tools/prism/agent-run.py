@@ -680,11 +680,28 @@ ROADMAP_STAMP_RE = re.compile(
     r"Completed(?: by LLM| with autonomous LLM)? "
     r"[0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4}"
 )
+# A stamped line from its first byte, as the runner writes it: the item, the label and the
+# date. In the ROADMAP whatever follows the date counts, as above; in a ROADMAP change
+# only " - " or the end of the line may follow it (check_roadmap_stamps).
 ROADMAP_SESSION_STAMP_RE = re.compile(
-    r"^[ \t]*(?:[-*+][ \t]+)?Session [A-Za-z0-9._-]{1,32} - "
+    r"Session ([A-Za-z0-9._-]{1,32}) - "
     r"(Completed(?: by LLM| with autonomous LLM)?) "
-    r"[0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4}(?: - |$)"
+    r"([0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4})"
 )
+# A line that reads as a completion stamp to a person, whatever its shape (ADR-0064).
+# Markdown emphasis is taken out first. Then, before Session: whitespace, quote and
+# heading markers and table pipes, a list marker, a task-list box, an opening bracket.
+# After Session: an item, which may be bracketed, then spaces, hyphens, colons, pipes and
+# brackets, then the whole word completed, in any letter case. The word must be the first
+# after the item, so "Session 1.05 - Mark completed items" is prose and no stamp.
+STAMP_DECORATION_RE = re.compile(r"[*_`~]")
+STAMP_READS_RE = re.compile(
+    r"[ \t>#|]*(?:(?:[-+]|[0-9]{1,9}[.)])[ \t]+)?(?:\[[ x]\][ \t]+)?"
+    r"(?:[(\[][ \t(\[]*)?session[ \t(\[]{1,8}[a-z0-9.-]{1,64}"
+    r"[ \t:|()\[\]-]{0,64}completed\b",
+    re.IGNORECASE,
+)
+STAMP_SHOWN = 60
 LEGACY_BUDGET_TOKEN_RE = re.compile(
     r" (?:budget_usd=[0-9.]{1,16}|budget=no-cost-cap)(?=$| )"
 )
@@ -17645,11 +17662,11 @@ def check_push(
         if problem:
             raise ReceiptRefused(f"moved HEAD: {problem}")
     check_close(sid, fields)
-    roadmap_ops = [
-        op for op in as_list(fields["roadmap_ops"]) if isinstance(op, RoadmapOp)
-    ]
-    if roadmap_ops:
-        check_roadmap_stamps(sid, state, roadmap_ops)
+    # The stamps of the ROADMAP change are not judged again here (ADR-0064). bookkeep and
+    # push come here only once verify_signature has verified the human's signature, and
+    # accept refused a wrong stamp before there was anything to sign, so what the human
+    # signed stands: a session an older runner accepted and bookkept can still be pushed.
+    # accept_current, which comes here with no signature, checks the stamps itself.
     if head == fields["commit"]:
         raise ReceiptRefused(
             f"no bookkeeping commit: run bookkeep {sid} first, which writes the signed "
@@ -19114,31 +19131,105 @@ def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
     return False
 
 
+def reads_as_stamp(text: str) -> bool:
+    return STAMP_READS_RE.match(STAMP_DECORATION_RE.sub("", text)) is not None
+
+
+def stamps_at_commit(state: Mapping[str, object]) -> list[tuple[str, str, str] | None]:
+    """For each line of docs/ROADMAP.md at the session's commit, in order, its stamp as
+    (item, label, date), or None for a line that has none. A ROADMAP that cannot be read
+    there has no stamped line, which is the strict side."""
+    commit = str(as_dict(state.get("implementation")).get("commit") or "")
+    if not HEAD_RE.fullmatch(commit):
+        return []
+    try:
+        roadmap = git_output("show", f"{commit}:{ROADMAP_REL}")
+    except SnapshotFailed:
+        return []
+    found: list[tuple[str, str, str] | None] = []
+    for row in roadmap.decode("ascii", "replace").split("\n"):
+        match = ROADMAP_SESSION_STAMP_RE.match(row)
+        found.append(
+            (match.group(1), match.group(2), match.group(3)) if match else None
+        )
+    return found
+
+
 def check_roadmap_stamps(
     sid: str, state: Mapping[str, object], ops: Sequence[RoadmapOp]
 ) -> None:
-    """Every completion stamp written by a ROADMAP change must match this session's
-    provenance (Completed with autonomous LLM for autonomous work, Completed by LLM for
-    human-approved work, never plain Completed; ADR-0064). Raises ReceiptRefused."""
-    stamps: list[str] = []
-    for op in ops:
-        for text in op.texts:
-            match = ROADMAP_SESSION_STAMP_RE.match(text)
-            if match:
-                stamps.append(match.group(1))
-    if not stamps:
+    """A line of a ROADMAP change that reads as a completion stamp is one of two, or the
+    change is refused (ADR-0064). A stamped line rewritten where it stands: a stamp as
+    the runner writes it, in a replace of the very line that docs/ROADMAP.md at the
+    session's commit stamps for that item with that label and that date, and once in that
+    replace. So a change may reword a stamped line or add lines beside it, and cannot
+    carry its stamp into an insert-after or onto another line. A new stamp: one as the
+    runner writes it, for an item not stamped there, with the label this session's
+    provenance derives (Completed with autonomous LLM for autonomous work, Completed by
+    LLM for human-approved work, never plain Completed). A line that only looks like a
+    stamp is neither. Raises ReceiptRefused."""
+    if not any(reads_as_stamp(text) for op in ops for text in op.texts):
         return
-    want = STAMP_AUTO_LLM if session_approved_auto(sid, state) else STAMP_LLM
-    for label in stamps:
-        if label == "Completed":
-            raise ReceiptRefused(
-                "the ROADMAP change uses plain 'Completed' (reserved for human work); "
-                f"this session requires '{want}' (ADR-0064)"
+    rows = stamps_at_commit(state)
+    stamped: dict[str, set[tuple[str, str]]] = {}
+    for row in rows:
+        if row:
+            stamped.setdefault(row[0], set()).add(row[1:])
+    want = ""
+    for op in ops:
+        # What a replace rewrites: line n, as apply_change reads it. An insert-after
+        # leaves its line n where it is, so it rewrites nothing.
+        here = rows[op.n - 1] if op.kind == "replace" and op.n <= len(rows) else None
+        for text in op.texts:
+            if not reads_as_stamp(text):
+                continue
+            match = ROADMAP_SESSION_STAMP_RE.match(text)
+            if match and text[match.end() : match.end() + 3] not in ("", " - "):
+                match = None
+            if match and match.group(1) in stamped:
+                item, label, date = match.group(1), match.group(2), match.group(3)
+                if (label, date) not in stamped[item]:
+                    was = ", ".join(f"'{a} {b}'" for a, b in sorted(stamped[item]))
+                    raise ReceiptRefused(
+                        f"the ROADMAP change restamps Session {item}, which "
+                        f"{ROADMAP_REL} at the session's commit has stamped already as "
+                        f"{was}: a line that is stamped already keeps its label and its "
+                        "date (ADR-0064)"
+                    )
+                if here != (item, label, date):
+                    raise ReceiptRefused(
+                        f"the ROADMAP change writes Session {item}'s stamp '{label} "
+                        f"{date}' again: a line that is stamped already can only be "
+                        "rewritten where it stands, once, by a replace of that very "
+                        "line (ADR-0064)"
+                    )
+                here = None
+                continue
+            if not want:
+                auto = session_approved_auto(sid, state)
+                want = STAMP_AUTO_LLM if auto else STAMP_LLM
+            if not match:
+                raise ReceiptRefused(
+                    "the ROADMAP change has a line that reads as a completion stamp but "
+                    f"is not one the runner writes: '{text[:STAMP_SHOWN]}'. This "
+                    f"session's stamp is exactly 'Session <item> - {want} <M/D/YYYY> - "
+                    "<text>'; reword a description that only begins with the word "
+                    "Completed (ADR-0064)"
+                )
+            if match.group(2) == want:
+                continue
+            hint = (
+                f"Drafting the close again with `{WRAPPER} close-draft {sid} "
+                f"--roadmap-stamp {match.group(1)}` writes the stamp the runner derives"
             )
-        if label != want:
+            if match.group(2) == "Completed":
+                raise ReceiptRefused(
+                    "the ROADMAP change uses plain 'Completed' (reserved for human "
+                    f"work); this session requires '{want}' (ADR-0064). {hint}"
+                )
             raise ReceiptRefused(
-                f"the ROADMAP change uses '{label}', but this session requires "
-                f"'{want}' (ADR-0064)"
+                f"the ROADMAP change uses '{match.group(2)}', but this session requires "
+                f"'{want}' (ADR-0064). {hint}"
             )
 
 
@@ -19613,8 +19704,9 @@ def close_adrs(sid: str) -> list[str]:
 def accept_current(sid: str, adrs: Sequence[str]) -> bool:
     """Whether the accept on record still binds this close draft and what is true now,
     so close signs or pushes it rather than writing a new one: what accept wrote, the
-    same ADRs, push's own checks short of the bookkeeping commit, and a tracking ref at
-    the signed upstream, or at HEAD once that push landed."""
+    same ADRs, push's own checks short of the bookkeeping commit, the stamps accept
+    checks until it is signed, and a tracking ref at the signed upstream, or at HEAD
+    once that push landed."""
     state = read_state(sid)
     accept = as_dict(as_dict(state.get("approvals")).get("accept"))
     try:
@@ -19630,6 +19722,12 @@ def accept_current(sid: str, adrs: Sequence[str]) -> bool:
         ):
             return False
         _, _, head = check_push_fields(sid, state, fields)
+        # check_push leaves the stamps to accept (ADR-0064), so an accept nobody has
+        # signed is checked here: close then writes it anew, and accept refuses a wrong
+        # stamp, rather than hand it to the human to sign.
+        ops = [op for op in as_list(fields["roadmap_ops"]) if isinstance(op, RoadmapOp)]
+        if ops and not accept_signed(sid):
+            check_roadmap_stamps(sid, state, ops)
         tracking = git_output(
             "rev-parse", "--verify", "-q", f"refs/remotes/{remote}/{branch}"
         )
