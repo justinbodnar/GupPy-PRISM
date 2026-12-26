@@ -329,7 +329,7 @@ def simulate_pass_seconds(seeds: Mapping[str, int], jobs: int = SELF_TEST_JOBS) 
 # Once every other planner has ended and at least one plan is usable, the one planner
 # still running gets PLANNER_GRACE_S more, then is stopped as cut_off (ADR-0041). One whose
 # agent, model and effort ended their last NO_PLAN_STREAK conclusive runs with no plan,
-# over budget or timed out, gets none (ADR-0044).
+# timed out or, in a record from before ADR-0064, over budget, gets none (ADR-0044).
 PLANNER_GRACE_S = 300
 NO_PLAN_STREAK = 2
 # An attempt refused at login before it changed anything is tried again, every
@@ -673,8 +673,12 @@ SYNTHETIC_ERROR_LIMIT = 200
 ROADMAP_ITEM_RE = re.compile(r"[A-Za-z0-9._-]{1,32}")
 STAMP_LLM = "Completed by LLM"
 STAMP_AUTO_LLM = "Completed with autonomous LLM"
+# A line stamped already: any of the three labels, then a date however a human wrote it
+# (12/5/2026, 12/05/2026, 2026-12-25) and whatever follows it. Prose that starts with
+# the word Completed has no date there, so it is no stamp (ADR-0064).
 ROADMAP_STAMP_RE = re.compile(
-    r"Completed(?: by LLM| with autonomous LLM)? [1-9][0-9]?/[1-9][0-9]?/[0-9]{4} - "
+    r"Completed(?: by LLM| with autonomous LLM)? "
+    r"[0-9]{1,4}[/-][0-9]{1,2}[/-][0-9]{2,4}"
 )
 ROADMAP_SESSION_STAMP_RE = re.compile(
     r"^[ \t]*(?:[-*+][ \t]+)?Session [A-Za-z0-9._-]{1,32} - "
@@ -1032,6 +1036,12 @@ class ReceiptRefused(Exception):
     """A receipt that does not match what would run, so nothing starts."""
 
 
+class JournalRefused(ReceiptRefused):
+    """The host's guard journal, not a receipt, cannot show who approved a session
+    (ADR-0064). Every caller refuses it as a ReceiptRefused; one that prints "receipt
+    refused" leaves those words out, since the text names the journal and what to do."""
+
+
 # --- the table ---------------------------------------------------------------------
 
 
@@ -1072,7 +1082,7 @@ class StatePaths:
 
 @dataclass(frozen=True)
 class ReviewMode:
-    """How an agent reviews a commit (schema 6, ADR-0036). builtin runs the vendor's own
+    """How an agent reviews a commit (schema 6+, ADR-0036). builtin runs the vendor's own
     review, from builtin_stdin on the agent's argv or from builtin_argv; prompt runs the
     runner's fixed prompt. extract_args turn the agent's tools off for the second call,
     which turns the review into findings. isolate_args keep repository settings out."""
@@ -1116,7 +1126,7 @@ class Agent:
     # Where the agent keeps its transcripts. The judge gets a private empty directory
     # over each, so it cannot read a planner's (ADR-0030).
     transcript_paths: tuple[str, ...] = ()
-    # Schema 6 only (ADR-0036).
+    # Schema 6+ (ADR-0036).
     review: ReviewMode | None = None
     # What replaces a run of this agent that a safeguard refused, by category (ADR-0045).
     replacement: Mapping[str, tuple["Candidate", ...]] = field(default_factory=dict)
@@ -1137,8 +1147,10 @@ class Candidate:
 # agents.toml replaces these for its agent. The ids follow the vendor mapping on
 # https://code.claude.com/docs/en/model-config ("Automatic model fallback": for Fable
 # models and Opus 5.5, cybersecurity-flagged requests re-run on Opus 4.8 and
-# biology-flagged ones on Opus 5). It names no fallback for another category. Codex and
-# OpenCode have no native cost cap, so theirs run on claude-code.
+# biology-flagged ones on Opus 5). It names no fallback for another category. Codex's
+# and OpenCode's lists run on claude-code. They were set when a replacement needed a
+# native cost cap, which those two lack; none is needed now (ADR-0064), and the lists
+# and the name UNCAPPED_SEED stay as they were.
 CLAUDE_SEED: Mapping[str, tuple[Candidate, ...]] = {
     "cyber": (Candidate("claude-code", "claude-opus-4-8"),),
     "bio": (Candidate("claude-code", "claude-opus-5"),),
@@ -1305,6 +1317,19 @@ def check_tokens(tokens: Sequence[str], where: str, allowed: frozenset[str]) -> 
                 raise bad_table(where, f"holds the unknown placeholder {found}")
         if token == ATTACH_FLAG or token.startswith(ATTACH_FLAG + "="):
             raise bad_table(where, f"holds {ATTACH_FLAG}, which is never allowed")
+
+
+def check_review_tokens(tokens: Sequence[str], where: str) -> None:
+    """A review command's placeholders. {usd} was one under schema 6 (ADR-0036). No
+    dollar figure reaches an agent any more, so under either schema it is refused with
+    what to do, not as an unknown word."""
+    if any("{usd}" in token for token in tokens):
+        raise bad_table(
+            where,
+            "holds {usd}, but money limits were removed (ADR-0064): take {usd} out of "
+            "this review command",
+        )
+    check_tokens(tokens, where, REVIEW_PLACEHOLDERS)
 
 
 def dangerous(tokens: Sequence[str]) -> list[str]:
@@ -1479,7 +1504,7 @@ def load_implement(value: object, where: str) -> dict[str, tuple[str, ...]]:
 
 
 def load_review(value: object, where: str) -> ReviewMode:
-    """[agents.<name>.review], every key required (schema 6, ADR-0036). max and ultra
+    """[agents.<name>.review], every key required (schema 6+, ADR-0036). max and ultra
     are no level here: the vendor reserves them for a human's explicit ask."""
     data = table_of(
         value,
@@ -1512,9 +1537,9 @@ def load_review(value: object, where: str) -> ReviewMode:
         raise bad_table(
             f"{where}.builtin_stdin", "must be one line of printable ASCII, 200 at most"
         )
-    check_tokens([stdin], f"{where}.builtin_stdin", REVIEW_PLACEHOLDERS)
+    check_review_tokens([stdin], f"{where}.builtin_stdin")
     argv = strs_of(data["builtin_argv"], f"{where}.builtin_argv")
-    check_tokens(argv, f"{where}.builtin_argv", REVIEW_PLACEHOLDERS)
+    check_review_tokens(argv, f"{where}.builtin_argv")
     if mode == "builtin" and bool(stdin) == bool(argv):
         raise bad_table(where, "needs exactly one of builtin_stdin and builtin_argv")
     if mode != "builtin" and (stdin or argv):
@@ -1639,12 +1664,7 @@ def load_agent(
         check_path(plan, f"{where}.plan_paths", relative_ok=True)
     if "max_budget_usd" in data:
         budget = data["max_budget_usd"]
-        if (
-            isinstance(budget, bool)
-            or not isinstance(budget, float)
-            or not math.isfinite(budget)
-            or budget < 0
-        ):
+        if isinstance(budget, bool) or not isinstance(budget, float) or budget < 0:
             raise bad_table(f"{where}.max_budget_usd", "must be a float, 0.0 or above")
         if ignored is not None and "max_budget_usd" not in ignored:
             ignored.append("max_budget_usd")
@@ -1878,12 +1898,7 @@ def load_developer(
         raise bad_table(f"{where}.agent", "names an agent with no effort flag")
     if "max_budget_usd" in data:
         budget = data["max_budget_usd"]
-        if (
-            isinstance(budget, bool)
-            or not isinstance(budget, float)
-            or not math.isfinite(budget)
-            or budget < 0
-        ):
+        if isinstance(budget, bool) or not isinstance(budget, float) or budget < 0:
             raise bad_table(f"{where}.max_budget_usd", "must be a float, 0.0 or above")
         if ignored is not None and "max_budget_usd" not in ignored:
             ignored.append("max_budget_usd")
@@ -1973,8 +1988,8 @@ def load_table(path: Path = TABLE_PATH) -> Table:
 
 def parse_table(data: bytes, source: str = "agents.toml") -> Table:
     """The table in `data`, checked as load_table checks the file. `source` names where
-    it came from, such as a commit's copy read from git (ADR-0033). Schema 6 only:
-    schema 5 is refused as dropped (ADR-0036)."""
+    it came from, such as a commit's copy read from git (ADR-0033). Schema 6 or 7
+    (ADR-0064): schema 5 is refused as dropped (ADR-0036)."""
     return read_table(data, source, TABLE_SCHEMAS)
 
 
@@ -4235,7 +4250,7 @@ def print_session(state: Mapping[str, object]) -> None:
 def refusal_lines(
     state: Mapping[str, object], planner: Mapping[str, object]
 ) -> list[str]:
-    """A refused planner, what replaced it, and its slot's spend (ADR-0045)."""
+    """A refused planner, what replaced it, and its slot's seconds (ADR-0045)."""
     lines: list[str] = []
     n = planner.get("n")
     if planner.get("replaces") is not None:
@@ -13970,7 +13985,7 @@ def review_attempt(
     who: "Who | None" = None,
 ) -> tuple[str, str, float | None, str | None, object]:
     """One review run: the review, then the call that turns it into findings, which
-    share one deadline and one cap. `who` is [reviewer], or what replaced it after a
+    share one deadline. `who` is [reviewer], or what replaced it after a
     refusal; a refusal in either call ends the run as model_refused, and its fields go in
     the record (ADR-0045 D8). (outcome, detail, cost, reported model, the answer)."""
     if who is None:
@@ -19031,11 +19046,18 @@ def local_date() -> tuple[str, str]:
     )
 
 
+JOURNAL_UNKNOWN = "so it cannot show whether this session was approved with --auto"
+JOURNAL_RESUME = (
+    f"The human's signed `{WRAPPER} resume` restarts the journal; then run this again"
+)
+
+
 def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
     """True when any of the three provenance records says this session was approved with
     --auto: the hash-checked Prompt #2 receipt, state.json, or the host-wide guard
     journal (ADR-0064). Raises ReceiptRefused if the receipt is missing, altered, or
-    unreadable, or if the guard journal cannot be verified."""
+    unreadable, and JournalRefused if the guard journal cannot be read or verified, or
+    is missing for a guard-aware session."""
     data = read_receipt(sid, "prompt2")
     approved = as_dict(as_dict(state.get("approvals")).get("prompt2"))
     if hashlib.sha256(data).hexdigest() != approved.get("file_sha256"):
@@ -19048,14 +19070,23 @@ def session_approved_auto(sid: str, state: Mapping[str, object]) -> bool:
         g = guard_obj()
         view = g.view()
     except (GuardStop, OSError) as exc:
-        raise ReceiptRefused(f"the guard journal cannot be read: {exc}") from None
+        raise JournalRefused(
+            f"the guard journal cannot be read ({exc}), {JOURNAL_UNKNOWN}. Fix that "
+            "and run this again"
+        ) from None
     if any(a.get("checkout") == g.ck and a.get("session") == sid for a in view.autos):
         return True
     if view.problem is not None and view.problem != "missing":
-        raise ReceiptRefused(f"the guard journal cannot be verified: {view.problem}")
+        raise JournalRefused(
+            f"the guard journal cannot be verified ({view.problem}), "
+            f"{JOURNAL_UNKNOWN}. {JOURNAL_RESUME}"
+        )
     block = as_dict(state.get("guard"))
     if view.problem == "missing" and block.get("journal") == str(g.directory):
-        raise ReceiptRefused("the guard journal is missing for a guard-aware session")
+        raise JournalRefused(
+            "the guard journal is missing for a guard-aware session, "
+            f"{JOURNAL_UNKNOWN}. {JOURNAL_RESUME}"
+        )
     return False
 
 
@@ -19426,6 +19457,8 @@ def close_locked(sid: str, mode: str, value: str | None, adrs: Sequence[str]) ->
     elif mode == "stamp":
         try:
             autonomous = session_approved_auto(sid, state)
+        except JournalRefused as exc:
+            raise Refused(f"{NAME}: FAIL - session {sid}: {exc}") from None
         except ReceiptRefused as exc:
             raise Refused(
                 f"{NAME}: FAIL - session {sid}: receipt refused: {exc}"
@@ -19933,6 +19966,8 @@ def close_auto(sid: str, table: Table) -> int:
         receipt_by = parse_receipt(read_receipt(sid, "prompt2"), "prompt2")[
             "approved_by"
         ]
+    except JournalRefused as exc:
+        raise Refused(f"{NAME}: FAIL - session {sid}: {exc}") from None
     except ReceiptRefused as exc:
         raise Refused(f"{NAME}: FAIL - session {sid}: receipt refused: {exc}") from None
     if (

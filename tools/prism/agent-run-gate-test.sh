@@ -1014,7 +1014,7 @@ cleanup() {
 # PLAN is every case group with its exact case count, in run order. The case body is
 # ONE top-level command, so a fatal arithmetic error skips the rest of the body, not
 # one loop. The verdict compares what ran with PLAN, and only an exact match prints OK.
-PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:21 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:9 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:74 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
+PLAN="00:32 01:37 02:58 03:16 04:16 05:17 06:16 07:10 08:31 09:13 10:19 11:8 12:7 13:18 14:18 15:11 16:36 17:5 18:69 20:34 21:33 22:34 23:19 24:18 25:30 26:13 27:26 28:28 29:35 30:61 31:36 32:26 33:57 34:29 35:22 36:35 37:35 38:28 39:47 40:36 41:37 42:7 43:4 44:23 45:26 46:9 47:16 48:13 49:65 50:2 51:29 52:15 53:25 54:11 55:27 56:19 57:11 58:11 59:46 60:7 61:12 62:61 63:14 64:8 65:10 66:11 67:7 68:19 69:7 70:81 71:12 72:14 73:12 74:14 75:11 76:16 77:30 78:26 79:65 80:14 81:15 guard:10 19:3"
 # GROUP_SECONDS is each group's predicted seconds alone on this host with the code cache
 # (ADR-0044, ADR-0063); final values come from the host measurement. 19, which every part
 # runs, moves no cut. shard_groups cuts by these; PLAN alone says what runs and is counted.
@@ -4640,7 +4640,7 @@ expect_rc "20ah the context limit stays a warning: an over-long Prompt #1 still 
 new_fixture
 start_planners claude-code,timeout=900
 wait_run
-! grep -qF -- '--max-budget-usd' "$SDIR/planners/1-claude-code/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 900}]}' ]
+[ "$RC" -eq 0 ] && nstatus_is 1 ok && grep -qF -- 'stub-argv: -p --output-format stream-json --verbose --permission-mode plan --permission-prompts none' "$SDIR/planners/1-claude-code/stderr.log" && ! grep -qF -- '--max-budget-usd' "$SDIR/planners/1-claude-code/stderr.log" && [ "$(sfield caps)" = '{"planners": [{"n": 1, "timeout_s": 900}]}' ]
 check "20ab a lowered timeout is recorded and Claude Code receives no budget flag" $?
 start_planners codex
 wait_run
@@ -8372,6 +8372,44 @@ out,kind,n,old,new=sys.argv[1:6]
 digest=hashlib.sha256(old.encode()).hexdigest() if old != "-" else "0"*64
 open(out,"wb").write(("prism-roadmap-change 1\n%s %s %s\n+%s\nend\n" % (kind,n,digest,new)).encode())' "$@"
 }
+approved_by() { # approved_by: who approved Prompt #2, as state.json says and then as its receipt says
+  "$PY" -I - "$SDIR/state.json" "$SDIR/approvals/prompt2.txt" <<'PYEOF'
+import json, sys
+state = json.load(open(sys.argv[1]))["approvals"]["prompt2"].get("approved_by")
+said = [line[12:] for line in open(sys.argv[2]).read().split("\n") if line.startswith("approved_by ")]
+print(state, said[0] if len(said) == 1 else "?")
+PYEOF
+}
+stamped_as() { # stamped_as <label>: close-draft stamps 9.99, and with that label
+  ar close-draft "$SID" --roadmap-stamp 9.99
+  [ "$RC" -eq 0 ] && grep -qE "^\+Session 9\.99 - $1 [0-9]+/[0-9]+/[0-9]{4} - A change\$" "$SDIR/close/roadmap-change.txt"
+}
+old_money_state() { # old_money_state <the developer's cap, as JSON>: state.json and review.json as a runner before 1.03 left them, with each max_budget_usd it wrote; 3 if a record is not there
+  "$PY" -I - "$SDIR/state.json" "$SDIR/review/review.json" "$1" <<'PYEOF'
+import hashlib, json, sys
+state_path, review_path, cap = sys.argv[1:4]
+s = json.load(open(state_path))
+planners = s["caps"]["planners"]
+developer = s["implementation"]["developer"]
+record = s["gates"]["review"]
+on_disk = json.load(open(review_path))
+if not planners or "agent" not in developer or "caps" not in record or "caps" not in on_disk:
+    raise SystemExit(3)
+developer["max_budget_usd"] = json.loads(cap)
+for caps in planners:
+    caps["max_budget_usd"] = 10.0
+for review in (record, on_disk):
+    review["caps"]["max_budget_usd"] = 10.0
+# review.json as write_review_record writes it, and the record's hash of it.
+data = json.dumps(on_disk, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode("ascii") + b"\n"
+open(review_path, "wb").write(data)
+record["review_sha256"] = hashlib.sha256(data).hexdigest()
+json.dump(s, open(state_path, "w"))
+PYEOF
+}
+journal_named() { # journal_named <what is wrong> <what to do>: the last refusal names the guard journal with both, and never the receipt
+  [ "$RC" -eq 3 ] && grep -qF "the guard journal $1" <<<"$OUT" && grep -qF "$2" <<<"$OUT" && ! grep -qF 'receipt refused' <<<"$OUT"
+}
 roadmap_fixture
 good_cycle
 ar close-draft "$SID" --roadmap-stamp 9.99
@@ -8450,20 +8488,21 @@ ar_prompt "$PROMPT_TWO" draft-prompt2 "$SID" --choose 1 --why "$(printf 'caf\303
 expect_rc "45q and so is one that is not printable ascii" 2 "bad arguments"
 
 roadmap_fixture
-printf '%s\n' 'Session 9.93 - Completed by LLM 1/2/2026 - Done by LLM' 'Session 9.92 - Completed with autonomous LLM 1/2/2026 - Done auto' 'Session 9.94 - Completed work cleanup' >>"$FX/docs/ROADMAP.md"
+printf '%s\n' 'Session 9.93 - Completed by LLM 1/2/2026 - Done by LLM' 'Session 9.92 - Completed with autonomous LLM 1/2/2026 - Done auto' 'Session 9.94 - Completed work cleanup' 'Session 9.91 - Completed 12/05/2026 - Zero padded' 'Session 9.90 - Completed 2026-12-25 - ISO' 'Session 9.89 - Completed 12/5/2026: Colon' 'Session 9.88 - Completed by LLM 2026-12-25 - ISO by LLM' 'Session 9.87 - Completed with autonomous LLM 12/05/2026: Padded, colon, auto' >>"$FX/docs/ROADMAP.md"
 git -C "$FX" add -A
 git -C "$FX" commit -q --no-verify -m 'extra roadmap stamps'
 git -C "$FX" push -q origin "$BRANCH"
 good_cycle
 judge_run "$(judge_answer)"
-r45r=1
-for item in 9.98 9.93 9.92; do
+r45r=""
+for item in 9.98 9.93 9.92 9.91 9.90 9.89 9.88 9.87; do
   ar close-draft "$SID" --roadmap-stamp "$item"
-  [ "$RC" -eq 3 ] && grep -qF 'stamped already' <<<"$OUT" || r45r=0
+  [ "$RC" -eq 3 ] && grep -qF 'stamped already' <<<"$OUT" || r45r="$r45r $item"
 done
 ar close-draft "$SID" --roadmap-stamp 9.94
-[ "$r45r" = 1 ] && [ "$RC" -eq 0 ] && grep -qE '^\+Session 9\.94 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Completed work cleanup$' "$SDIR/close/roadmap-change.txt"
-check "45r already-stamped detection refuses Completed, Completed by LLM and Completed with autonomous LLM, while stamping a line whose prose starts with Completed" $?
+[ -z "$r45r" ] && [ "$RC" -eq 0 ] && grep -qE '^\+Session 9\.94 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Completed work cleanup$' "$SDIR/close/roadmap-change.txt"
+check "45r already-stamped detection refuses Completed, Completed by LLM and Completed with autonomous LLM, with a zero-padded, an ISO or a colon-ended date too, while stamping a line whose prose starts with Completed" $?
+[ -z "$r45r" ] || printf '        not refused as stamped already:%s\n' "$r45r"
 
 roadmap_fixture
 rm -f "$conf_c"
@@ -8478,25 +8517,30 @@ ar close-draft "$SID" --roadmap-stamp 9.99
 auto1="$RC"
 auto1_ok=0
 grep -qE '^\+Session 9\.99 - Completed with autonomous LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' "$SDIR/close/roadmap-change.txt" && auto1_ok=1
+by45s_1="$(approved_by)"
 state_edit 's["approvals"]["prompt2"]["approved_by"] = "human"'
+by45s_2="$(approved_by)"
 ar close-draft "$SID" --roadmap-stamp 9.99
 auto2="$RC"
 auto2_ok=0
 grep -qE '^\+Session 9\.99 - Completed with autonomous LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' "$SDIR/close/roadmap-change.txt" && auto2_ok=1
 receipt2_edit 'approved_by auto' 'approved_by human'
 rehash2
+by45s_3="$(approved_by)"
 ar close-draft "$SID" --roadmap-stamp 9.99
 auto3="$RC"
 auto3_ok=0
 grep -qE '^\+Session 9\.99 - Completed with autonomous LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' "$SDIR/close/roadmap-change.txt" && auto3_ok=1
-[ "$auto1" -eq 0 ] && [ "$auto1_ok" = 1 ] && [ "$auto2" -eq 0 ] && [ "$auto2_ok" = 1 ] && [ "$auto3" -eq 0 ] && [ "$auto3_ok" = 1 ]
-check "45s an autonomous session stamps Completed with autonomous LLM, even if state.json or prompt2.txt is rewritten to human" $?
+[ "$auto1" -eq 0 ] && [ "$auto1_ok" = 1 ] && [ "$auto2" -eq 0 ] && [ "$auto2_ok" = 1 ] && [ "$auto3" -eq 0 ] && [ "$auto3_ok" = 1 ] && [ "$by45s_1" = "auto auto" ] && [ "$by45s_2" = "human auto" ] && [ "$by45s_3" = "human human" ]
+check "45s a session approved with --auto stamps Completed with autonomous LLM, and still does by the guard journal alone once state.json and then prompt2.txt say human" $?
 
 roadmap_fixture
 good_cycle
 judge_run "$(judge_answer)"
 receipt2_edit ' attempts=3' ' budget_usd=50.0 attempts=3'
 rehash2
+e45t_1=0
+grep -qF ' budget_usd=50.0 attempts=3' "$SDIR/approvals/prompt2.txt" && old_money_state 50.0 && e45t_1=1
 ar close-draft "$SID" --roadmap-stamp 9.99
 r45t_1=$RC
 accept_and_sign
@@ -8506,7 +8550,7 @@ r45t_3=$RC
 ar push "$SID"
 r45t_4=$RC
 p45t_1=0
-phase_is pushed && grep -qE '^Session 9\.99 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md") && p45t_1=1
+phase_is pushed && grep -qF '"max_budget_usd": 50.0' <<<"$(ifield developer)" && grep -qE '^Session 9\.99 - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - A change$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md") && p45t_1=1
 locked_key_fixture
 printf '%s\n' '# Roadmap' 'Session 9.99a - Another' >"$FX/docs/ROADMAP.md"
 git -C "$FX" add -A
@@ -8516,6 +8560,8 @@ good_cycle
 judge_run "$(judge_answer)"
 receipt2_edit ' attempts=3' ' budget=no-cost-cap attempts=3'
 rehash2
+e45t_2=0
+grep -qF ' budget=no-cost-cap attempts=3' "$SDIR/approvals/prompt2.txt" && old_money_state null && e45t_2=1
 ar close-draft "$SID" --roadmap-stamp 9.99a
 r45t_5=$RC
 if [ ! -e "$FX/.venv/bin/python" ]; then
@@ -8530,9 +8576,10 @@ fi
 OUT="$("$PY" -I -B -S "$TMP/close-pty.py" "$FX" throwaway-passphrase -- "${CLOSE_WRAP[@]}" /usr/bin/env -i PATH="$FP" HOME="$FH" TMPDIR="$FT" LANG=C.UTF-8 PRISM_GUARD_DIR="$FG" "${CLOSE_ENV[@]}" tools/prism/agent-run close "$SID" 2>&1 </dev/null)"
 r45t_6=$?
 p45t_2=0
-phase_is pushed && grep -qE '^Session 9\.99a - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Another$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md") && p45t_2=1
-[ "$r45t_1" -eq 0 ] && [ "$r45t_2" -eq 0 ] && [ "$r45t_3" -eq 0 ] && [ "$r45t_4" -eq 0 ] && [ "$p45t_1" = 1 ] && [ "$r45t_5" -eq 0 ] && [ "$r45t_6" -eq 0 ] && [ "$p45t_2" = 1 ]
-check "45t pre-1.03 Prompt #2 receipts with budget_usd= or budget=no-cost-cap pass close-draft, accept, bookkeep, push and close" $?
+phase_is pushed && grep -qF '"max_budget_usd": null' <<<"$(ifield developer)" && grep -qE '^Session 9\.99a - Completed by LLM [0-9]+/[0-9]+/[0-9]{4} - Another$' < <(git -C "$BARE" show "$BRANCH:docs/ROADMAP.md") && p45t_2=1
+[ "$e45t_1" = 1 ] && [ "$r45t_1" -eq 0 ] && [ "$r45t_2" -eq 0 ] && [ "$r45t_3" -eq 0 ] && [ "$r45t_4" -eq 0 ] && [ "$p45t_1" = 1 ] && [ "$e45t_2" = 1 ] && [ "$r45t_5" -eq 0 ] && [ "$r45t_6" -eq 0 ] && [ "$p45t_2" = 1 ]
+check "45t a pre-1.03 session, its Prompt #2 receipt with budget_usd= or budget=no-cost-cap and its state and review record with max_budget_usd, passes close-draft, accept, bookkeep, push and close" $?
+[ "$e45t_1$p45t_1$e45t_2$p45t_2" = 1111 ] || printf '        old receipt and state made %s %s, exits %s %s %s %s and %s %s, pushed with the old state kept %s %s\n' "$e45t_1" "$e45t_2" "$r45t_1" "$r45t_2" "$r45t_3" "$r45t_4" "$r45t_5" "$r45t_6" "$p45t_1" "$p45t_2"
 
 roadmap_fixture
 good_cycle
@@ -8601,6 +8648,76 @@ ar_notty close "$SID" --auto
 [ "$RC" -eq 3 ] && grep -qF "plain 'Completed'" <<<"$OUT" && [ "$(git -C "$FX" rev-parse HEAD)" = "$HEAD45U" ] || r45u=0
 [ "$r45u" = 1 ]
 check "45u close-draft --roadmap-change, accept, bookkeep and close --auto all refuse plain Completed and mismatched LLM/autonomous stamps" $?
+
+# The stamp's word is read from the receipt, state.json or the guard journal, any one of
+# them (ADR-0064): 45s is the journal alone, and these are the other two, then a journal
+# that cannot answer. One human-approved, finished session serves them all.
+roadmap_fixture
+good_cycle
+judge_run "$(judge_answer)"
+[ "$(approved_by)" = "human human" ] && stamped_as 'Completed by LLM'
+r45v_0=$?
+receipt2_edit 'approved_by human' 'approved_by auto'
+[ "$(approved_by)" = "human auto" ] && stamped_as 'Completed with autonomous LLM'
+r45v_1=$?
+receipt2_edit 'approved_by auto' 'approved_by human'
+[ "$r45v_0" -eq 0 ] && [ "$r45v_1" -eq 0 ] && [ "$(approved_by)" = "human human" ] && stamped_as 'Completed by LLM'
+check "45v a human-approved session stamps Completed by LLM, and Completed with autonomous LLM while its receipt alone says auto" $?
+state_edit 's["approvals"]["prompt2"]["approved_by"] = "auto"'
+[ "$(approved_by)" = "auto human" ] && stamped_as 'Completed with autonomous LLM'
+r45w=$?
+state_edit 's["approvals"]["prompt2"]["approved_by"] = "human"'
+[ "$r45w" -eq 0 ] && [ "$(approved_by)" = "human human" ] && stamped_as 'Completed by LLM'
+check "45w it stamps Completed with autonomous LLM while its state.json alone says auto, and Completed by LLM again after" $?
+JOURNAL_RESUME_45='signed `tools/prism/agent-run resume` restarts the journal; then run this again'
+cp "$FG/journal.jsonl" "$TMP/f$SEQ/journal.good"
+"$PY" -I - "$FG/journal.jsonl" <<'PYEOF'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+broken = lines[0].replace('"kind"', '"kinD"', 1)
+if broken == lines[0]:
+    raise SystemExit(3)
+open(sys.argv[1], "w").write("\n".join([broken, *lines[1:]]))
+PYEOF
+e45x=$?
+ar close-draft "$SID" --roadmap-stamp 9.99
+journal_named "cannot be verified (the journal's chain breaks at line 1)" "$JOURNAL_RESUME_45"
+r45x_1=$?
+ar_notty close "$SID" --auto
+journal_named "cannot be verified (the journal's chain breaks at line 1)" "$JOURNAL_RESUME_45"
+r45x_2=$?
+cp "$TMP/f$SEQ/journal.good" "$FG/journal.jsonl"
+[ "$e45x" -eq 0 ] && [ "$r45x_1" -eq 0 ] && [ "$r45x_2" -eq 0 ] && stamped_as 'Completed by LLM'
+check "45x a guard journal whose chain is broken: close-draft --roadmap-stamp and close --auto refuse a human-approved session, name the journal and the signed resume, and the stamp is written again once the journal is restored" $?
+[ "$e45x$r45x_1$r45x_2" = 000 ] || printf '        journal edit %s, close-draft %s, close --auto %s: %s\n' "$e45x" "$r45x_1" "$r45x_2" "$(head -c 400 <<<"$OUT")"
+mv "$FG/journal.jsonl" "$TMP/f$SEQ/journal.away"
+ar close-draft "$SID" --roadmap-stamp 9.99
+journal_named 'is missing for a guard-aware session' "$JOURNAL_RESUME_45"
+r45y=$?
+out45y="$OUT"
+made45y=0
+[ -e "$FG/journal.jsonl" ] && made45y=1
+mv -f "$TMP/f$SEQ/journal.away" "$FG/journal.jsonl"
+[ "$made45y" = 0 ] && [ "$r45y" -eq 0 ] && stamped_as 'Completed by LLM'
+check "45y a guard journal that is missing for a guard-aware session: close-draft --roadmap-stamp refuses, names the journal and the signed resume and makes no new journal, and the stamp is written again once it is back" $?
+[ "$r45y" -eq 0 ] || printf '        close-draft %s: %s\n' "$r45y" "$(head -c 400 <<<"$out45y")"
+mv "$FG/lock" "$TMP/f$SEQ/lock.away"
+mkdir "$FG/lock"
+ar close-draft "$SID" --roadmap-stamp 9.99
+journal_named 'cannot be read (' 'Fix that and run this again'
+r45z=$?
+out45z="$OUT"
+rmdir "$FG/lock" && mv "$TMP/f$SEQ/lock.away" "$FG/lock"
+back45z=$?
+mv "$FX/tools/prism/guard.py" "$TMP/f$SEQ/guard.away"
+ar close-draft "$SID" --roadmap-stamp 9.99
+journal_named 'cannot be read (guard_fault: tools/prism/guard.py is missing)' 'Fix that and run this again'
+g45z=$?
+out45z+=" / $OUT"
+mv "$TMP/f$SEQ/guard.away" "$FX/tools/prism/guard.py"
+[ "$?" -eq 0 ] && [ "$back45z" -eq 0 ] && [ "$r45z" -eq 0 ] && [ "$g45z" -eq 0 ] && stamped_as 'Completed by LLM'
+check "45z a guard journal that cannot be read, its lock unopenable or guard.py gone: close-draft --roadmap-stamp refuses, names the journal and says to fix that, and the stamp is written again once it can be read" $?
+[ "$r45z$g45z" = 00 ] || printf '        with no lock %s, with no guard.py %s: %s\n' "$r45z" "$g45z" "$(head -c 400 <<<"$out45z")"
 group_end 45
 
 # --- 46 the ledger line's keys (ADR-0030 L2) ------------------------------------------
@@ -9977,11 +10094,12 @@ accept_and_sign
 check "52o an edit to covers or timeout_s is allowed, recorded under changed, shown, and accepted" $?
 group_end 52
 
-# --- 53 the schema-6 table (ADR-0036) ---------------------------------------------------
-# Schema 6 adds [reviewer] and a review table per agent, and 1.43b dropped schema 5. The
-# real table is schema 6 and reviews with claude-code, so every implementation fixture
-# runs the review, which the stub answers with no findings unless a case says otherwise.
-# Only the table approved at an older session's head_start is still read at schema 5.
+# --- 53 the reviewer in the table, schema 6 and 7 (ADR-0036) ----------------------------
+# Schema 6 added [reviewer] and a review table per agent, and 1.43b dropped schema 5;
+# schema 7 keeps both and has no money key (ADR-0064). The fixture table is schema 7 and
+# reviews with claude-code, so every implementation fixture runs the review, which the
+# stub answers with no findings unless a case says otherwise. Only the table approved at
+# an older session's head_start is still read at schema 5.
 CLAUDE_REVIEW=$'mode = "builtin"\nfallback = "prompt"\nlevel = "high"\nbuiltin_stdin = "/code-review {level} {base}..{head}"'
 AGY_REVIEW=$'[agents.antigravity.review]\nmode = "none"\nfallback = "none"\nlevel = "high"\nbuiltin_stdin = ""\nbuiltin_argv = []\nisolate_args = []\nextract_args = []\n'
 # review_fixture: an implementation fixture, whose real table reviews
@@ -10050,8 +10168,8 @@ check_rc="$RC" check_out="$OUT"
 ar_prompt "$PROMPT_CANARY" draft --planner claude-code
 [ "$check_rc" -eq 3 ] && grep -qF 'agents.toml: schema 5 was dropped (ADR-0036)' <<<"$check_out" && [ "$RC" -eq 3 ] && grep -qF 'agents.toml: schema 5 was dropped (ADR-0036)' <<<"$OUT"
 check "53c a schema-5 table the legacy read takes, with no [reviewer] and no review table, is refused by check and draft: load_table never reads it" $?
-bad_table "53d schema 6 needs [reviewer]" "$REVIEWER_BLOCK" "" "the file is missing key(s): reviewer"
-bad_table "53e schema 6 needs a review table for every agent, a disabled one too" "$AGY_REVIEW" "" "agents.antigravity is missing key(s): review"
+bad_table "53d schema 7 needs [reviewer]" "$REVIEWER_BLOCK" "" "the file is missing key(s): reviewer"
+bad_table "53e schema 7 needs a review table for every agent, a disabled one too" "$AGY_REVIEW" "" "agents.antigravity is missing key(s): review"
 bad_table "53f a review table is closed" 'level = "high"' $'level = "high"\nbogus = 1' "agents.claude-code.review has unsupported key(s): 'bogus'"
 bad_table "53g level max is the human's, never the table's" 'level = "high"' 'level = "max"' "agents.claude-code.review.level must be low, medium, high or xhigh"
 bad_table "53h nor ultra" 'level = "high"' 'level = "ultra"' "agents.claude-code.review.level must be low, medium, high or xhigh"
@@ -10067,7 +10185,7 @@ bad_table "53q a sandbox-off flag in a review" 'isolate_args = ["--setting-sourc
 bad_table "53r schema 8" 'schema = 7' 'schema = 8' "schema must be 6 or 7"
 cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
 no_model_call
-check "53s check on the schema-6 table makes no model call" $?
+check "53s check on the schema-7 table makes no model call" $?
 cp "$FIXTURE_TABLE" "$FX/tools/prism/agents.toml"
 set_conf claude-code 'HELP_DROP=--setting-sources'
 ar check
@@ -10108,24 +10226,41 @@ def fails(text, needle):
         return False
     except ar.Refused as exc:
         return needle in str(exc)
-s7_usd = base.replace("/code-review {level} {base}..{head}", "/code-review {level} {usd} {base}..{head}", 1)
+def ignored(text):
+    try:
+        return ar.parse_table(text.encode("utf-8")).ignored_money_keys
+    except ar.Refused:
+        return None
+stdin_usd = ("/code-review {level} {base}..{head}", "/code-review {level} {usd} {base}..{head}")
+argv_usd = ("\"--commit\", \"{head}\"]", "\"--commit\", \"{head}\", \"{usd}\"]")
+take_out = " holds {usd}, but money limits were removed (ADR-0064): take {usd} out of this review command"
+s7_usd = base.replace(*stdin_usd, 1)
 s6_base = re.sub(r"^schema = 7$", "schema = 6", base, count=1, flags=re.MULTILINE)
-s6_valid = s6_base.replace("argv = [\"claude\",", "budget_flag = [\"--max-budget-usd\", \"{usd}\"]\nmax_budget_usd = 10.0\nargv = [\"claude\",", 1)
+money = "budget_flag = [\"--max-budget-usd\", \"{usd}\"]\nmax_budget_usd = %s\nargv = [\"claude\","
+s6_valid = s6_base.replace("argv = [\"claude\",", money % "10.0", 1)
 s6_valid = s6_valid.replace("[developer]\n", "[developer]\nmax_budget_usd = 50.0\n", 1)
 t6 = ar.parse_table(s6_valid.encode("utf-8"))
 s6_int = s6_base.replace("[developer]\n", "[developer]\nmax_budget_usd = 50\n", 1)
 s6_neg = s6_base.replace("[developer]\n", "[developer]\nmax_budget_usd = -1.0\n", 1)
 s6_bad_flag = s6_base.replace("argv = [\"claude\",", "budget_flag = \"bad\"\nargv = [\"claude\",", 1)
+# inf loaded under the runner before 1.03, for an agent with a budget flag and for its
+# developer, so the retired key still takes it.
+s6_inf_agent = s6_base.replace("argv = [\"claude\",", money % "inf", 1)
+s6_inf_dev = s6_base.replace("[developer]\n", "[developer]\nmax_budget_usd = inf\n", 1)
 ok = (
-    fails(s7_usd, "unknown placeholder {usd}")
+    fails(s7_usd, "agents.claude-code.review.builtin_stdin" + take_out)
+    and fails(s6_base.replace(*stdin_usd, 1), "agents.claude-code.review.builtin_stdin" + take_out)
+    and fails(s6_base.replace(*argv_usd, 1), "agents.codex.review.builtin_argv" + take_out)
     and t6.schema == 6
     and t6.ignored_money_keys == ("budget_flag", "max_budget_usd")
     and fails(s6_int, "must be a float")
     and fails(s6_neg, "must be a float, 0.0 or above")
     and fails(s6_bad_flag, "must be a list of strings")
+    and ignored(s6_inf_agent) == ("budget_flag", "max_budget_usd")
+    and ignored(s6_inf_dev) == ("max_budget_usd",)
 )
 ' "$FIXTURE_TABLE" >/dev/null 2>&1 </dev/null)
-check "53y schema 7 rejects {usd} in review commands, while schema 6 ignores valid legacy money keys and rejects malformed ones" $?
+check "53y a review command that holds {usd} is refused under schema 6 and 7 and told to take it out, while schema 6 ignores valid legacy money keys, inf as before 1.03, and rejects malformed ones" $?
 group_end 53
 
 # --- 54 severity and grounding (ADR-0036) ------------------------------------------------
@@ -10510,7 +10645,7 @@ good_cycle
 cp "$SDIR/state.json" "$TMP/state-six.json"
 state_edit "s['gates']['review'] = {'status': 'not_declared', 'why': 'the approved table is schema 5 and declares no [reviewer]'}"
 ar accept "$SID"
-expect_rc "57i a schema-6 approval recorded not_declared: accept refuses, as this runner never writes it" 3 "review: the review is not_declared, not green"
+expect_rc "57i a schema-7 approval recorded not_declared: accept refuses, as this runner never writes it" 3 "review: the review is not_declared, not green"
 cp "$TMP/state-six.json" "$SDIR/state.json"
 state_edit 'del s["gates"]["review"]'
 ar status "$SID"
@@ -11075,7 +11210,7 @@ fi
 group_end 60
 
 # --- 61 a Codex reviewer, and a reviewer with no dollar cap (ADR-0036) -----------------
-# Codex has no native cost cap, so its reviewer's 0.0 is no dollar cap, only its time limit.
+# No reviewer has a dollar cap (ADR-0064): its time limit alone bounds it, on any agent.
 # Its built-in is `codex exec review` from builtin_argv, which prints its last message
 # alone; the findings call is `codex exec --json`. Every Codex here is the stub, so none
 # of this measures a real one.
@@ -11181,6 +11316,42 @@ ar implement "$SID"
 FP="$FP_BASE"
 [ "$RC" -eq 3 ] && grep -qF "the reviewer's builtin_argv needs the sandbox: an agent's own flag is never enforcement" <<<"$OUT" && [ ! -e "$(idir 1)" ]
 check "61i with no bubblewrap, a Codex reviewer's builtin_argv is refused before any developer run: its sandbox override is never enforcement" $?
+# A copy's schema-6 table still has its money keys, which the runner reads and ignores
+# (ADR-0064). 02bf shows a planner gets no budget flag from one; this cycle shows it for
+# the developer, the review's two calls and the judge.
+schema6_money() { # schema6_money: this fixture's table as a copy's schema-6 one, with budget_flag and a positive max_budget_usd on claude-code and one on each role, committed and pushed; 2 unless the table parses so
+  "$PY" -I - "$FX/tools/prism/agents.toml" <<'PYEOF' || return 2
+import re, sys, tomllib
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+text = re.sub(r"^schema = 7$", "schema = 6", text, count=1, flags=re.MULTILINE)
+text = text.replace('argv = ["claude",', 'budget_flag = ["--max-budget-usd", "{usd}"]\nmax_budget_usd = 10.0\nargv = ["claude",', 1)
+roles = (("developer", 50.0), ("judge", 5.0), ("reviewer", 10.0))
+for role, usd in roles:
+    text = text.replace(f"\n[{role}]\n", f"\n[{role}]\nmax_budget_usd = {usd}\n", 1)
+data = tomllib.loads(text)
+claude = data["agents"]["claude-code"]
+if data["schema"] != 6 or claude.get("budget_flag") != ["--max-budget-usd", "{usd}"] or claude.get("max_budget_usd") != 10.0:
+    raise SystemExit(3)
+if [data[role].get("max_budget_usd") for role, _ in roles] != [usd for _, usd in roles]:
+    raise SystemExit(3)
+open(path, "w", encoding="utf-8").write(text)
+PYEOF
+  git -C "$FX" add -A
+  git -C "$FX" commit -q --no-verify -m 'a schema-6 table with its money keys' || return 2
+  git -C "$FX" push -q origin "$BRANCH"
+}
+review_fixture
+schema6_money
+rc_s6=$?
+good_cycle
+[ "$rc_s6" -eq 0 ] && impl_status_is ok && phase_is reported && grep -qF 'stub-argv: -p --output-format stream-json --verbose --permission-mode bypassPermissions --permission-prompts none --model claude-opus-5-5 --effort xhigh' "$(idir 1)/stderr.log" && ! grep -qF -- '--max-budget-usd' "$(idir 1)/stderr.log" && [ -s "$(idir 1)/argv.json" ] && ! grep -qF -- 'max-budget' "$(idir 1)/argv.json"
+check "61j on a schema-6 table that still has budget_flag and a positive max_budget_usd, the developer runs as approved and gets no budget flag" $?
+[ "$rc_s6" -eq 0 ] && [ "$(rfield "[r['status'], [x['outcome'] for x in r['rounds'][0]['runs']]]")" = '["green", ["answered"]]' ] && review_argv "$SDIR/review/1-1" "'--model' in ca and ca[ca.index('--model') + 1] == 'claude-opus-5-5' and '--tools=' in cb and '--max-budget-usd' not in a and '--max-budget-usd' not in b"
+check "61k on that table the review's two calls run as the reviewer, and neither gets a budget flag" $?
+judge_run "$(judge_answer)"
+[ "$rc_s6" -eq 0 ] && [ "$RC" -eq 0 ] && [ "$(jfield 'j["outcome"]')" = '"scored"' ] && grep -qF -- '--model claude-sonnet-5-5 --effort high' <<<"$(grep '^stub-argv: ' "$SDIR/judge/1/stderr.log")" && ! grep -qF -- '--max-budget-usd' "$SDIR/judge/1/stderr.log" && [ -s "$SDIR/judge/1/argv.json" ] && ! grep -qF -- 'max-budget' "$SDIR/judge/1/argv.json"
+check "61l on that table the judge scores the plans and gets no budget flag" $?
 group_end 61
 
 # --- 62 the ETA in status and wait (ADR-0039) ----------------------------------------
@@ -12698,14 +12869,25 @@ run_to_end claude-code --timeout 1
 expect_status "70n a timeout outranks a refusal the runner has not acted on yet" timed_out
 new_fixture
 # Its own sleep, by this shell's pid, so a copy of this group running beside it (the
-# canary's) cannot hold the process this case counts.
-set_conf claude-code 'STREAM=refusal-hang' "HANG_S=61.$$"
-table_edit '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = []\n\n[agents.claude-code.readonly_args]'
-start_run claude-code
+# canary's) cannot hold the process this case counts. Only the first model hangs, so the
+# session waits out one refusal and its replacement answers.
+set_conf claude-code 'REFUSE_MODELS=claude-fable-5-1' 'REFUSE_STREAM=refusal-hang' "HANG_S=61.$$"
+start_run claude-code --model claude-fable-5-1
 wait_run 90
 took="$(nfield 1 seconds)"
 nstatus_is 1 model_refused && [ "${took:-99}" -le 15 ] && [ "$(count_procs "sleep 61.$$")" = 0 ] && [ "$(nfield 1 cost_usd)" = null ]
 check "70o a refused run that does not end is stopped within the wait and the kill grace, leaving no process (${took:-?} s)" $?
+[ "$RC" -eq 0 ] && phase_is plans_ready && [ "$(planner_count)" = 2 ] && nstatus_is 2 ok && [ "$(nfield 1 replaced_by)$(nfield 2 replaces)$(nfield 2 requested)" = '21{"effort": null, "model": "claude-opus-4-8"}' ]
+check "70bw the stopped run is then replaced: a second planner, on the cyber list's model, delivers the session's plan" $?
+# The refusal wait is whole seconds, so the stopped run's record is never 0 s: a slot
+# that booked nothing for it could not match.
+armod '
+state = ar.read_state(args[0])
+seconds = [item.get("seconds") for item in ar.planners_of(state)]
+facts = ar.planner_slot(state, 1)[0]
+ok = len(seconds) == 2 and all(isinstance(s, int) for s in seconds) and seconds[0] >= 1 and facts.runs == [float(s) for s in seconds]
+' "$SID"
+check "70bx the slot of that session books each run at the seconds on its record, the stopped one's wait included" $?
 unknown_duration_replaced() {
   armod '
 table = ar.load_table()
@@ -12739,6 +12921,40 @@ ok = ar.pick_replacement(table, cc, "cyber", slot) == (None, "cap_spent")
 '
 }
 control new_fixture "70q a slot with less than a tenth of its timeout left is cap_spent: no replacement" cap_spent_stops
+# The same rules through the supervisor, with no figure that depends on the clock. A
+# planner replaced on another agent takes that agent's timeout, claude-code's 1800 s, so
+# its floor is 180 s whatever the slot's own timeout is. An 80 s Codex slot may spend
+# 160 s, under that floor however fast its refused run was; a 170 s one may spend 340 s,
+# which leaves its replacement 340 s less the refused run's own seconds. That run sleeps
+# first, so its record is never 0 s and a slot that booked nothing could not match.
+cap_spent_on_record() { set_conf codex 'STREAM=refusal'; start_planners codex,timeout=80; wait_run 60; [ "$RC" -eq 5 ] && phase_is stopped && [ "$(planner_count)" = 1 ] && nstatus_is 1 model_refused && [ "$(nfield 1 exhausted)$(nfield 1 usable)$(sfield stop_reason)" = '"cap_spent"false"no usable plan"' ] && grep -qF 'no replacement left (cap_spent)' "$SDIR/events.jsonl"; }
+control new_fixture "70by a slot with less to spend than a tenth of its replacement's timeout is cap_spent on record: no replacement, and alone the session stops: wait exits 5" cap_spent_on_record
+refused_seconds_booked() {
+  local s1
+  {
+    set_script codex <<'EOF'
+sleep 1
+EOF
+    echo 'STREAM=refusal'
+  } >"$conf_x"
+  start_planners codex,timeout=170
+  wait_run 60
+  s1="$(nfield 1 seconds)"
+  case "$s1" in '' | *[!0-9]*) return 1 ;; esac
+  [ "$RC" -eq 0 ] && nstatus_is 1 model_refused && nstatus_is 2 ok && [ "$s1" -ge 1 ] && [ "$(caps_json 2)" = "{\"n\": 2, \"slot\": 1, \"slot_max_s\": 340, \"timeout_s\": $((340 - s1))}" ]
+}
+control new_fixture "70bz the supervisor books a refused run at its own seconds: its replacement's timeout is the slot's 340 s less them" refused_seconds_booked
+# No stub can run for most of a slot's timeout, so the next cases pin the seconds the
+# runner's copy records, as 70bh pins the grace: what the supervisor then books, picks,
+# records and stops on is its own.
+new_fixture
+mutate '        planner["seconds"] = round(time.monotonic() - began)' '        planner["seconds"] = 1750'
+table_edit '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8" }, { model = "claude-opus-5" }]\n\n[agents.claude-code.readonly_args]'
+set_conf claude-code 'REFUSE_MODELS="claude-fable-5-1 claude-opus-4-8"'
+start_planners claude-code,model=claude-fable-5-1
+wait_run 60
+[ "$RC" -eq 5 ] && phase_is stopped && [ "$(planner_count)" = 2 ] && nstatus_is 1 model_refused && nstatus_is 2 model_refused && [ "$(nfield 1 seconds)$(nfield 2 seconds)" = 17501750 ] && [ "$(caps_json 2)" = '{"n": 2, "slot": 1, "slot_max_s": 3600, "timeout_s": 1800}' ] && [ "$(nfield 1 replaced_by)$(nfield 2 exhausted)$(nfield 2 usable)" = '2"cap_spent"false' ] && grep -qF 'no replacement left (cap_spent)' "$SDIR/events.jsonl"
+check "70ca two refused runs on record at 1750 s each spend a 1800 s slot's 3600 s: the second is cap_spent with a candidate left, and the session stops" $?
 new_fixture
 set_conf claude-code 'REFUSE_MODELS=claude-fable-5-1'
 start_planners claude-code,model=claude-fable-5-1
@@ -12914,6 +13130,22 @@ review_refuses '*" --model claude-opus-5-5 "* | *" --model claude-opus-4-8 "*'
 good_cycle
 impl_status_is review_failed && phase_is reported && grep -qF 'the review did not run: model_refused [cyber]; no replacement left (no_candidate)' <<<"$(ifield detail)" && [ "$(afield 'len(a)')" = 1 ] && [ "$(gfield 'len(g["review"]["rounds"][0]["runs"])')" = 2 ]
 check "70ay a review run with no replacement left fails the review as review_failed, naming model_refused, and is never fed back" $?
+# A role's slot keeps its own timeout on any agent, so only refused runs that took most
+# of it show what the slot booked. The copy records each developer run at 7300 s of its
+# 14400 s and each review run at 1750 s of its 1800 s; the table lists one more candidate.
+new_impl_fixture
+mutate $'        "ended_at": now(),\n        "seconds": round(time.monotonic() - began),\n        "session_id": parsed.session_ref,' $'        "ended_at": now(),\n        "seconds": 7300,\n        "session_id": parsed.session_ref,'
+mutate_more $'                "reported_model": model,\n                "seconds": round(time.monotonic() - began),' $'                "reported_model": model,\n                "seconds": 1750,'
+table_edit '[agents.claude-code.readonly_args]' $'[agents.claude-code.replacement]\ncyber = [{ model = "claude-opus-4-8" }, { model = "claude-opus-5" }]\n\n[agents.claude-code.readonly_args]'
+git -C "$FX" add -A
+git -C "$FX" commit -q --no-verify -m 'recorded seconds pinned, one more candidate'
+git -C "$FX" push -q origin "$BRANCH"
+review_refuses '*" --model claude-opus-5-5 "* | *" --model claude-opus-4-8 "*'
+cycle "$TMP/dev-refuse-all"
+[ "$(afield '[(x["k"], x["model"], x["seconds"], x["replaced_by"]["model"], x["replaced_by"]["timeout_s"], x["replaced_by"]["slot_max_s"]) for x in r]')" = '[[1, "claude-opus-5-5", 7300, "claude-opus-4-8", 14400, 28800], [2, "claude-opus-4-8", 7300, "claude-opus-5", 14200, 28800]]' ] && [ "$(afield '[(x["n"], x["status"], x["model"], x["timeout_s"], x.get("replaces")) for x in a]')" = '[[1, "ok", "claude-opus-5", 14200, 2]]' ]
+check "70cb a developer round books each refused run at its recorded seconds: after two of 7300 s its third run gets the slot's 28800 s less 14600 s" $?
+impl_status_is review_failed && phase_is reported && [ "$(gfield '[(r["outcome"], r["model"], r["seconds"], (r.get("replaced_by") or {}).get("timeout_s"), r.get("exhausted")) for r in g["review"]["rounds"][0]["runs"]]')" = '[["model_refused", "claude-opus-5-5", 1750, 1800, null], ["model_refused", "claude-opus-4-8", 1750, null, "cap_spent"]]' ] && grep -qF 'the review did not run: model_refused [cyber]; no replacement left (cap_spent)' <<<"$(ifield detail)"
+check "70cc a review run books each refused run at its recorded seconds: two of 1750 s spend its 3600 s, cap_spent with a candidate left, and the review fails" $?
 new_impl_fixture
 plans_ready
 draft2
@@ -12932,8 +13164,8 @@ implement_refuses 'changed scope: the planners or caps differ'
 check "70bb implement refuses that receipt: it never approved a slot's twice its cap" $?
 refusal_seen() { set_conf claude-code 'STREAM=refusal-budget'; run_to_end claude-code; status_is model_refused; }
 sabotage "70bc sabotage: without the planner's refusal branch, the refusal is crashed" 'elif parsed.refusal is not None:' 'elif parsed.refusal is None and False:' refusal_seen
-sabotage "70bd sabotage: a spend factor of 1 leaves an unknown-duration slot no replacement" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 1' unknown_duration_replaced
-sabotage "70be sabotage: a spend factor of 3 lets a spent slot replace again" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 3' cap_spent_stops
+sabotage "70bd sabotage: a spend factor of 1 leaves a refused Codex slot no replacement" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 1' refused_seconds_booked
+sabotage "70be sabotage: a spend factor of 3 lets a slot that is cap_spent replace after all" 'SLOT_SPEND_FACTOR = 2' 'SLOT_SPEND_FACTOR = 3' cap_spent_on_record
 dev_replaced() { cycle "$TMP/dev-refuse1"; impl_status_is ok; }
 sabotage2 "70bf sabotage: without the developer's replacement, a refusal stops the attempt" 'attempt = replace_refused(run, n, attempt, original)' 'attempt = attempt' dev_replaced
 sabotage2 "70bg sabotage: without the reviewer's replacement, a refused run spends the review's retry and fails it" 'if outcome == "model_refused" and who is not None and slot is not None:' 'if False:' review_replaced
@@ -14039,7 +14271,7 @@ printf '%s\n' 'schema = 1' '[session]' 'usd = 1.0' 'spawns = 400' 'wall_hours = 
 git -C "$FX" commit -q --no-verify -am 'schema 1 guard policy with tight usd keys'
 git -C "$FX" push -q origin "$BRANCH"
 detect_77 human "$TMP/dev-77"
-[ "$?" -eq 0 ] && ! grep -qF 'reserve_usd' "$FG/journal.jsonl" && ! grep -qF 'guard_session_usd' "$SDIR/events.jsonl"
+[ "$?" -eq 0 ] && impl_status_is ok && phase_is reported && grep -qF '"detail": "developer", "event": "guard_admitted"' "$SDIR/events.jsonl" && ! grep -qF 'reserve_usd' "$FG/journal.jsonl" && ! grep -qE 'guard_(session|run|day)_usd' "$SDIR/events.jsonl"
 check "77ac a schema-1 guard.toml with tight dollar caps still completes with no reserve_usd or guard_*_usd stop" $?
 new_impl_fixture
 guard_toml_77 landing.added_lines=1

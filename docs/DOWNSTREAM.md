@@ -180,9 +180,11 @@ git remote add template <template-url>
 
 To drop a copy's retired money keys by hand after merging:
 
-1. In `tools/prism/agents.toml`, set `schema = 7`, remove every `budget_flag` line from `[agents.*]`, and remove every `max_budget_usd` line from `[agents.*]`, `[developer]`, `[judge]`, and `[reviewer]`.
+1. In `tools/prism/agents.toml`, set `schema = 7`, remove every `budget_flag` line from `[agents.*]`, and remove every `max_budget_usd` line from `[agents.*]`, `[developer]`, `[judge]`, and `[reviewer]`. Take `{usd}` out of any `builtin_stdin` or `builtin_argv` in an `[agents.*.review]` table as well: the runner refuses a review command that holds it, under schema 6 too, and says so.
 2. In `tools/prism/guard.toml`, set `schema = 2`, remove `usd` from `[session]`, `[run]`, and `[day]`, and remove the `[assume_usd]` table.
 3. Run `make agents-check` (the ignored-key notice disappears) and `make verify`.
+
+Push any session that is already signed before you merge, and draft the close of any other open session again afterwards. A close drafted by the older runner stamps plain `Completed`, which the merged runner refuses at `accept`, `bookkeep`, `push`, `close --auto` and `finish-local`; `close-draft --roadmap-stamp` run again derives the stamp.
 
 `make init` sets `[reviewer]` from `reviewer_agent` (`INSTALL.md` question 2). To change it by hand, edit its keys: an enabled agent that can review (here `claude-code` or `codex`), its model and effort, and `timeout_s = 1800`. Then run `make agents-check`: it names the reviewer, and fails while the reviewer is not installed. Only the human changes it. The review stays on by default in every cycle; the human can switch it off for one session only, by typing the approval code with `-off` (ADR-0041).
 
