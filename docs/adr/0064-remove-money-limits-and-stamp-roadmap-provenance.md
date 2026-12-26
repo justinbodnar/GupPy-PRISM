@@ -1,7 +1,7 @@
 ---
 id: "0064"
 title: "Remove money limits and stamp ROADMAP provenance"
-status: proposed
+status: accepted
 notes: "Amends ADR-0023, ADR-0024, ADR-0025, ADR-0026, ADR-0029, ADR-0030, ADR-0034, ADR-0036, ADR-0044, ADR-0045, ADR-0050, ADR-0051, ADR-0055, ADR-0056, ADR-0058, ADR-0059, ADR-0060, and ADR-0062 without editing their frozen bodies."
 date: 2026-12-25
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0064: Remove money limits and stamp ROADMAP provenance
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-25
 - **Deciders:** Justin Bodnar
 
