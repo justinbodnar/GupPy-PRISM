@@ -1,7 +1,7 @@
 ---
 id: "0065"
 title: "Covers may name a gate file"
-status: proposed
+status: accepted
 notes: "Amends ADR-0029 section 4 (covers may name an exact file under tools/prism/) and ADR-0040 section 9 (a sabotage target is in the runner exactly once)."
 date: 2026-12-26
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0065: Covers may name a gate file
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Deciders:** Justin Bodnar
 

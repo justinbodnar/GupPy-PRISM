@@ -117,6 +117,6 @@ A status only moves forward: Proposed, Accepted, Deprecated, Superseded (it may 
 | [0062](0062-autonomous-run-resilience-and-copy-self-tests.md) | Autonomous-run resilience and copy self-tests | Accepted |
 | [0063](0063-shorter-self-test-wait.md) | Shorter self-test wait | Accepted |
 | [0064](0064-remove-money-limits-and-stamp-roadmap-provenance.md) | Remove money limits and stamp ROADMAP provenance | Accepted |
-| [0065](0065-covers-may-name-a-gate-file.md) | Covers may name a gate file | Proposed |
-| [0066](0066-who-approved-is-asked-of-every-record.md) | Who approved is asked of every record | Proposed |
-| [0067](0067-a-cycle-outlasts-a-limit-and-a-stub.md) | A cycle outlasts a limit and a stub | Proposed |
+| [0065](0065-covers-may-name-a-gate-file.md) | Covers may name a gate file | Accepted |
+| [0066](0066-who-approved-is-asked-of-every-record.md) | Who approved is asked of every record | Accepted |
+| [0067](0067-a-cycle-outlasts-a-limit-and-a-stub.md) | A cycle outlasts a limit and a stub | Accepted |

@@ -1,7 +1,7 @@
 ---
 id: "0067"
 title: "A cycle outlasts a limit and a stub"
-status: proposed
+status: accepted
 notes: "Amends ADR-0025 (which text is the plan), ADR-0036 section 5 (a review that did not run) and ADR-0063 section 4 (the early check)."
 date: 2026-12-26
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0067: A cycle outlasts a limit and a stub
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Deciders:** Justin Bodnar
 

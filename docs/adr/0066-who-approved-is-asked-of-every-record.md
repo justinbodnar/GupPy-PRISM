@@ -1,7 +1,7 @@
 ---
 id: "0066"
 title: "Who approved is asked of every record"
-status: proposed
+status: accepted
 notes: "Amends ADR-0055 D2 and D3 (close --auto and park), ADR-0056 (the --auto landing limits after a human approval) and ADR-0064 decision 2 (what a ROADMAP change may write)."
 date: 2026-12-26
 deciders: [Justin Bodnar]
@@ -10,7 +10,7 @@ governs: [all]
 
 # ADR-0066: Who approved is asked of every record
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Deciders:** Justin Bodnar
 
