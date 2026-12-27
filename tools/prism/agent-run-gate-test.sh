@@ -8173,6 +8173,8 @@ else
   fail "42d make verify after the commit, in the gate profile over the same cache, is green too"
   printf '        verify=%s impl=%s detail=%s\n' "$(gfield 'g.get("verify")')" "$(ifield status)" "$(ifield detail)"
   [ -f "$SDIR/gates/verify.log" ] && tail -n 15 "$SDIR/gates/verify.log" | sed 's/^/        /'
+  # A red hook leaves no verify.log, and its reason is only here: which stage, and why.
+  [ -f "$(idir 1)/commit.log" ] && grep -aE 'FAIL|Error|Errno' "$(idir 1)/commit.log" | tail -n 15 | cut -c1-300 | sed 's/^/        /'
 fi
 new_real_fixture
 sed -i 's/ --no-cache / /' "$FX/Makefile"
